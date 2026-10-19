@@ -196,6 +196,32 @@ ok "Docker storage preflight: ${free_mb} MiB free"
 fi
 section_done
 
+section "Shutdown"
+# Stop everything before anything is changed, remembering what was on, so the update never swaps files under a running
+# service and the same set comes back afterwards. The saved launcher selection and all state are kept.
+PID_DIR="${POD_STATE_DIR}/.pids"
+RUNNING_NATIVE=""
+for pid_file in "$PID_DIR"/*.pid; do
+    [ -f "$pid_file" ] || continue
+    kill -0 "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null || continue
+    name="$(basename "$pid_file" .pid)"
+    RUNNING_NATIVE="${RUNNING_NATIVE:+$RUNNING_NATIVE,}$name"
+done
+export EFDI_RESTORE_RUNNING="$RUNNING_NATIVE"
+ROUTER_WAS_UP=0
+zenoh_is_up && ROUTER_WAS_UP=1
+info "Running before the update — native: ${RUNNING_NATIVE:-none}; router: $([ "$ROUTER_WAS_UP" = 1 ] && echo up || echo down)"
+"$ROOT/scripts/stop.sh" native
+zenoh_down
+ok "Everything stopped"
+# A failed step after this point must not leave the router down: bring back what was running (old code).
+restore_previous() {
+    warn "Update step failed — starting the previous services again"
+    [ "$ROUTER_WAS_UP" != 1 ] || zenoh_up >/dev/null 2>&1 || true
+    EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore >/dev/null 2>&1 || true
+}
+section_done
+
 section "Python dependencies"
 if [ ! -x "$PYTHON" ]; then
     python3 -m venv "$ROOT/compose/venv"
@@ -203,7 +229,7 @@ fi
 run_spin "Synchronizing Python dependencies" "Python dependencies synchronized" \
     "$PYTHON" -m pip install --disable-pip-version-check \
         -r "$ROOT/compose/requirements.txt" \
-    || fail "Python dependency installation failed"
+    || { restore_previous; fail "Python dependency installation failed"; }
 section_done
 
 section "Infrastructure restart"
@@ -213,17 +239,42 @@ section "Infrastructure restart"
 # change (a new pinned digest, an added port) without a build step.
 info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then
-    zenoh_restart || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
+    zenoh_up || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
 else
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --remove-orphans zenoh-router \
-    || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
+    || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
 fi
 ok "Router restarted"
 
-info "Restarting control-plane processes from the saved selection..."
-"$ROOT/scripts/stop.sh" native
+info "Starting the control-plane processes that were running (plus the saved selection)..."
 EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore
 ok "Native runtime restored"
+section_done
+
+section "Router session check"
+# A router can keep listening while it refuses every new Zenoh session (the services then loop on "Unable to connect to any of
+# [tcp/127.0.0.1:7448]"). Open a real session the way a service does; if that fails, restart the router and the services once so an
+# update never ends with every feed dark.
+router_session_ok() {
+    PYTHONPATH="$ROOT/compose:$ROOT/compose/control" timeout 20 "$PYTHON" -c \
+        'from protocols.gateway import open_session; open_session().close()' >/dev/null 2>&1
+}
+router_ok=0
+for _ in 1 2 3 4; do
+    router_session_ok && { router_ok=1; break; }
+    sleep 5
+done
+if [ "$router_ok" -eq 1 ]; then
+    ok "Zenoh router accepts sessions"
+else
+    warn "Zenoh router refuses new sessions — restarting it and the services"
+    "$ROOT/scripts/stop.sh" native
+    zenoh_restart || fail "Zenoh router restart failed"
+    for _ in $(seq 1 30); do router_session_ok && { router_ok=1; break; }; sleep 2; done
+    [ "$router_ok" -eq 1 ] || fail "Zenoh router still refuses sessions after a restart"
+    EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore
+    ok "Zenoh router restarted, services restored"
+fi
 section_done
 
 section "Health check"
