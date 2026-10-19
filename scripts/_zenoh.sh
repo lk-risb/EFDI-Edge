@@ -44,9 +44,15 @@ zenoh_native_up() {
 }
 
 zenoh_native_down() {
-    local pid
+    local pid waited=0
     pid="$(cat "$(_zenoh_pid_file)" 2>/dev/null)" || return 0
-    zenoh_native_running && kill "$pid" 2>/dev/null
+    if zenoh_native_running; then
+        kill "$pid" 2>/dev/null
+        # zenohd closes its links before it exits and keeps the listening port until then: a restart that starts the new one too
+        # early fails with "Address already in use". Wait for the old process (10 s), then force it.
+        while kill -0 "$pid" 2>/dev/null && (( waited < 20 )); do sleep 0.5; waited=$((waited + 1)); done
+        kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
+    fi
     rm -f "$(_zenoh_pid_file)"
 }
 
