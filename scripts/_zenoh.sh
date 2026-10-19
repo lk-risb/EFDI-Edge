@@ -44,9 +44,16 @@ zenoh_native_up() {
 }
 
 zenoh_native_down() {
-    local pid waited=0
-    pid="$(cat "$(_zenoh_pid_file)" 2>/dev/null)" || return 0
-    if zenoh_native_running; then
+    local pid waited=0 p
+    pid="$(cat "$(_zenoh_pid_file)" 2>/dev/null)" || pid=""
+    # A stale or missing pid file must not leave an orphaned zenohd holding port 7447: find it by its command line instead.
+    if ! { [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q zenohd; }; then
+        pid=""
+        for p in /proc/[0-9]*; do
+            tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '^[^ ]*zenohd ' && { pid="${p#/proc/}"; break; }
+        done
+    fi
+    if [[ -n "$pid" ]]; then
         kill "$pid" 2>/dev/null
         # zenohd closes its links before it exits and keeps the listening port until then: a restart that starts the new one too
         # early fails with "Address already in use". Wait for the old process (10 s), then force it.
@@ -54,6 +61,7 @@ zenoh_native_down() {
         kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
     fi
     rm -f "$(_zenoh_pid_file)"
+    return 0
 }
 
 zenoh_up() {        # start the router if it is not running
