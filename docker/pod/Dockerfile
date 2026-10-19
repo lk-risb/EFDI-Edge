@@ -4,9 +4,12 @@
 #
 # The architecture comes from dpkg, so the classic `docker build` (no BuildKit, as on RutOS) works too:
 #   docker build -t efdi-edge-pod:1.9.0 docker/pod
-#   tar -C docker/pod -c . | ssh root@<router> 'docker build -t efdi-edge-pod:1.9.0 -'     (build on the router itself)
+#   tar -C docker/pod -c . | ssh root@<router> 'docker build --network host -t efdi-edge-pod:1.9.0 -'     (build on the router itself)
+# On a RutOS router the build needs --network host: on Docker's default bridge network apt cannot resolve deb.debian.org there.
 FROM debian:13@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
 
+# After FROM, so it applies inside the stage (an ARG before FROM does not).
+ARG DEBIAN_FRONTEND=noninteractive
 ARG ZENOH_VERSION=1.9.0
 ARG ZENOH_SHA256_AMD64=f18081184b089e79e605f2c0cb3f7790fbf101ae94942988f716e19e1810a46e
 ARG ZENOH_SHA256_ARM64=34e24153dcf69e18f407eb1d2921226a273960cfaa03cefceb452d16434341e7
