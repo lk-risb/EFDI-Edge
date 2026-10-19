@@ -354,6 +354,18 @@ ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/ro
 [[ "$NAMESPACE_PREFIX" =~ ^[A-Za-z0-9._/-]{1,512}$ ]] || err "Invalid namespace prefix (letters, digits, . _ / - only)."
 export NAMESPACE_PREFIX
 mkdir -p "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki"
+# A router whose certificates were issued by hand (the parent has no router CA to enrol from) is installed from files placed in
+# compose/certs/efdi/ before running this script: <namespace>-cert.pem (leaf, with the intermediate CA after it is fine),
+# <namespace>-key.pem and efdi-ca-root.pem (the CA certificates it trusts). Then there is no enrollment.
+_PRE="$BUNDLE_DIR/efdi"
+if [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; then
+    openssl verify -untrusted "$_PRE/${PARTNER_NAMESPACE}-cert.pem" -CAfile "$_PRE/efdi-ca-root.pem" "$_PRE/${PARTNER_NAMESPACE}-cert.pem" >/dev/null 2>&1 \
+        || err "The certificate in $_PRE does not verify against efdi-ca-root.pem — put the intermediate CA in that file (or after the leaf) and re-run."
+    [ "$(openssl x509 -in "$_PRE/${PARTNER_NAMESPACE}-cert.pem" -noout -pubkey | sha256sum)" = "$(openssl pkey -in "$_PRE/${PARTNER_NAMESPACE}-key.pem" -pubout | sha256sum)" ] \
+        || err "$_PRE/${PARTNER_NAMESPACE}-key.pem is not the key of ${PARTNER_NAMESPACE}-cert.pem."
+    chmod 600 "$_PRE/${PARTNER_NAMESPACE}-key.pem"
+    ok "Using the certificates already in $_PRE — no enrollment (they must be renewed by hand)"
+else
 info "Enrolling — this box's private keys are generated locally and never leave it."
 ask_secret EFDI_ENROLLMENT_TOKEN "Enrollment token"
 EFDI_ENROLLMENT_TOKEN="$EFDI_ENROLLMENT_TOKEN" \
@@ -361,6 +373,7 @@ EFDI_ENROLLMENT_TOKEN="$EFDI_ENROLLMENT_TOKEN" \
         "$GATEWAY_WEBUI_URL" "$PARTNER_NAMESPACE" "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki" "${POD_STATE_DIR}/zenoh" \
     || err "Enrollment failed — check the WebUI URL and token, then re-run."
 ok "Enrolled as ${PARTNER_NAMESPACE} — certs written to $BUNDLE_DIR/efdi"
+fi
 section_done
 
 # ── Stage certs where the zenoh-router CONTAINER can see them, and render
