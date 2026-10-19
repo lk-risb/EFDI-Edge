@@ -38,9 +38,10 @@ install_gitleaks() {
         || { echo "gitleaks: download failed (internet needed)" >&2; return 1; }
     echo "${sha}  $tmp/gitleaks.tgz" | sha256sum -c - >/dev/null 2>&1 \
         || { echo "gitleaks: checksum mismatch, not installed" >&2; return 1; }
-    tar -xzf "$tmp/gitleaks.tgz" -C "$tmp" gitleaks \
-        && $SUDO install -m 755 "$tmp/gitleaks" /usr/local/bin/gitleaks \
-        || { echo "gitleaks: install failed (sudo needed)" >&2; return 1; }
+    if ! { tar -xzf "$tmp/gitleaks.tgz" -C "$tmp" gitleaks && $SUDO install -m 755 "$tmp/gitleaks" /usr/local/bin/gitleaks; }; then
+        echo "gitleaks: install failed (sudo needed)" >&2
+        return 1
+    fi
     echo "gitleaks ${version} installed"
 }
 

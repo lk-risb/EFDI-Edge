@@ -13,6 +13,7 @@ PYTHON="$ROOT/compose/venv/bin/python3"
 . "$ROOT/scripts/cleanup_stale_pycache.sh"
 
 # ── OS facts first, in the RutOS login-banner layout ─────────────────────
+# shellcheck source=scripts/_banner.sh
 [[ -f "$ROOT/scripts/_banner.sh" ]] && { . "$ROOT/scripts/_banner.sh"; os_banner; }
 
 # ── Startup banner (ported from the INTCORE installer's ASCII splash) ──────
@@ -157,6 +158,9 @@ if [ "$old_head" != "$(git rev-parse HEAD)" ]; then
     git --no-pager diff --stat "$old_head" HEAD
     cleanup_stale_pycache "$old_head" HEAD
     cleanup_stale_service_state "$old_head" HEAD "$POD_STATE_DIR"
+    if ! git diff --quiet "$old_head" HEAD -- docker/pod; then
+        warn "docker/pod/ changed: the pod image is built outside the pod, so this update cannot apply it. On the router's shell run: sh pod-rebuild.sh (docs/05-teltonika-router.md, 'Rebuilding the image later')"
+    fi
     if ! git diff --quiet "$old_head" HEAD -- update.sh; then
         info "update.sh changed — restarting from the updated version"
         exec bash "$ROOT/scripts/update.sh" "$@"
@@ -178,10 +182,14 @@ backfill() {
 }
 backfill EFDI_CONTROL_TOKEN "$(openssl rand -hex 32)"
 backfill ZENOH_ADMIN_SECRET_KEY "$(openssl rand -hex 32)"
-# The UDP dump port accepts only the sensor network (a /29 on the router LAN) and listens only on the router's LAN address; routers
-# installed before this get the documented defaults. Change them with ./install.sh or the gateway WebUI.
-backfill UDP_INGRESS_BIND 10.10.10.1
-backfill UDP_INGRESS_ALLOW_SOURCE 10.10.10.0/29
+# The UDP dump port accepts only the sensor network and listens only on the router's LAN address; routers installed before this get
+# the router's own LAN. Change them with ./install.sh or the gateway WebUI.
+# shellcheck source=scripts/_lan.sh
+. "$ROOT/scripts/_lan.sh"
+_lan_bind="$(lan_bind)"; _lan_net="$(lan_network)"
+# From the router's own LAN interface; if there is none to read, nothing is invented: the port then refuses to start and says why.
+[ -z "$_lan_bind" ] || backfill UDP_INGRESS_BIND "$_lan_bind"
+[ -z "$_lan_net" ] || backfill UDP_INGRESS_ALLOW_SOURCE "$_lan_net"
 section_done
 
 section "Docker storage preflight"
@@ -237,7 +245,7 @@ run_spin "Synchronizing Python dependencies" "Python dependencies synchronized" 
     "$PYTHON" -m pip install --disable-pip-version-check \
         -r "$ROOT/compose/requirements.txt" \
     || { restore_previous; fail "Python dependency installation failed"; }
-# shellcheck and gitleaks, for health.sh: a pod built before the image carried them gets them here (needs sudo and internet).
+# The tools health.sh uses (shellcheck, gitleaks): a pod built before the image carried them gets them here (needs sudo and internet).
 bash "$ROOT/scripts/ensure-tools.sh" || warn "shellcheck/gitleaks could not be installed; health.sh will skip those checks"
 section_done
 

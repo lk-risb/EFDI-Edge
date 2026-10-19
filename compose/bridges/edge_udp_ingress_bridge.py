@@ -12,6 +12,8 @@ recognises, still unchanged, on a topic the gateway already consumes:
   asterix   when the whole datagram is consecutive ASTERIX data blocks whose lengths add up exactly, each block on
             <topic root>/raw/asterix/cat<category> (ASTERIX_CATEGORIES limits which; default all)
 
+cot / nvg  label a CoT <event> or an NVG <nvg> document as such in the envelope's protocol field (the datagram itself is not parsed)
+
 A new protocol is one more entry in DISPATCHERS. The topic root is <namespace prefix>/<this router's namespace>, for example
 XX/UNIT/SITE-A-EDGE. Same raw topics as bridges/vendors/random/udp_ingress_bridge.py in the parent EFDI repo, so the gateway
 treats this router's data like any pod's.
@@ -20,6 +22,7 @@ treats this router's data like any pod's.
 import argparse
 import ipaddress
 import os
+import re
 import socket
 import struct
 import time
@@ -62,7 +65,22 @@ def dispatch_asterix(datagram: bytes, categories) -> tuple[str, list[tuple[str, 
                      if categories is None or category in categories]
 
 
-DISPATCHERS = {"asterix": dispatch_asterix}      # name -> function(datagram, asterix categories); more protocols go here
+_XML_ROOT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S)
+
+
+def _xml_labeller(root_name: str):
+    """A dispatcher that only names the protocol (the envelope's protocol field) from the first XML element; the datagram is not parsed,
+    checked or routed anywhere else: the gateway does that, and the raw copy on raw/udp/ingress is what it reads."""
+    def dispatch(datagram: bytes, _categories) -> tuple[str, list[tuple[str, bytes]]]:
+        match = _XML_ROOT.match(datagram[:2048])
+        if not match or match.group(1).decode("ascii", "replace").lower() != root_name:
+            raise ValueError("not <{}>".format(root_name))
+        return "", []
+    return dispatch
+
+
+# name -> function(datagram, asterix categories) returning (profile, [(topic suffix, payload)]); more protocols go here.
+DISPATCHERS = {"asterix": dispatch_asterix, "cot": _xml_labeller("event"), "nvg": _xml_labeller("nvg")}
 
 
 def parse_dispatchers(value: str) -> tuple[str, ...]:
@@ -224,7 +242,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="UDP dump port: relay every datagram into Zenoh, unchanged")
     parser.add_argument("--bind", default=env("UDP_INGRESS_BIND", "0.0.0.0"), help="local address to listen on; the router's LAN address keeps it off the WAN side")
     parser.add_argument("--port", type=int, default=int(env("UDP_INGRESS_PORT", "50000") or "50000"))
-    parser.add_argument("--dispatch", default=env("UDP_INGRESS_DISPATCH", "asterix"),
+    parser.add_argument("--dispatch", default=env("UDP_INGRESS_DISPATCH", "asterix,cot,nvg"),
                         help="protocols to also route to their own raw topic, comma-separated ({}); empty = plain dump".format(", ".join(sorted(DISPATCHERS))))
     parser.add_argument("--categories", default=env("ASTERIX_CATEGORIES", "all"), help="ASTERIX categories to publish, comma-separated, or 'all' (dispatcher asterix)")
     parser.add_argument("--multicast-group", default=env("UDP_INGRESS_MULTICAST_GROUP", ""))
@@ -241,7 +259,7 @@ def main() -> None:
         if not parse_source_networks(args.allow_source) and os.environ.get("UDP_INGRESS_ALLOW_ANY") != "1":
             raise ValueError(
                 "UDP_INGRESS_ALLOW_SOURCE is empty: the dump port would take data from anyone who can reach it. "
-                "Set it to the sensor network (for example 10.10.10.0/29), or set UDP_INGRESS_ALLOW_ANY=1 to accept every sender."
+                "Set it to the sensor network (an address or CIDR, comma-separated), or set UDP_INGRESS_ALLOW_ANY=1 to accept every sender."
             )
     except ValueError as exc:
         parser.error(str(exc))

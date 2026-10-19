@@ -4,6 +4,9 @@
 # zenoh-gateway/SCOUT, and starts the Zenoh router + local control plane.
 # Run as the deployment user (not root) on bare-metal Debian.
 
+# Intended patterns: package lists are split on purpose (SC2086), section() is called through the helpers (SC2317), A && B || C is used as a short if (SC2015), os-release is sourced from the host (SC1091), and ZENOH_CONNECT_ENDPOINTS holds literal JSON for envsubst (SC2089/SC2090).
+# shellcheck disable=SC1091,SC2086,SC2317,SC2015,SC2089,SC2090
+
 set -euo pipefail
 
 # $USER isn't always exported (minimal containers, some non-login shells) —
@@ -91,10 +94,30 @@ dump_service_logs() {
 
 # shellcheck source=scripts/_ask.sh
 . "$SCRIPT_DIR/scripts/_ask.sh"
+# shellcheck source=scripts/_lan.sh
+. "$SCRIPT_DIR/scripts/_lan.sh"
+
+# Before anything is changed, keep a copy of what an earlier install left, so a failed run can be undone with scripts/restore-install.sh.
+backup_install_state() {
+    [ -f "$ENV_FILE" ] || [ -d "${POD_STATE_DIR}/zenoh" ] || return 0
+    local dir
+    dir="${POD_STATE_DIR}/backups/install-$(date -u +%Y%m%dT%H%M%SZ)"
+    ( umask 077
+      mkdir -p "$dir/zenoh" "$dir/certs"
+      [ -f "$ENV_FILE" ] && cp -a "$ENV_FILE" "$dir/compose.env"
+      [ -f "${POD_STATE_DIR}/zenoh/config.json5" ] && cp -a "${POD_STATE_DIR}/zenoh/config.json5" "$dir/zenoh/config.json5"
+      [ -d "${POD_STATE_DIR}/zenoh/tls" ] && cp -a "${POD_STATE_DIR}/zenoh/tls" "$dir/zenoh/tls"
+      [ -d "${BUNDLE_DIR}/efdi" ] && cp -a "${BUNDLE_DIR}/efdi" "$dir/certs/efdi"
+      true )
+    # keep the five newest
+    find "${POD_STATE_DIR}/backups" -maxdepth 1 -type d -name 'install-*' 2>/dev/null | sort | head -n -5 | while read -r old; do rm -r "$old"; done
+    ok "Backed up the current install to $dir (scripts/restore-install.sh $dir goes back)"
+}
 # shellcheck source=scripts/_zenoh.sh
 . "$SCRIPT_DIR/scripts/_zenoh.sh"
 
 # ── OS facts first, in the RutOS login-banner layout ─────────────────────
+# shellcheck source=scripts/_banner.sh
 [[ -f "$SCRIPT_DIR/scripts/_banner.sh" ]] && { . "$SCRIPT_DIR/scripts/_banner.sh"; os_banner; }
 
 # ── Banner (ported from the INTCORE installer's ASCII splash) ──────────────
@@ -373,23 +396,47 @@ export NAMESPACE_PREFIX
 # listen only on the router's LAN address and accept only the sensor network (a /29 holds the router and up to 5 sensors).
 _udp_bind_default="$(env_value UDP_INGRESS_BIND)"
 _udp_allow_default="$(env_value UDP_INGRESS_ALLOW_SOURCE)"
-ask UDP_INGRESS_BIND "Address the UDP dump port listens on (the router's LAN address)" "${_udp_bind_default:-10.10.10.1}"
-ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send to it (CIDR; a /29 = router + 5 sensors)" "${_udp_allow_default:-10.10.10.0/29}"
-[[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address such as 10.10.10.1)."
+ask UDP_INGRESS_BIND "Address the UDP dump port listens on (the router's LAN address)" "${_udp_bind_default:-$(lan_bind)}"
+ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send to it (CIDR; the router's LAN is offered)" "${_udp_allow_default:-$(lan_network)}"
+[[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address)."
 [[ "$UDP_INGRESS_ALLOW_SOURCE" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?(,[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?)*$ ]] \
     || err "Invalid sensor network (an IPv4 address or CIDR, comma-separated)."
  "${POD_STATE_DIR}/pki"
 # A router whose certificates were issued by hand (the parent has no router CA to enrol from) is installed from files placed in
 # ${POD_STATE_DIR}/certs/efdi/ before running this script: <namespace>-cert.pem (leaf, with the intermediate CA after it is fine),
 # <namespace>-key.pem and efdi-ca-root.pem (the CA certificates it trusts). Then there is no enrollment.
+backup_install_state
 _PRE="$BUNDLE_DIR/efdi"
+_CERT_MODE=""
+if ! { [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; }; then
+    # Nothing placed by hand: the router can ask the step-ca for its certificate itself (it then renews it by itself, too), or enrol
+    # with the parent gateway. For the step-ca, whoever holds the provisioner password makes a one-time token with
+    # scripts/pki/new-token.sh and hands it over; the private key is made here and never leaves.
+    echo "    1) ask the step-ca for the certificate now (needs a one-time token from scripts/pki/new-token.sh)"
+    echo "    2) enrol with the parent gateway (enrollment token from its WebUI)"
+    ask _CERT_MODE "How should this router get its certificate? (1 or 2)" "${EFDI_CERT_MODE:-1}"
+    case "$_CERT_MODE" in 1|2) ;; *) err "Answer 1 or 2." ;; esac
+    if [ "$_CERT_MODE" = 1 ]; then
+        ask EFDI_STEP_CA_URL "step-ca URL" "${EFDI_STEP_CA_URL:-$(env_value EFDI_STEP_CA_URL)}"
+        ask _STEP_CA_FP "Fingerprint of the CA's root certificate (sha256, 64 hex digits)" "${EFDI_STEP_CA_FINGERPRINT:-}"
+        ask_secret EFDI_STEP_TOKEN "step-ca token"
+        "$SCRIPT_DIR/scripts/pki/request-cert.sh" "$EFDI_STEP_CA_URL" "$_STEP_CA_FP" "$PARTNER_NAMESPACE" "$_PRE" \
+            || err "The step-ca did not issue the certificate — check the URL, the fingerprint and the token (valid a few minutes, usable once), then re-run."
+        export EFDI_STEP_CA_URL
+        EFDI_STEP_RENEW_ROOT_PATH="$_PRE/efdi-ca-root.pem"
+    fi
+fi
 if [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; then
     openssl verify -untrusted "$_PRE/${PARTNER_NAMESPACE}-cert.pem" -CAfile "$_PRE/efdi-ca-root.pem" "$_PRE/${PARTNER_NAMESPACE}-cert.pem" >/dev/null 2>&1 \
         || err "The certificate in $_PRE does not verify against efdi-ca-root.pem — put the intermediate CA in that file (or after the leaf) and re-run."
     [ "$(openssl x509 -in "$_PRE/${PARTNER_NAMESPACE}-cert.pem" -noout -pubkey | sha256sum)" = "$(openssl pkey -in "$_PRE/${PARTNER_NAMESPACE}-key.pem" -pubout | sha256sum)" ] \
         || err "$_PRE/${PARTNER_NAMESPACE}-key.pem is not the key of ${PARTNER_NAMESPACE}-cert.pem."
     chmod 600 "$_PRE/${PARTNER_NAMESPACE}-key.pem"
-    ok "Using the certificates already in $_PRE — no enrollment (they must be renewed by hand)"
+    if [ "$_CERT_MODE" = 1 ] || [ -n "$(env_value EFDI_STEP_CA_URL)" ]; then
+        ok "Using the certificates in $_PRE — issued by the step-ca; cert-renewer renews them"
+    else
+        ok "Using the certificates already in $_PRE — no enrollment (they must be renewed by hand)"
+    fi
 else
 info "Enrolling — this box's private keys are generated locally and never leave it."
 ask_secret EFDI_ENROLLMENT_TOKEN "Enrollment token"
@@ -498,7 +545,7 @@ if [ -f "$ENV_FILE" ]; then
     MANAGED_KEYS+="|ZENOH_LOCAL_ENDPOINT|ZENOH_LISTEN_PORT|ZENOH_LOCAL_TCP_PORT|ZENOH_LOG|ZENOH_FABRIC_ENDPOINT"
     MANAGED_KEYS+="|EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_TOKEN"
     MANAGED_KEYS+="|EFDI_SHELL_CONTROL_HOST|EFDI_SHELL_CONTROL_PORT|ZENOH_ADMIN_SECRET_KEY"
-    MANAGED_KEYS+="|UDP_INGRESS_PORT|UDP_INGRESS_DISPATCH|UDP_INGRESS_BIND|UDP_INGRESS_ALLOW_SOURCE"
+    MANAGED_KEYS+="|UDP_INGRESS_PORT|UDP_INGRESS_DISPATCH|UDP_INGRESS_BIND|UDP_INGRESS_ALLOW_SOURCE|EFDI_STEP_CA_URL|EFDI_STEP_RENEW_ROOT_PATH"
     EXTRA_LINES=$(grep -Ev "^(#|[[:space:]]*$)" "$ENV_FILE" 2>/dev/null \
                   | grep -Ev "^(${MANAGED_KEYS})=" || true)
 fi
@@ -526,10 +573,17 @@ fi
     echo "ZENOH_LOG=info"
     echo ""
     echo "# ── UDP dump port (edge-udp-ingress): every datagram goes into Zenoh unchanged ─"
+    # Certificates from the step-ca renew themselves: cert-renewer needs the CA's address and root (kept from an earlier install).
+    EFDI_STEP_CA_URL="${EFDI_STEP_CA_URL:-$(env_value EFDI_STEP_CA_URL)}"
+    EFDI_STEP_RENEW_ROOT_PATH="${EFDI_STEP_RENEW_ROOT_PATH:-$(env_value EFDI_STEP_RENEW_ROOT_PATH)}"
+    if [ -n "$EFDI_STEP_CA_URL" ]; then
+        echo "EFDI_STEP_CA_URL=${EFDI_STEP_CA_URL}"
+        echo "EFDI_STEP_RENEW_ROOT_PATH=${EFDI_STEP_RENEW_ROOT_PATH:-$_PRE/efdi-ca-root.pem}"
+    fi
     echo "UDP_INGRESS_PORT=${UDP_INGRESS_PORT}"
     echo "UDP_INGRESS_BIND=${UDP_INGRESS_BIND}"
     echo "UDP_INGRESS_ALLOW_SOURCE=${UDP_INGRESS_ALLOW_SOURCE}"
-    echo "UDP_INGRESS_DISPATCH=asterix"
+    echo "UDP_INGRESS_DISPATCH=asterix,cot,nvg"
     echo ""
     echo "# ── Local control agent (the parent gateway talks to this) ─────────────"
     echo "EFDI_CONTROL_BIND=127.0.0.1"

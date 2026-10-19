@@ -33,7 +33,7 @@ def test_dispatchers_empty_means_plain_dump_and_unknown_is_an_error():
     assert bridge.parse_dispatchers("") == ()
     assert bridge.parse_dispatchers(" ASTERIX ") == ("asterix",)
     with pytest.raises(ValueError):
-        bridge.parse_dispatchers("cot")
+        bridge.parse_dispatchers("modbus")
 
 
 def test_envelope_keeps_the_bytes_unchanged_for_unknown_protocol():
@@ -44,3 +44,11 @@ def test_envelope_keeps_the_bytes_unchanged_for_unknown_protocol():
     assert not envelope.HasField("profile")
     assert envelope.source_address == "192.168.1.5:4000"
     assert envelope.sequence == 7
+
+
+def test_cot_and_nvg_datagrams_are_labelled_and_other_xml_is_not():
+    assert bridge.DISPATCHERS["cot"](b'<?xml version="1.0"?><event uid="x"/>', None) == ("", [])
+    assert bridge.DISPATCHERS["nvg"](b"<nvg><point/></nvg>", None) == ("", [])
+    for dispatcher, payload in (("cot", b"<nvg/>"), ("nvg", b"<event/>"), ("cot", b"hello"), ("cot", bytes([48, 0, 5, 1, 2]))):
+        with pytest.raises(ValueError):
+            bridge.DISPATCHERS[dispatcher](payload, None)
