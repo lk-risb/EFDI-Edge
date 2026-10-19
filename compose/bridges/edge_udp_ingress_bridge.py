@@ -238,7 +238,11 @@ def main() -> None:
     try:
         parse_categories(args.categories)
         parse_dispatchers(args.dispatch)
-        parse_source_networks(args.allow_source)
+        if not parse_source_networks(args.allow_source) and os.environ.get("UDP_INGRESS_ALLOW_ANY") != "1":
+            raise ValueError(
+                "UDP_INGRESS_ALLOW_SOURCE is empty: the dump port would take data from anyone who can reach it. "
+                "Set it to the sensor network (for example 10.10.10.0/29), or set UDP_INGRESS_ALLOW_ANY=1 to accept every sender."
+            )
     except ValueError as exc:
         parser.error(str(exc))
     run(args)

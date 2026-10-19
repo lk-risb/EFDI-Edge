@@ -12,6 +12,9 @@ PYTHON="$ROOT/compose/venv/bin/python3"
 # shellcheck source=scripts/cleanup_stale_pycache.sh
 . "$ROOT/scripts/cleanup_stale_pycache.sh"
 
+# ── OS facts first, in the RutOS login-banner layout ─────────────────────
+[[ -f "$ROOT/scripts/_banner.sh" ]] && { . "$ROOT/scripts/_banner.sh"; os_banner; }
+
 # ── Startup banner (ported from the INTCORE installer's ASCII splash) ──────
 echo -e "${C}"
 cat <<'BANNER'
@@ -30,7 +33,7 @@ banner "Update"
 # Numbered, framed step banners (ported from the INTCORE installer's
 # "====\n[N/TOTAL] Title...\n====" style), overriding _spinner.sh's plain
 # underlined section() for this script only.
-TOTAL_STEPS=8
+TOTAL_STEPS=10
 STEP=0
 SECTION_TITLE=""
 _SECTION_RULE="$(printf '=%.0s' $(seq 1 70))"
@@ -175,6 +178,10 @@ backfill() {
 }
 backfill EFDI_CONTROL_TOKEN "$(openssl rand -hex 32)"
 backfill ZENOH_ADMIN_SECRET_KEY "$(openssl rand -hex 32)"
+# The UDP dump port accepts only the sensor network (a /29 on the router LAN) and listens only on the router's LAN address; routers
+# installed before this get the documented defaults. Change them with ./install.sh or the gateway WebUI.
+backfill UDP_INGRESS_BIND 10.10.10.1
+backfill UDP_INGRESS_ALLOW_SOURCE 10.10.10.0/29
 section_done
 
 section "Docker storage preflight"

@@ -74,15 +74,15 @@ fi
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
+NATO_BLUE='\033[38;2;0;73;144m'; BOLD='\033[1m'; NC='\033[0m'
 ok()      { echo -e "${GREEN}[✓]${NC} $*"; }
-info()    { echo -e "${CYAN}[*]${NC} $*"; }
+info()    { echo -e "${NATO_BLUE}[*]${NC} $*"; }
 warn()    { echo -e "${YELLOW}[!]${NC} $*"; }
 err()     { echo -e "${RED}[✗]${NC} $*"; exit 1; }
-section() { echo -e "\n${CYAN}── $* ──────────────────────────────────────────────────────${NC}"; }
+section() { echo -e "\n${NATO_BLUE}── $* ──────────────────────────────────────────────────────${NC}"; }
 
 dump_service_logs() {
-    echo -e "\n${CYAN}[*]${NC} Service logs (diagnosing the failure above):\n"
+    echo -e "\n${NATO_BLUE}[*]${NC} Service logs (diagnosing the failure above):\n"
     if [ "$(zenoh_mode)" = native ]; then zenoh_logs; return; fi
     docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -a 2>&1 || true
     echo ""
@@ -94,8 +94,11 @@ dump_service_logs() {
 # shellcheck source=scripts/_zenoh.sh
 . "$SCRIPT_DIR/scripts/_zenoh.sh"
 
+# ── OS facts first, in the RutOS login-banner layout ─────────────────────
+[[ -f "$SCRIPT_DIR/scripts/_banner.sh" ]] && { . "$SCRIPT_DIR/scripts/_banner.sh"; os_banner; }
+
 # ── Banner (ported from the INTCORE installer's ASCII splash) ──────────────
-echo -e "${CYAN}"
+echo -e "${NATO_BLUE}"
 cat <<'BANNER'
 =================================================
  _____ _____ ____ ___   _____ ____   ____ _____
@@ -120,15 +123,15 @@ _SECTION_RULE="$(printf '=%.0s' $(seq 1 70))"
 section() {
     STEP=$((STEP + 1))
     SECTION_TITLE="$*"
-    echo -e "\n${CYAN}${_SECTION_RULE}${NC}"
-    echo -e "${CYAN}[$STEP/$TOTAL_STEPS] ${SECTION_TITLE}...${NC}"
-    echo -e "${CYAN}${_SECTION_RULE}${NC}\n"
+    echo -e "\n${NATO_BLUE}${_SECTION_RULE}${NC}"
+    echo -e "${NATO_BLUE}[$STEP/$TOTAL_STEPS] ${SECTION_TITLE}...${NC}"
+    echo -e "${NATO_BLUE}${_SECTION_RULE}${NC}\n"
 }
 section_done() { ok "[$STEP/$TOTAL_STEPS] ${SECTION_TITLE} COMPLETED."; }
 
 # ── Existing installation ────────────────────────────────────────────────────
 if [ -f "$ENV_FILE" ]; then
-    echo -e "\n${CYAN}── Existing installation ──────────────────────────────────────${NC}"
+    echo -e "\n${NATO_BLUE}── Existing installation ──────────────────────────────────────${NC}"
     echo "  [C] Reconfigure (re-run this installer)"
     echo "  [Q] Cancel"
     read -rp "  Action [C/q]: " _EXISTING_ACTION
@@ -365,7 +368,17 @@ done
 ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/router namespace)" "${NAMESPACE_PREFIX:-EFDI}"
 [[ "$NAMESPACE_PREFIX" =~ ^[A-Za-z0-9._/-]{1,512}$ ]] || err "Invalid namespace prefix (letters, digits, . _ / - only)."
 export NAMESPACE_PREFIX
-mkdir -p "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki"
+
+# The UDP dump port takes data from anyone who can reach it, and plain UDP cannot carry a password, so the network is the check:
+# listen only on the router's LAN address and accept only the sensor network (a /29 holds the router and up to 5 sensors).
+_udp_bind_default="$(env_value UDP_INGRESS_BIND)"
+_udp_allow_default="$(env_value UDP_INGRESS_ALLOW_SOURCE)"
+ask UDP_INGRESS_BIND "Address the UDP dump port listens on (the router's LAN address)" "${_udp_bind_default:-10.10.10.1}"
+ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send to it (CIDR; a /29 = router + 5 sensors)" "${_udp_allow_default:-10.10.10.0/29}"
+[[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address such as 10.10.10.1)."
+[[ "$UDP_INGRESS_ALLOW_SOURCE" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?(,[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?)*$ ]] \
+    || err "Invalid sensor network (an IPv4 address or CIDR, comma-separated)."
+ "${POD_STATE_DIR}/pki"
 # A router whose certificates were issued by hand (the parent has no router CA to enrol from) is installed from files placed in
 # ${POD_STATE_DIR}/certs/efdi/ before running this script: <namespace>-cert.pem (leaf, with the intermediate CA after it is fine),
 # <namespace>-key.pem and efdi-ca-root.pem (the CA certificates it trusts). Then there is no enrollment.
@@ -485,6 +498,7 @@ if [ -f "$ENV_FILE" ]; then
     MANAGED_KEYS+="|ZENOH_LOCAL_ENDPOINT|ZENOH_LISTEN_PORT|ZENOH_LOCAL_TCP_PORT|ZENOH_LOG|ZENOH_FABRIC_ENDPOINT"
     MANAGED_KEYS+="|EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_TOKEN"
     MANAGED_KEYS+="|EFDI_SHELL_CONTROL_HOST|EFDI_SHELL_CONTROL_PORT|ZENOH_ADMIN_SECRET_KEY"
+    MANAGED_KEYS+="|UDP_INGRESS_PORT|UDP_INGRESS_DISPATCH|UDP_INGRESS_BIND|UDP_INGRESS_ALLOW_SOURCE"
     EXTRA_LINES=$(grep -Ev "^(#|[[:space:]]*$)" "$ENV_FILE" 2>/dev/null \
                   | grep -Ev "^(${MANAGED_KEYS})=" || true)
 fi
@@ -513,6 +527,8 @@ fi
     echo ""
     echo "# ── UDP dump port (edge-udp-ingress): every datagram goes into Zenoh unchanged ─"
     echo "UDP_INGRESS_PORT=${UDP_INGRESS_PORT}"
+    echo "UDP_INGRESS_BIND=${UDP_INGRESS_BIND}"
+    echo "UDP_INGRESS_ALLOW_SOURCE=${UDP_INGRESS_ALLOW_SOURCE}"
     echo "UDP_INGRESS_DISPATCH=asterix"
     echo ""
     echo "# ── Local control agent (the parent gateway talks to this) ─────────────"
