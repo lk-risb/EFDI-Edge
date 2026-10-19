@@ -83,6 +83,7 @@ SERVICES=(
     zenoh
     admin-control
     cert-renewer supervisor presence
+    edge-udp-ingress
 )
 
 # Restore only non-secret launcher choices. Explicit compose/.env values win;
@@ -134,6 +135,7 @@ declare -A SVC_CAT=(
     [cert-renewer]="Infrastructure"
     [supervisor]="Infrastructure"
     [presence]="Infrastructure"
+    [edge-udp-ingress]="Data relay"
 )
 
 declare -A SVC_DESC=(
@@ -142,6 +144,7 @@ declare -A SVC_DESC=(
     [cert-renewer]="Automatic short-lived transport certificate renewal"
     [supervisor]="Auto-restarts a crashed control-plane process"
     [presence]="Liveliness presence tokens (fabric node visibility in panoscope)"
+    [edge-udp-ingress]="UDP dump port: every datagram on one LAN port goes into Zenoh unchanged (raw/udp/ingress)"
 )
 
 # ── Ready check — 0=can start, 1=missing config ───────────────────────────
@@ -155,7 +158,7 @@ svc_ready() {
                -f "${EFDI_STEP_RENEW_CERT_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-cert.pem}" &&
                -f "${EFDI_STEP_RENEW_KEY_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-key.pem}" ]]
             ;;
-        presence) [[ -n "${PARTNER_NAMESPACE:-}" ]] ;;
+        presence|edge-udp-ingress) [[ -n "${PARTNER_NAMESPACE:-}" ]] ;;
         *)        return 0 ;;
     esac
 }
@@ -425,6 +428,10 @@ launch() {
 
         presence)
             _start presence control/presence.py
+            ;;
+
+        edge-udp-ingress)
+            _start edge-udp-ingress bridges/edge_udp_ingress_bridge.py
             ;;
 
         cert-renewer)
