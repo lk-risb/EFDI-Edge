@@ -355,7 +355,7 @@ ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/ro
 export NAMESPACE_PREFIX
 mkdir -p "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki"
 # A router whose certificates were issued by hand (the parent has no router CA to enrol from) is installed from files placed in
-# compose/certs/efdi/ before running this script: <namespace>-cert.pem (leaf, with the intermediate CA after it is fine),
+# ${POD_STATE_DIR}/certs/efdi/ before running this script: <namespace>-cert.pem (leaf, with the intermediate CA after it is fine),
 # <namespace>-key.pem and efdi-ca-root.pem (the CA certificates it trusts). Then there is no enrollment.
 _PRE="$BUNDLE_DIR/efdi"
 if [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; then
