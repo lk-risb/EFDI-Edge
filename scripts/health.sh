@@ -94,7 +94,7 @@ fi
 
 info "Control-plane processes"
 PID_DIR="${POD_STATE_DIR}/.pids"
-for svc in admin-control presence supervisor; do
+for svc in admin-control presence supervisor edge-udp-ingress; do
     pid_file="$PID_DIR/$svc.pid"
     if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
         ok "$svc running (pid $(cat "$pid_file"))"
@@ -174,7 +174,7 @@ if [ -t 0 ] && [ -z "${EFDI_NONINTERACTIVE:-}" ]; then
             fi
             ;;
         2)
-            echo "  Services: admin-control, presence, supervisor, cert-renewer"
+            echo "  Services: admin-control, presence, supervisor, cert-renewer, edge-udp-ingress"
             read -rp "  Service name to restart: " _TS_SERVICE
             "$ROOT/scripts/stop.sh" "$_TS_SERVICE" 2>/dev/null || true
             if EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --service "$_TS_SERVICE"; then

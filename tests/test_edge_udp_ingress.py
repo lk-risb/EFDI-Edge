@@ -1,0 +1,46 @@
+import pathlib
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1] / "compose"
+sys.path[:0] = [str(ROOT), str(ROOT / "control"), str(ROOT / "bridges")]
+
+import edge_udp_ingress_bridge as bridge  # noqa: E402
+
+
+def test_asterix_datagram_with_two_blocks_is_split_per_category():
+    datagram = bytes([48, 0, 5, 1, 2]) + bytes([34, 0, 4, 9])
+    profile, routed = bridge.dispatch_asterix(datagram, None)
+    assert profile == "cat48,cat34"
+    assert [suffix for suffix, _ in routed] == ["raw/asterix/cat48", "raw/asterix/cat34"]
+
+
+def test_category_filter_limits_routing_not_profile():
+    datagram = bytes([48, 0, 5, 1, 2]) + bytes([34, 0, 4, 9])
+    profile, routed = bridge.dispatch_asterix(datagram, frozenset({48}))
+    assert profile == "cat48,cat34"
+    assert [suffix for suffix, _ in routed] == ["raw/asterix/cat48"]
+
+
+@pytest.mark.parametrize("payload", [b"", b"<event/>", bytes([48, 0, 9, 1])])
+def test_non_asterix_is_rejected_by_the_dispatcher(payload):
+    with pytest.raises(ValueError):
+        bridge.dispatch_asterix(payload, None)
+
+
+def test_dispatchers_empty_means_plain_dump_and_unknown_is_an_error():
+    assert bridge.parse_dispatchers("") == ()
+    assert bridge.parse_dispatchers(" ASTERIX ") == ("asterix",)
+    with pytest.raises(ValueError):
+        bridge.parse_dispatchers("cot")
+
+
+def test_envelope_keeps_the_bytes_unchanged_for_unknown_protocol():
+    payload = b"<event version='2.0'/>"
+    envelope = bridge.envelope_for(payload, "192.168.1.5", 4000, 7, "unknown", "", 1.5)
+    assert envelope.payload == payload
+    assert envelope.protocol == "unknown"
+    assert not envelope.HasField("profile")
+    assert envelope.source_address == "192.168.1.5:4000"
+    assert envelope.sequence == 7

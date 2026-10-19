@@ -134,6 +134,7 @@ SERVICE_SPECS = [
     ("cert-renewer", "Infrastructure", "Short-lived transport certificate renewal"),
     ("supervisor", "Infrastructure", "Auto-restarts a crashed control-plane process"),
     ("presence", "Infrastructure", "Liveliness presence tokens"),
+    ("edge-udp-ingress", "Data relay", "UDP dump port: every datagram into Zenoh unchanged"),
 ]
 SERVICE_NAMES = {name for name, _, _ in SERVICE_SPECS}
 
@@ -145,13 +146,14 @@ SERVICE_SOURCES = {
     "cert-renewer": "(managed) step-ca certificate renewal",
     "supervisor": "control/supervisor.py",
     "presence": "control/presence.py",
+    "edge-udp-ingress": "bridges/edge_udp_ingress_bridge.py",
 }
 
 
 def _service_kind(name: str, source: str) -> str:
-    """One-word role. EFDI-Edge has no bridges/protocols/layers — every
-    service here is infrastructure."""
-    return "infrastructure"
+    """One-word role. The UDP dump port is the one data service (stoppable from
+    the control API); everything else is infrastructure."""
+    return "bridge" if name == "edge-udp-ingress" else "infrastructure"
 
 _SERVICE_REQUIRED_KEYS: dict[str, tuple[str, ...]] = {}
 
@@ -174,6 +176,8 @@ EDITABLE_EXACT = {
     "ZENOH_LOG",
     "ZENOH_ADMIN_TRUSTED_PARENT_HOST_CERT_PATH", "ZENOH_ADMIN_TRUSTED_PARENT_CN",
     "EFDI_PARENT_NAMESPACE", "EFDI_TRUST_DOMAIN",
+    "UDP_INGRESS_BIND", "UDP_INGRESS_PORT", "UDP_INGRESS_DISPATCH", "ASTERIX_CATEGORIES",
+    "UDP_INGRESS_MULTICAST_GROUP", "UDP_INGRESS_MULTICAST_INTERFACE", "UDP_INGRESS_ALLOW_SOURCE",
 }
 EDITABLE_PREFIXES = ()
 SECRET_MARKERS = ("PASS", "PASSWORD", "TOKEN", "SECRET", "_KEY", "PRIVATE_KEY")

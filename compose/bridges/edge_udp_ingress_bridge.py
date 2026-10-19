@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""UDP dump port: every datagram that arrives on one LAN port goes into Zenoh unchanged, whatever it is.
+
+This is the edge router's whole data path. Nothing here decodes a payload; the zenoh-gateway does that.
+
+  <topic root>/raw/udp/ingress     every datagram, in a RawEnvelope (efdi.data.v2): the bytes, source address, time, sequence number.
+                                   CoT, NVG, ASTERIX or anything else is here, with protocol "unknown" unless a dispatcher below claims it.
+
+Optional dispatchers (UDP_INGRESS_DISPATCH, comma-separated; empty = plain dump) additionally publish a datagram the dispatcher
+recognises, still unchanged, on a topic the gateway already consumes:
+
+  asterix   when the whole datagram is consecutive ASTERIX data blocks whose lengths add up exactly, each block on
+            <topic root>/raw/asterix/cat<category> (ASTERIX_CATEGORIES limits which; default all)
+
+A new protocol is one more entry in DISPATCHERS. The topic root is <namespace prefix>/<this router's namespace>, for example
+XX/UNIT/SITE-A-EDGE. Same raw topics as bridges/vendors/random/udp_ingress_bridge.py in the parent EFDI repo, so the gateway
+treats this router's data like any pod's.
+"""
+
+import argparse
+import ipaddress
+import os
+import socket
+import struct
+import time
+
+import zenoh
+
+from namespace_prefix import topic_root
+from protocols.gateway import open_session
+from protocols.raw_envelope import FULL_NAME, RawEnvelope
+
+MAX_DATAGRAM = 65_535
+
+
+def split_asterix_datagram(datagram: bytes) -> list[tuple[int, bytes]]:
+    """Return ``(category, complete_frame)`` entries or reject the datagram."""
+    if not datagram:
+        raise ValueError("empty datagram")
+    frames = []
+    offset = 0
+    while offset < len(datagram):
+        if len(datagram) - offset < 3:
+            raise ValueError("trailing bytes shorter than an ASTERIX header")
+        category = datagram[offset]
+        length = struct.unpack_from(">H", datagram, offset + 1)[0]
+        if length < 3:
+            raise ValueError("invalid ASTERIX frame length {}".format(length))
+        end = offset + length
+        if end > len(datagram):
+            raise ValueError("ASTERIX frame length exceeds datagram")
+        frames.append((category, datagram[offset:end]))
+        offset = end
+    return frames
+
+
+def dispatch_asterix(datagram: bytes, categories) -> tuple[str, list[tuple[str, bytes]]]:
+    """(profile, [(topic suffix, frame)]) for an ASTERIX datagram; raises ValueError if it is not one."""
+    frames = split_asterix_datagram(datagram)
+    profile = ",".join("cat{}".format(category) for category, _frame in frames)
+    return profile, [("raw/asterix/cat{}".format(category), frame) for category, frame in frames
+                     if categories is None or category in categories]
+
+
+DISPATCHERS = {"asterix": dispatch_asterix}      # name -> function(datagram, asterix categories); more protocols go here
+
+
+def parse_dispatchers(value: str) -> tuple[str, ...]:
+    names = tuple(item.strip().lower() for item in value.split(",") if item.strip())
+    unknown = [name for name in names if name not in DISPATCHERS]
+    if unknown:
+        raise ValueError("unknown dispatcher {} (known: {})".format(", ".join(unknown), ", ".join(sorted(DISPATCHERS)) or "none"))
+    return names
+
+
+def parse_categories(value: str) -> frozenset[int] | None:
+    """None means every category; otherwise the listed ones."""
+    value = value.strip().lower()
+    if value in ("", "all", "*"):
+        return None
+    categories = set()
+    for item in value.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            category = int(item, 10)
+        except ValueError as exc:
+            raise ValueError("invalid ASTERIX category {!r}".format(item)) from exc
+        if not 0 <= category <= 255:
+            raise ValueError("ASTERIX category outside 0..255: {}".format(category))
+        categories.add(category)
+    if not categories:
+        raise ValueError("at least one ASTERIX category is required (or 'all')")
+    return frozenset(categories)
+
+
+def parse_source_networks(values: list[str]) -> tuple[ipaddress.IPv4Network, ...]:
+    networks = []
+    for value in values:
+        for item in value.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                network = ipaddress.ip_network(item, strict=False)
+            except ValueError as exc:
+                raise ValueError("invalid allowed source {!r}".format(item)) from exc
+            if not isinstance(network, ipaddress.IPv4Network):
+                raise ValueError("only IPv4 sources are supported: {}".format(item))
+            networks.append(network)
+    return tuple(networks)
+
+
+def source_allowed(source_ip: str, networks: tuple[ipaddress.IPv4Network, ...]) -> bool:
+    if not networks:
+        return True
+    address = ipaddress.ip_address(source_ip)
+    return any(address in network for network in networks)
+
+
+def open_udp_socket(bind: str, port: int, multicast_group: str, multicast_interface: str):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((bind, port))
+    if multicast_group:
+        group = ipaddress.ip_address(multicast_group)
+        interface = ipaddress.ip_address(multicast_interface)
+        if not isinstance(group, ipaddress.IPv4Address) or not group.is_multicast:
+            sock.close()
+            raise ValueError("multicast group must be an IPv4 multicast address")
+        if not isinstance(interface, ipaddress.IPv4Address):
+            sock.close()
+            raise ValueError("multicast interface must be an IPv4 address")
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(str(group)) + socket.inet_aton(str(interface)))
+    return sock
+
+
+def envelope_for(datagram: bytes, source_ip: str, source_port: int, sequence: int, protocol: str, profile: str, now: float):
+    envelope = RawEnvelope(
+        received_timestamp=now,
+        source="udp-ingress",
+        protocol=protocol,
+        transport="udp",
+        source_address="{}:{}".format(source_ip, source_port),
+        sequence=sequence,
+        payload=datagram,
+        content_type="application/octet-stream",
+    )
+    if profile:
+        envelope.profile = profile
+    return envelope
+
+
+def run(args) -> None:
+    categories = parse_categories(args.categories)
+    dispatchers = parse_dispatchers(args.dispatch)
+    allowed_sources = parse_source_networks(args.allow_source)
+    sock = open_udp_socket(args.bind, args.port, args.multicast_group, args.multicast_interface)
+    root = topic_root()
+    if not root:
+        raise SystemExit("topic root is empty: set PARTNER_NAMESPACE (and the namespace prefix) first")
+    while True:
+        try:
+            session = open_session()
+            break
+        except Exception as exc:
+            print("UDP ingress Zenoh connect failed: {} — retry in 10s".format(exc), flush=True)
+            time.sleep(10)
+    drop = zenoh.CongestionControl.DROP              # a slow uplink must never block the receive loop
+    raw_publisher = session.declare_publisher("{}/raw/udp/ingress".format(root), congestion_control=drop)
+    publishers = {}                                  # topic suffix -> publisher, created when first needed
+
+    def publisher_for(suffix: str):
+        if suffix not in publishers:
+            publishers[suffix] = session.declare_publisher("{}/{}".format(root, suffix), congestion_control=drop)
+        return publishers[suffix]
+
+    print("UDP dump port {}:{} -> {}/raw/udp/ingress; dispatchers: {}{}".format(
+        args.bind, args.port, root, ",".join(dispatchers) or "none (plain dump)",
+        "; ASTERIX categories: " + ("all" if categories is None else ",".join(str(c) for c in sorted(categories)))
+        if "asterix" in dispatchers else ""), flush=True)
+    if args.multicast_group:
+        print("multicast group={} interface={}".format(args.multicast_group, args.multicast_interface), flush=True)
+    if allowed_sources:
+        print("allowed sources={}".format(",".join(str(n) for n in allowed_sources)), flush=True)
+    try:
+        sequence = 0
+        while True:
+            datagram, address = sock.recvfrom(MAX_DATAGRAM)
+            source_ip = address[0]
+            if not source_allowed(source_ip, allowed_sources):
+                if args.verbose:
+                    print("UDP rejected source", source_ip, flush=True)
+                continue
+            sequence += 1
+            protocol, profile, routed = "unknown", "", []
+            for name in dispatchers:
+                try:
+                    profile, routed = DISPATCHERS[name](datagram, categories)
+                except ValueError:
+                    continue
+                protocol = name
+                break
+            if args.verbose:
+                print("UDP {} bytes from {}:{} protocol={}{}".format(
+                    len(datagram), source_ip, address[1], protocol, " " + profile if profile else ""), flush=True)
+            envelope = envelope_for(datagram, source_ip, address[1], sequence, protocol, profile, time.time())
+            raw_publisher.put(envelope.SerializeToString(), encoding=zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
+            for suffix, payload in routed:
+                publisher_for(suffix).put(payload, encoding=zenoh.Encoding.APPLICATION_OCTET_STREAM)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sock.close()
+        raw_publisher.undeclare()
+        for publisher in publishers.values():
+            publisher.undeclare()
+        session.close()
+
+
+def main() -> None:
+    env = os.environ.get
+    parser = argparse.ArgumentParser(description="UDP dump port: relay every datagram into Zenoh, unchanged")
+    parser.add_argument("--bind", default=env("UDP_INGRESS_BIND", "0.0.0.0"), help="local address to listen on; the router's LAN address keeps it off the WAN side")
+    parser.add_argument("--port", type=int, default=int(env("UDP_INGRESS_PORT", "50000") or "50000"))
+    parser.add_argument("--dispatch", default=env("UDP_INGRESS_DISPATCH", "asterix"),
+                        help="protocols to also route to their own raw topic, comma-separated ({}); empty = plain dump".format(", ".join(sorted(DISPATCHERS))))
+    parser.add_argument("--categories", default=env("ASTERIX_CATEGORIES", "all"), help="ASTERIX categories to publish, comma-separated, or 'all' (dispatcher asterix)")
+    parser.add_argument("--multicast-group", default=env("UDP_INGRESS_MULTICAST_GROUP", ""))
+    parser.add_argument("--multicast-interface", default=env("UDP_INGRESS_MULTICAST_INTERFACE", "0.0.0.0"))
+    parser.add_argument("--allow-source", action="append", default=[env("UDP_INGRESS_ALLOW_SOURCE", "")],
+                        help="allowed IPv4 address/CIDR; repeat or comma-separate")
+    parser.add_argument("--verbose", "-v", action="store_true")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65_535:
+        parser.error("--port must be between 1 and 65535")
+    try:
+        parse_categories(args.categories)
+        parse_dispatchers(args.dispatch)
+        parse_source_networks(args.allow_source)
+    except ValueError as exc:
+        parser.error(str(exc))
+    run(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -328,7 +328,12 @@ EXISTING_POD_STATE=""
 if [ -f "$ENV_FILE" ]; then
     EXISTING_POD_STATE=$(grep '^POD_STATE_DIR=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '[:space:]')
 fi
-ask POD_STATE_DIR "POD_STATE_DIR" "${EXISTING_POD_STATE:-$HOME/efdi-edge-state}"
+while true; do
+    ask POD_STATE_DIR "POD_STATE_DIR" "${EXISTING_POD_STATE:-$HOME/efdi-edge-state}"
+    # An absolute path of plain characters only: a stray key press (an arrow key types ESC [ D) once became a folder name here.
+    [[ "$POD_STATE_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] && break
+    warn "POD_STATE_DIR must be an absolute path of letters, digits and . _ / - only (got: ${POD_STATE_DIR@Q})."
+done
 BUNDLE_DIR="${POD_STATE_DIR}/certs"
 ZENOH_LOCAL_ENDPOINT="tcp/127.0.0.1:7448"
 section_done
@@ -445,6 +450,8 @@ section_done
 
 # ── Local control agent secret ────────────────────────────────────────────────
 section "Local control agent"
+UDP_INGRESS_PORT="$(env_value UDP_INGRESS_PORT)"
+UDP_INGRESS_PORT="${UDP_INGRESS_PORT:-50000}"
 EFDI_CONTROL_TOKEN="$(env_value EFDI_CONTROL_TOKEN)"
 EFDI_CONTROL_TOKEN="${EFDI_CONTROL_TOKEN:-$(openssl rand -hex 32)}"
 ZENOH_ADMIN_SECRET_KEY="$(env_value ZENOH_ADMIN_SECRET_KEY)"
@@ -503,6 +510,10 @@ fi
     echo "ZENOH_LISTEN_PORT=7447"
     echo "ZENOH_LOCAL_TCP_PORT=7448"
     echo "ZENOH_LOG=info"
+    echo ""
+    echo "# ── UDP dump port (edge-udp-ingress): every datagram goes into Zenoh unchanged ─"
+    echo "UDP_INGRESS_PORT=${UDP_INGRESS_PORT}"
+    echo "UDP_INGRESS_DISPATCH=asterix"
     echo ""
     echo "# ── Local control agent (the parent gateway talks to this) ─────────────"
     echo "EFDI_CONTROL_BIND=127.0.0.1"
