@@ -141,7 +141,8 @@ curl -fsSL https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main/scripts/inst
    plane via `start.sh --restore`.
 
 On a Teltonika RUTC50 (RutOS) this installer cannot run directly; the router runs one
-Debian pod container that does. See `docs/05-teltonika-router.md`.
+Debian pod container that does. See `docs/05-teltonika-router.md`, and `docs/06-standing-up-an-edge-router.md` for the whole path
+from a new router to data flowing, with every command and the traps met so far.
 
 See `docs/03-bootstrap-and-install.md` for the full walkthrough (every
 step is safe to re-run), and `docs/04-troubleshooting.md` if a step fails

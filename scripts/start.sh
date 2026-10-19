@@ -2,6 +2,11 @@
 # start.sh — interactive EFDI-Edge service launcher
 # Usage: ./start.sh [--restore]
 
+# ── OS facts first, in the RutOS login-banner layout ─────────────────────
+_b="$(dirname "${BASH_SOURCE[0]}")/_banner.sh"
+[[ -f "$_b" ]] && { . "$_b"; os_banner; }
+
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_DIR="$SCRIPT_DIR/compose"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
@@ -69,9 +74,9 @@ fi
 # ── ANSI colors (only when stdout is a terminal) ───────────────────────────
 if [[ -t 1 ]]; then
     R='\033[0m' BOLD='\033[1m' DIM='\033[2m'
-    GREEN='\033[32m' YELLOW='\033[33m' CYAN='\033[36m'
+    GREEN='\033[32m' YELLOW='\033[33m' NATO_BLUE='\033[38;2;0;73;144m'
 else
-    R='' BOLD='' DIM='' GREEN='' YELLOW='' CYAN=''
+    R='' BOLD='' DIM='' GREEN='' YELLOW='' NATO_BLUE=''
 fi
 
 # ── Service registry ───────────────────────────────────────────────────────
@@ -563,7 +568,7 @@ draw_menu() {
         local cat="${SVC_CAT[$svc]}"
 
         if [[ "$cat" != "$prev_cat" ]]; then
-            printf "\n  ${CYAN}${BOLD}%s${R}\n" "$cat"
+            printf "\n  ${NATO_BLUE}${BOLD}%s${R}\n" "$cat"
             printf "  ${DIM}──────────────────────────────────────────────────────────${R}\n"
             prev_cat="$cat"
         fi
