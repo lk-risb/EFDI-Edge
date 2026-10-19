@@ -347,7 +347,14 @@ echo "  the central zenoh-gateway instance's WebUI."
 echo ""
 ask GATEWAY_WEBUI_URL "Parent zenoh-gateway WebUI base URL (e.g. https://zenoh-gateway.example)"
 ask PARTNER_NAMESPACE "This router's namespace (short identifier, e.g. site-alpha-radar)"
-ask ZENOH_FABRIC_ENDPOINT "Parent Zenoh fabric endpoint to dial (e.g. tls/zenoh-gateway.example:7447)"
+# The router resolves names through its host's DNS. In the Debian pod on a Teltonika that resolver does not know the NetBird mesh
+# names, so a name like tls/zenoh-gateway.example.org:7447 would never connect, silently. Ask again until the host resolves (or is an address).
+while true; do
+    ask ZENOH_FABRIC_ENDPOINT "Parent Zenoh fabric endpoint to dial (e.g. tls/zenoh-gateway.example:7447, or tls/<NetBird IP>:7447)"
+    _EP_HOST="${ZENOH_FABRIC_ENDPOINT#*/}"; _EP_HOST="${_EP_HOST%:*}"
+    if [[ "$_EP_HOST" =~ ^[0-9.]+$ ]] || getent hosts "$_EP_HOST" >/dev/null 2>&1 || [ -n "${EFDI_SKIP_DNS_CHECK:-}" ]; then break; fi
+    warn "'$_EP_HOST' does not resolve on this host (a mesh name may be unknown to its DNS). Enter the parent's NetBird address instead, e.g. tls/100.x.y.z:7447."
+done
 # The managed namespace this router enrols under is <prefix>/<router namespace>, so with prefix LTU/SP and namespace
 # site-a-EDGE it is XX/UNIT/SITE-A-EDGE. The prefix used to be fixed to EFDI.
 ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/router namespace)" "${NAMESPACE_PREFIX:-EFDI}"
