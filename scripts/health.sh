@@ -120,6 +120,9 @@ if command -v netbird >/dev/null 2>&1; then
         warn "NetBird is installed but not connected — this router cannot reach the parent gateway"
         _HEALTH_FAILED=1
     fi
+elif [ "$(zenoh_mode)" = native ] && ip -4 addr show "${EFDI_NETBIRD_IFACE:-wt0}" 2>/dev/null | grep -q 'inet '; then
+    # The Debian pod shares the host's network; NetBird runs on the host, so only its interface is visible here.
+    ok "NetBird interface ${EFDI_NETBIRD_IFACE:-wt0} up ($(ip -4 addr show "${EFDI_NETBIRD_IFACE:-wt0}" | awk '/inet / {print $2}' | cut -d/ -f1 | head -1))"
 else
     warn "NetBird is not installed — this router cannot reach the parent gateway over the mesh"
 fi
