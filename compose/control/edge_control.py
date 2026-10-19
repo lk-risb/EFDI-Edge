@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """edge_control.py — obey signed commands from the gateway over Zenoh.
 
-Subscribes to <PARTNER_NAMESPACE>/ctl/cmd. A command runs only if signed_command.verify() accepts it: signed by a
+Subscribes to <topic root>/ctl/cmd (NAMESPACE_PREFIX/PARTNER_NAMESPACE, e.g. XX/UNIT/SITE-A-EDGE). A command runs only if signed_command.verify() accepts it: signed by a
 certificate that chains to the EFDI CA root and names one of EDGE_CONTROL_SIGNERS, addressed to this router,
 fresh, and with a counter above the last one accepted (kept in POD_STATE_DIR/edge-control.counter).
 Accepted actions are a fixed list, nothing is run from the payload:
   status                 report the services that are running
   restart <service>     stop and start one of the pod's own services (never zenoh or edge-control itself)
-Every outcome, accepted or refused, goes to <PARTNER_NAMESPACE>/ctl/status as JSON and to the log.
+Every outcome, accepted or refused, goes to <topic root>/ctl/status as JSON and to the log.
 
 Env:
   EDGE_CONTROL_SIGNERS   comma list of signer names to obey (default EFDI_PARENT_NAMESPACE, else gateway1)
@@ -20,9 +20,10 @@ import os
 import subprocess
 import time
 
+from namespace_prefix import topic_root
 from signed_command import CommandError, verify
 
-SLOT = os.environ.get("PARTNER_NAMESPACE", "")
+SLOT = topic_root()    # the full data root (prefix/partner), the key space the gateway's ACL grants this router
 STATE = os.environ.get("POD_STATE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "state"))
 PID_DIR = os.path.join(STATE, ".pids")
 COUNTER_FILE = os.path.join(STATE, "edge-control.counter")
