@@ -23,7 +23,7 @@ ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         bash sudo git curl ca-certificates python3 python3-venv python3-pip gettext-base openssl \
-        netcat-openbsd iproute2 procps unzip \
+        netcat-openbsd iproute2 procps unzip shellcheck \
  && rm -rf /var/lib/apt/lists/*
 
 # zenohd and its two plugins (storage_manager, rest), the same release the Docker image of the router is built from; step (certificate
