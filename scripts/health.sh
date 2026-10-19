@@ -16,6 +16,10 @@ PYTHON="$ROOT/compose/venv/bin/python3"
 [ -f "$ENV_FILE" ] || fail "compose/.env not found — run ./install.sh first"
 [ -x "$PYTHON" ] || PYTHON="$(command -v python3)"
 cd "$ROOT"
+POD_STATE_DIR="${POD_STATE_DIR:-$(grep '^POD_STATE_DIR=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]')}"
+export POD_STATE_DIR
+# shellcheck source=scripts/_zenoh.sh
+. "$ROOT/scripts/_zenoh.sh"
 
 banner "Health Check"
 
@@ -52,12 +56,14 @@ else
     warn "shellcheck is not installed; shell syntax passed but linting was skipped"
 fi
 
+if [ "$(zenoh_mode)" = docker ]; then
 info "Compose rendering"
 if docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config -q; then
     ok "Compose file renders"
 else
     warn "Compose file failed to render (see above)"
     _HEALTH_FAILED=1
+fi
 fi
 
 info "Router state files"
@@ -77,13 +83,12 @@ done
 [ "$_STATE_MISSING" -eq 0 ] && ok "Router state files present"
 [ "$_STATE_MISSING" -eq 1 ] && _HEALTH_FAILED=1
 
-info "Zenoh router container"
-if docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps zenoh-router \
-        --format "{{.Status}}" 2>/dev/null | grep -q "healthy\|Up"; then
+info "Zenoh router ($(zenoh_mode))"
+if zenoh_is_up; then
     ok "zenoh-router is up"
 else
     warn "zenoh-router is not running or not healthy"
-    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --no-color --tail=50 zenoh-router 2>&1 || true
+    zenoh_logs
     _HEALTH_FAILED=1
 fi
 
@@ -128,9 +133,11 @@ else
     warn "gitleaks is not installed; tracked-file secret scan was skipped"
 fi
 
+if [ "$(zenoh_mode)" = docker ]; then
 info "Container status"
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps \
     --format 'table {{.Name}}\t{{.Status}}'
+fi
 
 printf '\n'
 if [ "$_HEALTH_FAILED" -eq 0 ]; then
@@ -157,7 +164,7 @@ if [ -t 0 ] && [ -z "${EFDI_NONINTERACTIVE:-}" ]; then
     read -rp "  Action [1/2/Q]: " _TS_ACTION
     case "${_TS_ACTION:-Q}" in
         1)
-            if docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" restart zenoh-router; then
+            if zenoh_restart; then
                 ok "Restarted zenoh-router"
             else
                 warn "Could not restart zenoh-router — see output above"

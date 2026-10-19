@@ -1,0 +1,13 @@
+# Automated update pull requests: the security workflow reports advisories, these propose the fix.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /compose
+    schedule: { interval: weekly, day: monday }
+    groups:
+      python-runtime:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }

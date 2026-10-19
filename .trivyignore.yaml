@@ -1,0 +1,2 @@
+# Findings accepted on purpose, each with a reason and an expiry. Anything not listed fails the scan.
+vulnerabilities: []

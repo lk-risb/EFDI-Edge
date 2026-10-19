@@ -140,6 +140,9 @@ curl -fsSL https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main/scripts/inst
 5. Write `compose/.env`, start `zenoh-router`, and start the local control
    plane via `start.sh --restore`.
 
+On a Teltonika RUTC50 (RutOS) this installer cannot run directly; the router runs one
+Debian pod container that does. See `docs/05-teltonika-router.md`.
+
 See `docs/03-bootstrap-and-install.md` for the full walkthrough (every
 step is safe to re-run), and `docs/04-troubleshooting.md` if a step fails
 partway through.

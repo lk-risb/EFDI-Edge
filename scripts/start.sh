@@ -50,6 +50,7 @@ export DATA_NAMESPACE_PREFIX_FILE="${POD_STATE_DIR}/data-topic-prefix"
 export PYTHONPATH="$COMPOSE_DIR:$COMPOSE_DIR/control${PYTHONPATH:+:$PYTHONPATH}"
 LOG_DIR="$POD_STATE_DIR/logs"
 PID_DIR="$POD_STATE_DIR/.pids"
+. "$SCRIPT_DIR/scripts/_zenoh.sh"
 LAUNCHER_STATE_FILE="$POD_STATE_DIR/launcher-state.env"
 mkdir -p "$LOG_DIR" "$PID_DIR"
 
@@ -136,7 +137,7 @@ declare -A SVC_CAT=(
 )
 
 declare -A SVC_DESC=(
-    [zenoh]="Zenoh message router (Docker)"
+    [zenoh]="Zenoh message router (Docker, or native zenohd on a Teltonika pod)"
     [admin-control]="Remote control agent — the central zenoh-gateway WebUI talks to this, not a local UI"
     [cert-renewer]="Automatic short-lived transport certificate renewal"
     [supervisor]="Auto-restarts a crashed control-plane process"
@@ -362,6 +363,11 @@ launch() {
     case "$name" in
 
         zenoh)
+            if [[ "$(zenoh_mode)" == native ]]; then
+                printf "  ${GREEN}[start]${R} zenohd (native)\n"
+                zenoh_native_up || printf "  ${YELLOW}[warn]${R}  zenohd did not start — see %s/zenoh.log\n" "$LOG_DIR"
+                return
+            fi
             if [[ -f "${POD_STATE_DIR}/pki/step-ca/config/ca.json" ]]; then
                 mesh_ip=$(netbird status 2>/dev/null | sed -n 's/.*NetBird IP:[[:space:]]*\([0-9.]*\).*/\1/p' | head -1 || true)
                 if [[ "$mesh_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
