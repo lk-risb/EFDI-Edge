@@ -7,6 +7,7 @@
 os_banner() {
     local rule="--------------------------------------------------------" nb='\033[38;2;0;73;144m' nc='\033[0m'
     local os kernel arch host virt up
+    # shellcheck source=/dev/null
     os="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-}")"
     os="${os:-$(uname -s)}"
     kernel="$(uname -r)"

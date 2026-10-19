@@ -28,6 +28,7 @@ ip -4 addr show "$iface" 2>/dev/null | grep -q 'inet ' \
 
 if docker inspect "$NAME" >/dev/null 2>&1; then
     echo "replacing the existing container $NAME (volume $VOLUME is kept)"
+    docker stop -t 30 "$NAME" >/dev/null 2>&1 || true   # SIGTERM first: the entrypoint stops the services gracefully
     docker rm -f "$NAME" >/dev/null
 fi
 docker run -d --name "$NAME" --network host --restart unless-stopped -v "$VOLUME:/home/efdi" "$IMAGE" >/dev/null

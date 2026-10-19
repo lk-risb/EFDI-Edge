@@ -36,6 +36,28 @@ else
     _HEALTH_FAILED=1
 fi
 
+info "Disk space"
+# A full disk stops builds, databases and services (the TAK VM was found at 100%): warn early, fail only when nearly full.
+_seen_disks=""
+for _p in / "$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"; do
+    if [ -z "$_p" ] || [ ! -d "$_p" ]; then continue; fi
+    _dev="$(df -P "$_p" | awk 'NR == 2 {print $1}')"
+    case " $_seen_disks " in *" $_dev "*) continue ;; esac
+    _seen_disks="$_seen_disks $_dev"
+    _used="$(df -P "$_p" | awk 'NR == 2 {gsub("%", "", $5); print $5}')"
+    [[ "$_used" =~ ^[0-9]+$ ]] || continue
+    if (( _used >= 95 )); then
+        warn "$_p is ${_used}% full ($_dev): builds and databases fail at 100%"
+        docker system df 2>/dev/null || true
+        _HEALTH_FAILED=1
+    elif (( _used >= 85 )); then
+        warn "$_p is ${_used}% full ($_dev)"
+        docker system df 2>/dev/null || true
+    else
+        ok "$_p ${_used}% used ($_dev)"
+    fi
+done
+
 info "Shell syntax and ShellCheck"
 mapfile -d '' -t shell_files < <(
     git ls-files -co --exclude-standard -z -- '*.sh' 2>/dev/null \
@@ -94,7 +116,7 @@ fi
 
 info "Control-plane processes"
 PID_DIR="${POD_STATE_DIR}/.pids"
-for svc in admin-control presence supervisor router-watchdog edge-udp-ingress; do
+for svc in admin-control presence supervisor router-watchdog edge-udp-ingress edge-control; do
     pid_file="$PID_DIR/$svc.pid"
     if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
         ok "$svc running (pid $(cat "$pid_file"))"
@@ -174,7 +196,7 @@ if [ -t 0 ] && [ -z "${EFDI_NONINTERACTIVE:-}" ]; then
             fi
             ;;
         2)
-            echo "  Services: admin-control, presence, supervisor, router-watchdog, cert-renewer, edge-udp-ingress"
+            echo "  Services: admin-control, presence, supervisor, router-watchdog, cert-renewer, edge-udp-ingress, edge-control"
             read -rp "  Service name to restart: " _TS_SERVICE
             "$ROOT/scripts/stop.sh" "$_TS_SERVICE" 2>/dev/null || true
             if EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --service "$_TS_SERVICE"; then

@@ -1,0 +1,192 @@
+#!/bin/sh
+# edge-setup.sh — the first step on any machine that is to become an EFDI-Edge router. Plain sh, so it runs on RutOS/OpenWrt, Alpine,
+# Debian and the rest (curl -fsSL <raw url>/scripts/edge-setup.sh | sh also works: questions are read from the terminal).
+#
+# It asks three things first, offering what it detected, because the next steps differ:
+#   1. the CPU: x86 (amd64) or ARM 64-bit. The pod image and zenohd are built for the CPU they run on, so this must be what the machine is.
+#   2. where this is running:
+#        hardware  a Linux machine or VM of its own (systemd, can run Docker): hands over to scripts/install.sh
+#        container inside a Docker container, such as the EFDI-Edge pod: Zenoh runs natively, NetBird is on the host, /home/efdi must be
+#                  a volume; hands over to scripts/install.sh
+#        router    a router OS (Teltonika RutOS, OpenWrt) with opkg or apk and no bash: sets up Docker's data directory, builds the pod
+#                  image and starts the pod, then you install inside the pod
+#   3. the package manager (opkg, apk, apt, dnf, pacman, zypper), for the commands that follow.
+#
+# Answers can be given in the environment for unattended use: EFDI_SETUP_ARCH=x86|arm64  EFDI_SETUP_ENV=hardware|container|router
+# EFDI_SETUP_PM=<name>  EFDI_SETUP_YES=1 (accept every confirmation)  EFDI_SETUP_DRY_RUN=1 (print what would be done, change nothing).
+set -eu
+
+RAW_URL="${EFDI_EDGE_RAW_URL:-https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main}"
+DRY="${EFDI_SETUP_DRY_RUN:-0}"
+YES="${EFDI_SETUP_YES:-0}"
+MIN_DOCKER_FREE_MB="${EFDI_SETUP_MIN_FREE_MB:-2048}"
+SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "")"
+REPO=""
+[ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/../docker/pod/Dockerfile" ] && REPO="$(cd "$SELF_DIR/.." && pwd)"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'edge-setup: %s\n' "$*" >&2; exit 1; }
+run() { if [ "$DRY" = 1 ]; then printf '[dry run] %s\n' "$*"; else "$@"; fi; }
+
+# ask <var> <question> <default>: the answer is read from the terminal even when the script itself comes through a pipe.
+ask() {
+    _var="$1"; _question="$2"; _default="$3"
+    if [ "$YES" = 1 ]; then eval "$_var=\$_default"; return; fi
+    printf '%s [%s]: ' "$_question" "$_default" >&2
+    if [ -r /dev/tty ]; then read -r _answer < /dev/tty || _answer=""; else read -r _answer || _answer=""; fi
+    eval "$_var=\${_answer:-\$_default}"
+}
+confirm() {   # confirm <question>: yes by default
+    [ "$YES" = 1 ] && return 0
+    _ok=""
+    ask _ok "$1 (y/n)" "y"
+    case "$_ok" in y|Y|yes) return 0 ;; *) return 1 ;; esac
+}
+
+# ---- 1. the CPU -------------------------------------------------------------------------------------------------------------------
+case "$(uname -m)" in
+    x86_64|amd64) detected_arch=x86 ;;
+    aarch64|arm64) detected_arch=arm64 ;;
+    *) detected_arch="$(uname -m)" ;;
+esac
+arch="${EFDI_SETUP_ARCH:-}"
+if [ -z "$arch" ]; then
+    ask arch "CPU: x86 (amd64) or arm64? Detected: $detected_arch" "$detected_arch"
+fi
+case "$arch" in x86|arm64) ;; *) die "unsupported CPU '$arch': EFDI-Edge supports x86 (amd64) and ARM 64-bit (arm64)" ;; esac
+[ "$arch" = "$detected_arch" ] || die "you chose $arch but this machine is $detected_arch: the pod image and zenohd are built for the CPU they run on. Run this on the machine itself."
+
+# ---- 2. where this runs -----------------------------------------------------------------------------------------------------------
+in_container() {
+    [ -f /.dockerenv ] || [ -f /run/.containerenv ] || grep -qE 'docker|containerd|kubepods|lxc' /proc/1/cgroup 2>/dev/null
+}
+is_router_os() {
+    { command -v opkg >/dev/null 2>&1 || command -v apk >/dev/null 2>&1; } \
+        && { [ -f /etc/board.json ] || command -v uci >/dev/null 2>&1; } && [ ! -d /run/systemd/system ]
+}
+if in_container; then detected_env=container
+elif is_router_os; then detected_env=router
+else detected_env=hardware; fi
+env_kind="${EFDI_SETUP_ENV:-}"
+if [ -z "$env_kind" ]; then
+    say "Where is this running?  hardware = a Linux machine or VM of its own | container = inside a Docker container (the pod) | router = a router OS (RutOS, OpenWrt)"
+    ask env_kind "Detected: $detected_env" "$detected_env"
+fi
+case "$env_kind" in hardware|container|router) ;; *) die "answer hardware, container or router" ;; esac
+
+# ---- 3. the package manager -------------------------------------------------------------------------------------------------------
+detected_pm=unknown
+for candidate in opkg apk apt-get dnf pacman zypper; do
+    if command -v "$candidate" >/dev/null 2>&1; then detected_pm="${candidate%-get}"; break; fi
+done
+pm="${EFDI_SETUP_PM:-}"
+[ -n "$pm" ] || ask pm "Package manager (opkg, apk, apt, dnf, pacman, zypper, other). Detected: $detected_pm" "$detected_pm"
+
+say ""
+say "CPU: $arch | running: $env_kind | package manager: $pm"
+say ""
+
+handover() {   # hand over to the full installer, which needs bash
+    [ -n "$REPO" ] || die "scripts/install.sh is not next to this script: clone the repository first (git clone https://github.com/lk-risb/EFDI-Edge.git) and run scripts/edge-setup.sh from it"
+    command -v bash >/dev/null 2>&1 || die "bash is required by the Edge scripts: install it with your package manager ($pm), then run again"
+    say "Handing over to scripts/install.sh"
+    if [ "$DRY" = 1 ]; then say "[dry run] bash $REPO/scripts/install.sh"; exit 0; fi
+    exec bash "$REPO/scripts/install.sh"
+}
+
+# ---- branch: inside a container ---------------------------------------------------------------------------------------------------
+if [ "$env_kind" = container ]; then
+    ID=""
+    if [ -f /etc/os-release ]; then
+        # shellcheck source=/dev/null
+        . /etc/os-release
+    fi
+    case "${ID:-}" in
+        alpine) die "this container is Alpine (musl): the zenohd release EFDI-Edge installs is built for glibc. Use a Debian or Ubuntu based container (docker/pod/Dockerfile is one)." ;;
+    esac
+    if ! grep -q ' /home/efdi ' /proc/self/mountinfo 2>/dev/null && [ "$(id -u)" != 0 ]; then
+        say "warning: /home/efdi is not a mounted volume. Everything the install keeps (repository, certificates, state) is lost when this container is recreated. Start it with -v <volume>:/home/efdi (scripts/router/pod-run.sh does)."
+    fi
+    ip -4 addr show "${EFDI_NETBIRD_IFACE:-wt0}" 2>/dev/null | grep -q 'inet ' \
+        || say "warning: no NetBird interface '${EFDI_NETBIRD_IFACE:-wt0}' is visible: in a container NetBird runs on the host, so start the container with --network host."
+    say "Inside a container Zenoh runs natively (no Docker here), and the services restart through the container's entrypoint."
+    handover
+fi
+
+# ---- branch: a machine of its own -------------------------------------------------------------------------------------------------
+if [ "$env_kind" = hardware ]; then
+    command -v docker >/dev/null 2>&1 || say "Docker is not installed: scripts/install.sh installs it from Docker's repository on apt and dnf systems; on '$pm' install Docker yourself first."
+    handover
+fi
+
+# ---- branch: a router OS (opkg or apk, no bash) -----------------------------------------------------------------------------------
+command -v docker >/dev/null 2>&1 || {
+    case "$pm" in
+        opkg) cmd="opkg update && opkg install dockerd docker" ;;
+        apk)  cmd="apk add docker && rc-update add docker && service docker start" ;;
+        *)    cmd="" ;;
+    esac
+    [ -n "$cmd" ] || die "Docker is not installed and I do not know how to install it with '$pm'"
+    say "Docker is not installed. Command (not verified on every firmware; on Teltonika the WebUI page Services -> Docker is the supported way): $cmd"
+    confirm "Run it now?" || die "install Docker first, then run this again"
+    run sh -c "$cmd"
+}
+ip -4 addr show "${EFDI_NETBIRD_IFACE:-wt0}" 2>/dev/null | grep -q 'inet ' \
+    || say "warning: no NetBird interface '${EFDI_NETBIRD_IFACE:-wt0}' with an address: connect NetBird on this router first (the pod only reads its interface)."
+
+# Docker's data directory: the router's own flash is small. If Docker keeps its data there, offer a bigger mounted disk.
+root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+[ -d "$root" ] || root=/
+free_mb="$(df -Pm "$root" | awk 'NR == 2 {print $4}')"
+case "$free_mb" in ''|*[!0-9]*) die "could not read the free space of $root" ;; esac
+say "Docker keeps its data in $root (${free_mb} MiB free)."
+if [ "$free_mb" -lt "$MIN_DOCKER_FREE_MB" ]; then
+    say "That is less than ${MIN_DOCKER_FREE_MB} MiB. Mounted disks with room:"
+    candidates="$(df -Pm | awk -v need="$MIN_DOCKER_FREE_MB" 'NR > 1 && $4 + 0 >= need && $1 ~ /^\/dev\// && $6 != "/" {print "  " $6 "  (" $4 " MiB free)"}')"
+    [ -n "$candidates" ] || die "no mounted disk has ${MIN_DOCKER_FREE_MB} MiB free: attach or mount storage, then run again"
+    say "$candidates"
+    target=""
+    ask target "Directory on one of them to hold Docker's data" "$(df -Pm | awk -v need="$MIN_DOCKER_FREE_MB" 'NR > 1 && $4 + 0 >= need && $1 ~ /^\/dev\// && $6 != "/" {print $6 "/docker"; exit}')"
+    case "$target" in /*) ;; *) die "give an absolute path" ;; esac
+    confirm "Move Docker's data directory to $target?" || die "Docker's data directory left where it is: the image build would fill it"
+    run mkdir -p "$target"
+    if command -v uci >/dev/null 2>&1 && uci -q get dockerd.globals >/dev/null 2>&1; then
+        run uci set "dockerd.globals.data_root=$target"
+        run uci commit dockerd
+        run /etc/init.d/dockerd restart || true   # may print "start-stop-daemon: not found" on RutOS; the daemon is restarted anyway
+    elif [ ! -e /etc/docker/daemon.json ]; then
+        run mkdir -p /etc/docker
+        if [ "$DRY" = 1 ]; then say "[dry run] write /etc/docker/daemon.json with data-root $target and restart Docker"; else
+            printf '{\n  "data-root": "%s"\n}\n' "$target" > /etc/docker/daemon.json
+            if [ -x /etc/init.d/docker ]; then /etc/init.d/docker restart; elif command -v service >/dev/null 2>&1; then service docker restart; fi
+        fi
+    else
+        die "/etc/docker/daemon.json exists: set \"data-root\": \"$target\" in it yourself and restart Docker, then run this again"
+    fi
+    [ "$DRY" = 1 ] || { say "Docker now uses: $(docker info --format '{{.DockerRootDir}}')"; }
+fi
+
+# The pod image and the container: from a clone if there is one, else from the repository's raw files.
+ctx="$(mktemp -d)"
+trap 'rm -r "$ctx"' EXIT
+fetch() {   # fetch <path in the repository> <file>
+    if [ -n "$REPO" ] && [ -f "$REPO/$1" ]; then cp "$REPO/$1" "$2"
+    elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$RAW_URL/$1"
+    elif command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$RAW_URL/$1"
+    else die "neither wget nor curl is available to download $1"; fi
+}
+if [ "$DRY" = 1 ]; then
+    say "[dry run] fetch docker/pod/Dockerfile, docker/pod/entrypoint.sh and scripts/router/pod-run.sh (from ${REPO:-$RAW_URL})"
+    say "[dry run] docker build --network host -t efdi-edge-pod:<zenoh version> <context>"
+    say "[dry run] sh pod-run.sh efdi-edge-pod:<zenoh version>"
+    exit 0
+fi
+fetch docker/pod/Dockerfile "$ctx/Dockerfile"
+fetch docker/pod/entrypoint.sh "$ctx/entrypoint.sh"
+fetch scripts/router/pod-run.sh "$ctx/pod-run.sh"
+tag="efdi-edge-pod:$(grep -m1 '^ARG ZENOH_VERSION=' "$ctx/Dockerfile" | cut -d= -f2)"
+say "Building $tag on this machine (a few minutes; --network host because the default Docker network cannot resolve names on routers)"
+docker build --network host -t "$tag" "$ctx"
+sh "$ctx/pod-run.sh" "$tag"
+say ""
+say "Next, inside the pod: docker exec -it efdi-edge bash   then: git clone https://github.com/lk-risb/EFDI-Edge.git && cd EFDI-Edge && scripts/edge-setup.sh"

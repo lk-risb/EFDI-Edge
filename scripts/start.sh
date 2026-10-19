@@ -2,8 +2,12 @@
 # start.sh — interactive EFDI-Edge service launcher
 # Usage: ./start.sh [--restore]
 
+# Intended patterns: colour escapes live in variables that are part of the printf format (SC2059), and A && B || C is used as a short if (SC2015).
+# shellcheck disable=SC2059,SC2015
+
 # ── OS facts first, in the RutOS login-banner layout ─────────────────────
 _b="$(dirname "${BASH_SOURCE[0]}")/_banner.sh"
+# shellcheck source=/dev/null
 [[ -f "$_b" ]] && { . "$_b"; os_banner; }
 
 
@@ -88,7 +92,7 @@ SERVICES=(
     zenoh
     admin-control
     cert-renewer supervisor presence router-watchdog
-    edge-udp-ingress
+    edge-udp-ingress edge-control
 )
 
 # Restore only non-secret launcher choices. Explicit compose/.env values win;
@@ -142,6 +146,7 @@ declare -A SVC_CAT=(
     [presence]="Infrastructure"
     [router-watchdog]="Infrastructure"
     [edge-udp-ingress]="Data relay"
+    [edge-control]="Infrastructure"
 )
 
 declare -A SVC_DESC=(
@@ -152,6 +157,7 @@ declare -A SVC_DESC=(
     [presence]="Liveliness presence tokens (fabric node visibility in panoscope)"
     [router-watchdog]="Restarts the local Zenoh router if it stops accepting clients (on unless ROUTER_WATCHDOG=0)"
     [edge-udp-ingress]="UDP dump port: every datagram on one LAN port goes into Zenoh unchanged (raw/udp/ingress)"
+    [edge-control]="Signed commands from the gateway (status, restart a service) on ctl/cmd"
 )
 
 # ── Ready check — 0=can start, 1=missing config ───────────────────────────
@@ -166,6 +172,7 @@ svc_ready() {
                -f "${EFDI_STEP_RENEW_KEY_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-key.pem}" ]]
             ;;
         presence|edge-udp-ingress) [[ -n "${PARTNER_NAMESPACE:-}" ]] ;;
+        edge-control) [[ -n "${PARTNER_NAMESPACE:-}" && -r "${EDGE_CONTROL_ROOT:-${EFDI_CERT_DIR}/efdi-ca-root.pem}" ]] ;;
         router-watchdog) [[ "${ROUTER_WATCHDOG:-1}" != "0" ]] ;;
         *)        return 0 ;;
     esac
@@ -442,6 +449,10 @@ launch() {
             _start router-watchdog control/router_watchdog.py
             ;;
 
+        edge-control)
+            _start edge-control control/edge_control.py
+            ;;
+
         edge-udp-ingress)
             _start edge-udp-ingress bridges/edge_udp_ingress_bridge.py
             ;;
@@ -456,7 +467,7 @@ launch() {
                 printf "  ${YELLOW}[skip]${R}  cert-renewer requires an https:// EFDI_STEP_CA_URL\n"
                 return 1
             fi
-            export EFDI_STEP_RENEW_RUNTIME_CERT_PATH="${EFDI_STEP_RENEW_RUNTIME_CERT_PATH:-${POD_STATE_DIR}/zenoh/tls/pod-cert.pem}"
+            export EFDI_STEP_RENEW_RUNTIME_CERT_PATH="${EFDI_STEP_RENEW_RUNTIME_CERT_PATH:-${POD_STATE_DIR}/zenoh/tls/router-cert.pem}"
             if is_running "cert-renewer" "scripts/pki/renew-step-identities.sh"; then
                 printf "  ${DIM}[skip]${R}  %-16s already running (pid %s)\n" "cert-renewer" "$(cat "$PID_DIR/cert-renewer.pid")"
                 return

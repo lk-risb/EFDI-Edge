@@ -91,8 +91,8 @@
     rules: [
       {
         // The pod's own first-party data: publish + subscribe within its namespace, both flows.
-        id: "pod-firstparty",
-        messages: ["put", "delete", "declare_subscriber", "query", "declare_queryable", "reply"],
+        id: "pod-firstparty",   // the liveliness types are separate ACL messages: without them presence tokens (presence.py, topology) cannot cross a default-deny router
+        messages: ["put", "delete", "declare_subscriber", "query", "declare_queryable", "reply", "liveliness_token", "declare_liveliness_subscriber", "liveliness_query"],
         flows: ["egress", "ingress"],
         permission: "allow",
         // Runtime data root is configurable independently from the federation prefix.
@@ -102,7 +102,7 @@
         // Inbound bilateral data from the fabric: subscribe/deliver only (no pod writes here).
         // Prefix is compose/.env-driven (${INBOUND_NAMESPACE}), never hardcoded to a stack.
         id: "pod-inbound",
-        messages: ["declare_subscriber", "query", "put", "reply"],
+        messages: ["declare_subscriber", "query", "put", "reply", "liveliness_token", "declare_liveliness_subscriber", "liveliness_query"],
         flows: ["egress", "ingress"],
         permission: "allow",
         key_exprs: ["${INBOUND_NAMESPACE}/**"],
