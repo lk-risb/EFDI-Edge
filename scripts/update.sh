@@ -237,6 +237,8 @@ run_spin "Synchronizing Python dependencies" "Python dependencies synchronized" 
     "$PYTHON" -m pip install --disable-pip-version-check \
         -r "$ROOT/compose/requirements.txt" \
     || { restore_previous; fail "Python dependency installation failed"; }
+# shellcheck and gitleaks, for health.sh: a pod built before the image carried them gets them here (needs sudo and internet).
+bash "$ROOT/scripts/ensure-tools.sh" || warn "shellcheck/gitleaks could not be installed; health.sh will skip those checks"
 section_done
 
 section "Infrastructure restart"
