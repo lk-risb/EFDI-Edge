@@ -16,6 +16,9 @@ ARG ZENOH_SHA256_ARM64=34e24153dcf69e18f407eb1d2921226a273960cfaa03cefceb452d164
 ARG STEP_VERSION=0.30.2
 ARG STEP_SHA256_AMD64=abf5ffe9a39c01c7b4e777d50a96f30f33f5bd8eeafa2dfeef22b8a4abeee14a
 ARG STEP_SHA256_ARM64=7d66fa62949d64142b053db1c86ee29037088919cd329ac7966b15b09e914230
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -23,12 +26,13 @@ RUN apt-get update \
         netcat-openbsd iproute2 procps unzip \
  && rm -rf /var/lib/apt/lists/*
 
-# zenohd and its two plugins (storage_manager, rest), the same release the Docker image of the router is built from.
+# zenohd and its two plugins (storage_manager, rest), the same release the Docker image of the router is built from; step (certificate
+# renewal) and gitleaks (the secret scan in health.sh), each checked against a pinned sha256.
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) zarch=x86_64; zsha="$ZENOH_SHA256_AMD64"; sarch=amd64; ssha="$STEP_SHA256_AMD64" ;; \
-        arm64) zarch=aarch64; zsha="$ZENOH_SHA256_ARM64"; sarch=arm64; ssha="$STEP_SHA256_ARM64" ;; \
+        amd64) zarch=x86_64; zsha="$ZENOH_SHA256_AMD64"; sarch=amd64; ssha="$STEP_SHA256_AMD64"; garch=x64; gsha="$GITLEAKS_SHA256_AMD64" ;; \
+        arm64) zarch=aarch64; zsha="$ZENOH_SHA256_ARM64"; sarch=arm64; ssha="$STEP_SHA256_ARM64"; garch=arm64; gsha="$GITLEAKS_SHA256_ARM64" ;; \
         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
     esac; \
     cd /tmp; \
@@ -42,6 +46,10 @@ RUN set -eu; \
     echo "${ssha}  step.tgz" | sha256sum -c -; \
     tar -xzf step.tgz -C /tmp; \
     install -m 755 "/tmp/step_${STEP_VERSION}/bin/step" /usr/local/bin/step; \
+    curl -fsSL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${garch}.tar.gz"; \
+    echo "${gsha}  gitleaks.tgz" | sha256sum -c -; \
+    mkdir -p /tmp/gitleaks; tar -xzf gitleaks.tgz -C /tmp/gitleaks gitleaks; \
+    install -m 755 /tmp/gitleaks/gitleaks /usr/local/bin/gitleaks; \
     rm -rf /tmp/*
 
 RUN useradd -m -s /bin/bash efdi \
