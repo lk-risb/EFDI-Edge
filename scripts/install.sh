@@ -348,7 +348,11 @@ echo ""
 ask GATEWAY_WEBUI_URL "Parent zenoh-gateway WebUI base URL (e.g. https://zenoh-gateway.example)"
 ask PARTNER_NAMESPACE "This router's namespace (short identifier, e.g. site-alpha-radar)"
 ask ZENOH_FABRIC_ENDPOINT "Parent Zenoh fabric endpoint to dial (e.g. tls/zenoh-gateway.example:7447)"
-NAMESPACE_PREFIX="EFDI"
+# The managed namespace this router enrols under is <prefix>/<router namespace>, so with prefix LTU/SP and namespace
+# site-a-EDGE it is XX/UNIT/SITE-A-EDGE. The prefix used to be fixed to EFDI.
+ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/router namespace)" "${NAMESPACE_PREFIX:-EFDI}"
+[[ "$NAMESPACE_PREFIX" =~ ^[A-Za-z0-9._/-]{1,512}$ ]] || err "Invalid namespace prefix (letters, digits, . _ / - only)."
+export NAMESPACE_PREFIX
 mkdir -p "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki"
 info "Enrolling — this box's private keys are generated locally and never leave it."
 ask_secret EFDI_ENROLLMENT_TOKEN "Enrollment token"
