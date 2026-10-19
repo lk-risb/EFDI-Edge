@@ -52,3 +52,15 @@ def test_cot_and_nvg_datagrams_are_labelled_and_other_xml_is_not():
     for dispatcher, payload in (("cot", b"<nvg/>"), ("nvg", b"<event/>"), ("cot", b"hello"), ("cot", bytes([48, 0, 5, 1, 2]))):
         with pytest.raises(ValueError):
             bridge.DISPATCHERS[dispatcher](payload, None)
+
+
+def test_json_dispatcher_labels_only_json():
+    import edge_udp_ingress_bridge as b
+    assert b.DISPATCHERS["json"](b'{"freq": 2.4e9}', None) == ("", [])
+    assert b.DISPATCHERS["json"](b"[1, 2]", None) == ("", [])
+    for bad in (b"", b"{oops", b"<event/>", b"\x30\x00\x03"):
+        try:
+            b.DISPATCHERS["json"](bad, None)
+        except ValueError:
+            continue
+        raise AssertionError(bad)

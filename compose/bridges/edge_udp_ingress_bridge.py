@@ -21,6 +21,7 @@ treats this router's data like any pod's.
 
 import argparse
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -79,8 +80,20 @@ def _xml_labeller(root_name: str):
     return dispatch
 
 
+def dispatch_json(datagram: bytes, _categories) -> tuple[str, list[tuple[str, bytes]]]:
+    """Names a datagram that is one JSON object or array (an Aaronia RTSA export, for one) as json; only the label, nothing is routed on."""
+    text = datagram.strip()
+    if not text or text[:1] not in (b"{", b"["):
+        raise ValueError("not JSON")
+    try:
+        json.loads(text)
+    except ValueError as exc:
+        raise ValueError("not JSON") from exc
+    return "", []
+
+
 # name -> function(datagram, asterix categories) returning (profile, [(topic suffix, payload)]); more protocols go here.
-DISPATCHERS = {"asterix": dispatch_asterix, "cot": _xml_labeller("event"), "nvg": _xml_labeller("nvg")}
+DISPATCHERS = {"asterix": dispatch_asterix, "cot": _xml_labeller("event"), "nvg": _xml_labeller("nvg"), "json": dispatch_json}
 
 
 def parse_dispatchers(value: str) -> tuple[str, ...]:
@@ -242,7 +255,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="UDP dump port: relay every datagram into Zenoh, unchanged")
     parser.add_argument("--bind", default=env("UDP_INGRESS_BIND", "0.0.0.0"), help="local address to listen on; the router's LAN address keeps it off the WAN side")
     parser.add_argument("--port", type=int, default=int(env("UDP_INGRESS_PORT", "50000") or "50000"))
-    parser.add_argument("--dispatch", default=env("UDP_INGRESS_DISPATCH", "asterix,cot,nvg"),
+    parser.add_argument("--dispatch", default=env("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"),
                         help="protocols to also route to their own raw topic, comma-separated ({}); empty = plain dump".format(", ".join(sorted(DISPATCHERS))))
     parser.add_argument("--categories", default=env("ASTERIX_CATEGORIES", "all"), help="ASTERIX categories to publish, comma-separated, or 'all' (dispatcher asterix)")
     parser.add_argument("--multicast-group", default=env("UDP_INGRESS_MULTICAST_GROUP", ""))
