@@ -82,7 +82,7 @@ fi
 SERVICES=(
     zenoh
     admin-control
-    cert-renewer supervisor presence
+    cert-renewer supervisor presence router-watchdog
     edge-udp-ingress
 )
 
@@ -135,6 +135,7 @@ declare -A SVC_CAT=(
     [cert-renewer]="Infrastructure"
     [supervisor]="Infrastructure"
     [presence]="Infrastructure"
+    [router-watchdog]="Infrastructure"
     [edge-udp-ingress]="Data relay"
 )
 
@@ -144,6 +145,7 @@ declare -A SVC_DESC=(
     [cert-renewer]="Automatic short-lived transport certificate renewal"
     [supervisor]="Auto-restarts a crashed control-plane process"
     [presence]="Liveliness presence tokens (fabric node visibility in panoscope)"
+    [router-watchdog]="Restarts the local Zenoh router if it stops accepting clients (on unless ROUTER_WATCHDOG=0)"
     [edge-udp-ingress]="UDP dump port: every datagram on one LAN port goes into Zenoh unchanged (raw/udp/ingress)"
 )
 
@@ -159,6 +161,7 @@ svc_ready() {
                -f "${EFDI_STEP_RENEW_KEY_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-key.pem}" ]]
             ;;
         presence|edge-udp-ingress) [[ -n "${PARTNER_NAMESPACE:-}" ]] ;;
+        router-watchdog) [[ "${ROUTER_WATCHDOG:-1}" != "0" ]] ;;
         *)        return 0 ;;
     esac
 }
@@ -430,6 +433,10 @@ launch() {
             _start presence control/presence.py
             ;;
 
+        router-watchdog)
+            _start router-watchdog control/router_watchdog.py
+            ;;
+
         edge-udp-ingress)
             _start edge-udp-ingress bridges/edge_udp_ingress_bridge.py
             ;;
@@ -502,6 +509,9 @@ select_service() {
     local service="$1"
     sel[$service]=1
 }
+
+# update.sh records what was running before it stopped everything; those come back even if the saved selection lacks them.
+[[ -n "${EFDI_RESTORE_RUNNING:-}" ]] && REMEMBERED_SERVICES="${REMEMBERED_SERVICES:+$REMEMBERED_SERVICES,}$EFDI_RESTORE_RUNNING"
 
 # Restore the last valid selection. On first use, default to every infra
 # service — there's nothing optional left to opt out of on this box.
