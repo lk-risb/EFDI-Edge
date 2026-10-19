@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Renew step-ca transport identities without requiring step-cli on the host.
+# Renew step-ca transport identities without requiring step-cli on the host
+# (in native Zenoh mode, the Debian pod, the step binary the image carries is used instead of docker).
 set -euo pipefail
+
+_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=scripts/_zenoh.sh
+. "$_ROOT/scripts/_zenoh.sh"
 
 DAEMON=0
 if [[ "${1:-}" == "--daemon" ]]; then
@@ -37,6 +42,9 @@ renew_once() {
         cert_dir=$(dirname "$cert")
         key_dir=$(dirname "$key")
         before=$(sha256sum "$cert" | cut -d' ' -f1)
+        if [[ "$(zenoh_mode)" == native ]]; then
+            step ca renew --force --ca-url "$CA_URL" --root "$(readlink -f "$ROOT_CERT")" "$cert" "$key"
+        else
         docker run --rm --network host --user "$(id -u):$(id -g)" --entrypoint step \
             -v "$(readlink -f "$ROOT_CERT"):/work/root.pem:ro" \
             -v "$cert_dir:/work/certs" \
@@ -44,6 +52,7 @@ renew_once() {
             "$IMAGE" ca renew --force \
             --ca-url "$CA_URL" --root /work/root.pem \
             "/work/certs/$(basename "$cert")" "/work/keys/$(basename "$key")"
+        fi
         after=$(sha256sum "$cert" | cut -d' ' -f1)
         if [[ "$before" != "$after" ]]; then
             changed=1
@@ -54,8 +63,12 @@ renew_once() {
         if [[ -n "${EFDI_STEP_RENEW_RUNTIME_CERT_PATH:-}" ]]; then
             install -m 600 "$renewed_cert" "$EFDI_STEP_RENEW_RUNTIME_CERT_PATH"
         fi
+        if [[ "$(zenoh_mode)" == native ]]; then
+            zenoh_restart >/dev/null
+        else
         docker restart "${ZENOH_ROUTER_CONTAINER:-efdi-pod-zenoh-router}" >/dev/null
         docker restart "${ZENOH_ADMIN_CONTAINER:-efdi-pod-zenoh-admin}" >/dev/null 2>&1 || true
+        fi
         echo "renewed transport identity and restarted certificate consumers"
     fi
 }

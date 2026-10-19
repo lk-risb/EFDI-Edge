@@ -30,7 +30,10 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 # Must match start.sh/run.sh's in-repo default.
-PID_DIR="${POD_STATE_DIR:-$SCRIPT_DIR/compose/state}/.pids"
+POD_STATE_DIR="${POD_STATE_DIR:-$SCRIPT_DIR/compose/state}"
+PID_DIR="$POD_STATE_DIR/.pids"
+COMPOSE_FILE="$SCRIPT_DIR/compose/docker-compose.yml"
+. "$SCRIPT_DIR/scripts/_zenoh.sh"
 
 is_bridge_pid() {
     local pid="$1" arg
@@ -58,8 +61,8 @@ stop_scripts() {
 }
 
 stop_zenoh() {
-    echo "  [stop] zenoh-router (Docker)"
-    docker compose -f "$SCRIPT_DIR/compose/docker-compose.yml" stop zenoh-router 2>/dev/null || true
+    echo "  [stop] zenoh-router ($(zenoh_mode))"
+    zenoh_down
 }
 
 case "$MODE" in

@@ -19,7 +19,9 @@ import os
 import pty
 import re
 import secrets
+import shutil
 import signal
+import socket
 import socketserver
 import ssl
 import subprocess
@@ -63,6 +65,17 @@ CONTROL_TOKEN = _effective_control_token()
 SHELL_HOST = os.environ.get("EFDI_SHELL_CONTROL_HOST", "127.0.0.1")
 SHELL_PORT = int(os.environ.get("EFDI_SHELL_CONTROL_PORT", "18897"))
 SHELL_CONTAINER = os.environ.get("ZENOH_ROUTER_CONTAINER", "efdi-pod-zenoh-router")
+ZENOHD_BIN = os.environ.get("EFDI_ZENOHD", "/opt/zenoh/zenohd")
+
+
+def _zenoh_native() -> bool:
+    """True when the router is the zenohd binary in this same container (the Debian pod on a Teltonika router, no docker command)
+    and not a Docker container; EFDI_ZENOH_MODE=docker|native overrides. Same rule as scripts/_zenoh.sh."""
+    forced = os.environ.get("EFDI_ZENOH_MODE", "")
+    if forced in ("docker", "native"):
+        return forced == "native"
+    return shutil.which("docker") is None
+
 SHELL_MAX_SECONDS = 5 * 60
 LOG_TAIL_BYTES = 256 * 1024
 CONFIG_VALIDATE_MAX_BYTES = 256 * 1024
@@ -478,6 +491,12 @@ def _service_status(name: str) -> dict:
     if reason and not (pid is not None and Path(f"/proc/{pid}").exists()):
         return {"name": name, "running": False, "status": "needs-config",
                 "pid": None, "details": {"reason": reason}}
+    if name == "zenoh" and _zenoh_native():
+        try:
+            with socket.create_connection(("127.0.0.1", int(os.environ.get("ZENOH_LOCAL_TCP_PORT", "7448"))), timeout=2):
+                return {"name": name, "running": True, "status": "up (native zenohd)", "pid": None}
+        except OSError:
+            return {"name": name, "running": False, "status": "stopped", "pid": None}
     if name == "zenoh":
         try:
             result = subprocess.run(
@@ -986,7 +1005,7 @@ candidate="${base}.json5"
 mv "$base" "$candidate"
 trap 'rm -f "$candidate"' EXIT
 cat > "$candidate"
-/zenohd -c "$candidate" \
+"${ZENOHD:-/zenohd}" -c "$candidate" \
   --cfg=listen/endpoints:[] \
   --cfg=connect/endpoints:[] \
   --cfg=scouting/multicast/enabled:false \
@@ -1018,9 +1037,13 @@ def _validate_router_config(config: str) -> dict:
             "returncode": 400,
             "output": f"candidate must be 1-{CONFIG_VALIDATE_MAX_BYTES} UTF-8 bytes",
         }
+    # In the Debian pod the candidate is checked with the local zenohd; otherwise inside the router container.
+    command = (["/bin/sh", "-c", _ZENOH_VALIDATE_SCRIPT] if _zenoh_native()
+               else ["docker", "exec", "-i", SHELL_CONTAINER, "/bin/sh", "-c", _ZENOH_VALIDATE_SCRIPT])
     try:
         result = subprocess.run(
-            ["docker", "exec", "-i", SHELL_CONTAINER, "/bin/sh", "-c", _ZENOH_VALIDATE_SCRIPT],
+            command,
+            env={**os.environ, "ZENOHD": ZENOHD_BIN},
             input=encoded,
             capture_output=True,
             timeout=10,
@@ -1527,7 +1550,7 @@ class ShellHandler(socketserver.BaseRequestHandler):
         master_fd, slave_fd = pty.openpty()
         try:
             process = subprocess.Popen(
-                ["docker", "exec", "-i", "-t", SHELL_CONTAINER, "/bin/sh"],
+                ["/bin/sh"] if _zenoh_native() else ["docker", "exec", "-i", "-t", SHELL_CONTAINER, "/bin/sh"],
                 stdin=slave_fd,
                 stdout=slave_fd,
                 stderr=slave_fd,

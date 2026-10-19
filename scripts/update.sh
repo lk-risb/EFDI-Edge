@@ -47,6 +47,10 @@ section "Preflight checks"
 [ -f "$ENV_FILE" ] || fail "compose/.env not found — run ./install.sh first"
 [ -d "$ROOT/.git" ] || fail "Not a git repo — clone via git, not a manual download"
 cd "$ROOT"
+POD_STATE_DIR="${POD_STATE_DIR:-$(grep '^POD_STATE_DIR=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]')}"
+export POD_STATE_DIR
+# shellcheck source=scripts/_zenoh.sh
+. "$ROOT/scripts/_zenoh.sh"
 
 # Same check as reinstall.sh: if install.sh never finished, the Zenoh router
 # config doesn't exist yet — `docker compose up` doesn't error on a missing
@@ -174,6 +178,9 @@ backfill ZENOH_ADMIN_SECRET_KEY "$(openssl rand -hex 32)"
 section_done
 
 section "Docker storage preflight"
+if [ "$(zenoh_mode)" = native ]; then
+    ok "Native Zenoh mode: no Docker storage to check"
+else
 min_free_mb="${EFDI_UPDATE_MIN_FREE_MB:-2048}"
 [[ "$min_free_mb" =~ ^[0-9]+$ ]] || fail "EFDI_UPDATE_MIN_FREE_MB must be a non-negative integer"
 docker_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
@@ -186,6 +193,7 @@ if (( free_mb < min_free_mb )); then
     fail "Only ${free_mb} MiB free on Docker storage; ${min_free_mb} MiB required"
 fi
 ok "Docker storage preflight: ${free_mb} MiB free"
+fi
 section_done
 
 section "Python dependencies"
@@ -204,8 +212,12 @@ section "Infrastructure restart"
 # locally-built zenoh-admin. `up -d` alone picks up a docker-compose.yml
 # change (a new pinned digest, an added port) without a build step.
 info "Recreating the router if its config changed..."
+if [ "$(zenoh_mode)" = native ]; then
+    zenoh_restart || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
+else
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --remove-orphans zenoh-router \
     || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
+fi
 ok "Router restarted"
 
 info "Restarting control-plane processes from the saved selection..."

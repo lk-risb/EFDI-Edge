@@ -39,6 +39,7 @@ trap '[ -n "$_SP_PID" ] && kill "$_SP_PID" 2>/dev/null; printf "\r\033[K"' EXIT
 dump_service_logs() {
     local compose_file="$1" env_file="$2"
     printf "\n${C}  →  Service logs (diagnosing the failure above):${NC}\n\n"
+    if [[ "$(zenoh_mode)" == native ]]; then zenoh_logs; return; fi
     docker compose -f "$compose_file" --env-file "$env_file" ps -a 2>&1 || true
     printf "\n"
     docker compose -f "$compose_file" --env-file "$env_file" logs --no-log-prefix --tail=80 2>&1 || true

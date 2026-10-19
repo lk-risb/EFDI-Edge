@@ -83,6 +83,7 @@ section() { echo -e "\n${CYAN}── $* ─────────────�
 
 dump_service_logs() {
     echo -e "\n${CYAN}[*]${NC} Service logs (diagnosing the failure above):\n"
+    if [ "$(zenoh_mode)" = native ]; then zenoh_logs; return; fi
     docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps -a 2>&1 || true
     echo ""
     docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --no-log-prefix --tail=80 2>&1 || true
@@ -90,6 +91,8 @@ dump_service_logs() {
 
 # shellcheck source=scripts/_ask.sh
 . "$SCRIPT_DIR/scripts/_ask.sh"
+# shellcheck source=scripts/_zenoh.sh
+. "$SCRIPT_DIR/scripts/_zenoh.sh"
 
 # ── Banner (ported from the INTCORE installer's ASCII splash) ──────────────
 echo -e "${CYAN}"
@@ -191,6 +194,11 @@ if ! "$PYTHON" -m ensurepip --version &>/dev/null; then
 fi
 
 DOCKER_JUST_INSTALLED=0
+if [ "$(zenoh_mode)" = native ]; then
+    # No Docker here (the Debian pod container on a Teltonika router): the router is the zenohd binary the image carries.
+    [ -x "$ZENOH_BIN" ] || err "zenohd not found at $ZENOH_BIN — build the pod image (docker/pod/Dockerfile) or set EFDI_ZENOHD."
+    ok "Native Zenoh router: $("$ZENOH_BIN" --version 2>/dev/null | head -1)"
+else
 if ! command -v docker &>/dev/null; then
     info "Docker not found — installing from the official Docker repository (not distro-bundled docker.io)…"
     case "$PKG_MGR" in
@@ -232,6 +240,7 @@ if [ -z "$COMPOSE_VER" ]; then
 fi
 [ -n "$COMPOSE_VER" ] || err "Docker Compose v2 plugin still not found after install attempt."
 ok "Docker Compose $COMPOSE_VER"
+fi
 
 if ! command -v openssl &>/dev/null; then
     info "openssl not found — installing…"
@@ -262,10 +271,14 @@ section_done
 # This router reaches its parent zenoh-gateway over the same mesh VPN every
 # other EFDI pod uses.
 section "Networking"
-_NB_IP=$(ip addr show wt0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -1) || true
+_NB_IFACE="${EFDI_NETBIRD_IFACE:-wt0}"
+_NB_IP=$(ip addr show "$_NB_IFACE" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -1) || true
 
 if [ -n "$_NB_IP" ]; then
     ok "NetBird connected ($_NB_IP)"
+elif [ "$(zenoh_mode)" = native ]; then
+    # The Debian pod shares the host's network; NetBird runs on the host (the Teltonika), not in this container.
+    err "No NetBird interface '$_NB_IFACE' visible. Connect NetBird on the router itself and check the pod runs with --network host (another interface name: set EFDI_NETBIRD_IFACE)."
 else
     echo "  This router reaches the zenoh-gateway and other EFDI nodes over NetBird —"
     echo "  the only mesh VPN this project uses. NetBird is not connected on this host yet."
@@ -391,11 +404,14 @@ export ZENOH_LISTEN_PORT="${ZENOH_LISTEN_PORT:-7447}"
 export ZENOH_LOCAL_TCP_PORT="${ZENOH_LOCAL_TCP_PORT:-7448}"
 export ZENOH_CONNECT_ENDPOINTS PARTNER_NAMESPACE INBOUND_NAMESPACE NAMESPACE_PREFIX NAMESPACE_ROOT DATA_TOPIC_ROOT
 export ZENOH_VERIFY_NAME_ON_CONNECT ZENOH_PLUGINS_LOADING_ENABLED
-export LISTEN_CERT_PEM="/etc/zenoh/tls/router-cert.pem"
-export LISTEN_KEY_PEM="/etc/zenoh/tls/router-key.pem"
-export CONNECT_CERT_PEM="/etc/zenoh/tls/router-cert.pem"
-export CONNECT_KEY_PEM="/etc/zenoh/tls/router-key.pem"
-export CA_ROOTS_PEM="/etc/zenoh/tls/ca-root.pem"
+# Docker mounts the TLS directory at /etc/zenoh/tls; the native zenohd reads it where it is.
+_ZENOH_TLS_DIR="/etc/zenoh/tls"
+[ "$(zenoh_mode)" = native ] && _ZENOH_TLS_DIR="${POD_STATE_DIR}/zenoh/tls"
+export LISTEN_CERT_PEM="${_ZENOH_TLS_DIR}/router-cert.pem"
+export LISTEN_KEY_PEM="${_ZENOH_TLS_DIR}/router-key.pem"
+export CONNECT_CERT_PEM="${_ZENOH_TLS_DIR}/router-cert.pem"
+export CONNECT_KEY_PEM="${_ZENOH_TLS_DIR}/router-key.pem"
+export CA_ROOTS_PEM="${_ZENOH_TLS_DIR}/ca-root.pem"
 if [ -d "${POD_STATE_DIR}/zenoh/config.json5" ]; then
     rmdir "${POD_STATE_DIR}/zenoh/config.json5" 2>/dev/null || true
 fi
@@ -497,7 +513,7 @@ section_done
 # ── Infrastructure ────────────────────────────────────────────────────────────
 section "EFDI-Edge infrastructure"
 info "Starting Zenoh router…"
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d zenoh-router || {
+zenoh_up || {
     dump_service_logs
     err "Zenoh router startup failed — see logs above."
 }
