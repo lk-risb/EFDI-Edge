@@ -183,7 +183,7 @@ def envelope_for(datagram: bytes, source_ip: str, source_port: int, sequence: in
     return envelope
 
 
-STREAMS_REPORT_S = 10                                 # seconds between stream reports (only sent while datagrams arrive)
+STREAMS_REPORT_S = 10                                 # seconds between stream reports (also sent while the port is quiet)
 STREAMS_MAX = 32                                      # distinct (label, source) pairs kept, so a spoofed-source flood cannot grow this
 
 
@@ -231,16 +231,24 @@ def run(args) -> None:
     router_zid = _router_zid(session)
     stats_publisher = session.declare_publisher("{}/_meta/streams".format(root), congestion_control=drop)
     last_report = 0.0
+
+    def report_streams():
+        nonlocal last_report
+        last_report = time.time()
+        report = {"router_zid": router_zid, "port": args.port, "at": last_report,
+                  "streams": [{"label": label, "source": source, "datagrams": counts[0], "bytes": counts[1]}
+                              for (label, source), counts in sorted(streams.items())[:STREAMS_MAX]]}
+        stats_publisher.put(json.dumps(report, separators=(",", ":")).encode(), encoding=zenoh.Encoding.APPLICATION_JSON)
+
+    sock.settimeout(STREAMS_REPORT_S)                # a quiet port still reports, so the gateway sees the rate fall to zero
     try:
         sequence = 0
         while True:
-            datagram, address = sock.recvfrom(MAX_DATAGRAM)
-            if time.time() - last_report >= STREAMS_REPORT_S:
-                last_report = time.time()
-                report = {"router_zid": router_zid, "port": args.port, "at": last_report,
-                          "streams": [{"label": label, "source": source, "datagrams": counts[0], "bytes": counts[1]}
-                                      for (label, source), counts in sorted(streams.items())[:STREAMS_MAX]]}
-                stats_publisher.put(json.dumps(report, separators=(",", ":")).encode(), encoding=zenoh.Encoding.APPLICATION_JSON)
+            try:
+                datagram, address = sock.recvfrom(MAX_DATAGRAM)
+            except socket.timeout:
+                report_streams()
+                continue
             source_ip = address[0]
             if not source_allowed(source_ip, allowed_sources):
                 if args.verbose:
@@ -262,6 +270,8 @@ def run(args) -> None:
                 counts = streams.setdefault((protocol, source_ip), [0, 0])
                 counts[0] += 1
                 counts[1] += len(datagram)
+            if time.time() - last_report >= STREAMS_REPORT_S:
+                report_streams()
             envelope = envelope_for(datagram, source_ip, address[1], sequence, protocol, profile, time.time())
             raw_publisher.put(envelope.SerializeToString(), encoding=zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
             for suffix, payload in routed:
