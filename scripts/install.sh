@@ -77,7 +77,9 @@ fi
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-NATO_BLUE='\033[38;2;0;73;144m'; BOLD='\033[1m'; NC='\033[0m'
+# NATO flag blue #004990: exact on a truecolor terminal, the nearest 256-colour entry (24) on an xterm-256color one, standard blue on a plain console (the Proxmox/Linux console has no 24-bit colour and would show cyan)
+case "${COLORTERM:-}" in *truecolor*|*24bit*) _NB='\033[38;2;0;73;144m' ;; *) if [ "$(tput colors 2>/dev/null || echo 8)" -ge 256 ] 2>/dev/null; then _NB='\033[38;5;24m'; else _NB='\033[0;34m'; fi ;; esac
+NATO_BLUE="$_NB"; BOLD='\033[1m'; NC='\033[0m'
 ok()      { echo -e "${GREEN}[✓]${NC} $*"; }
 info()    { echo -e "${NATO_BLUE}[*]${NC} $*"; }
 warn()    { echo -e "${YELLOW}[!]${NC} $*"; }

@@ -78,7 +78,9 @@ fi
 # ── ANSI colors (only when stdout is a terminal) ───────────────────────────
 if [[ -t 1 ]]; then
     R='\033[0m' BOLD='\033[1m' DIM='\033[2m'
-    GREEN='\033[32m' YELLOW='\033[33m' NATO_BLUE='\033[38;2;0;73;144m'
+    # NATO flag blue #004990: exact on a truecolor terminal, the nearest 256-colour entry (24) on an xterm-256color one, standard blue on a plain console (the Proxmox/Linux console has no 24-bit colour and would show cyan)
+    case "${COLORTERM:-}" in *truecolor*|*24bit*) _NB='\033[38;2;0;73;144m' ;; *) if [ "$(tput colors 2>/dev/null || echo 8)" -ge 256 ] 2>/dev/null; then _NB='\033[38;5;24m'; else _NB='\033[0;34m'; fi ;; esac
+    GREEN='\033[32m' YELLOW='\033[33m' NATO_BLUE="$_NB"
 else
     R='' BOLD='' DIM='' GREEN='' YELLOW='' NATO_BLUE=''
 fi

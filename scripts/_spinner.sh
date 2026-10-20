@@ -5,7 +5,9 @@
 # Colour escapes live in variables that are part of the printf format on purpose.
 # shellcheck disable=SC2059
 
-R='\033[0;31m' G='\033[0;32m' Y='\033[1;33m' C='\033[38;2;0;73;144m'
+# NATO flag blue #004990: exact on a truecolor terminal, the nearest 256-colour entry (24) on an xterm-256color one, standard blue on a plain console (the Proxmox/Linux console has no 24-bit colour and would show cyan)
+case "${COLORTERM:-}" in *truecolor*|*24bit*) _NB='\033[38;2;0;73;144m' ;; *) if [ "$(tput colors 2>/dev/null || echo 8)" -ge 256 ] 2>/dev/null; then _NB='\033[38;5;24m'; else _NB='\033[0;34m'; fi ;; esac
+R='\033[0;31m' G='\033[0;32m' Y='\033[1;33m' C="$_NB"
 W='\033[1;37m' DIM='\033[2m' NC='\033[0m'
 # shellcheck disable=SC2034 # only used by scripts that source this file, not here
 BOLD='\033[1m'
