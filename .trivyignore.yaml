@@ -1,2 +1,9 @@
 # Findings accepted on purpose, each with a reason and an expiry. Anything not listed fails the scan.
 vulnerabilities: []
+
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - "docker/vpn-bridge/Dockerfile"
+    statement: strongSwan's charon needs root and NET_ADMIN in the container's own network namespace (a private bridge, no host mounts but its config); it cannot run unprivileged. Doc 07.
+    expired_at: 2027-01-10

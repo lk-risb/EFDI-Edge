@@ -379,7 +379,15 @@ echo "  This router needs a one-time enrollment token from whoever manages"
 echo "  the central zenoh-gateway/SCOUT instance's WebUI."
 echo ""
 ask GATEWAY_WEBUI_URL "Parent zenoh-gateway WebUI base URL (e.g. https://zenoh-gateway.example)"
-ask PARTNER_NAMESPACE "This router's namespace (short identifier, e.g. site-alpha-radar)"
+ask PARTNER_NAMESPACE "This router's namespace (short identifier ending in -edge, e.g. site-alpha-radar-edge)"
+# The name becomes the router's certificate name, and the gateway tells layers apart by its ending (-gateway, -inter, -edge): an edge
+# router is restricted to sending data up only when its name ends in -edge, so a router named otherwise is refused here.
+while ! [[ "${PARTNER_NAMESPACE,,}" == *-edge ]]; do
+    [ -t 0 ] || err "PARTNER_NAMESPACE '$PARTNER_NAMESPACE' must end in -edge (layer naming: -gateway, -inter, -edge)."
+    warn "'$PARTNER_NAMESPACE' does not end in -edge. The ending is what makes the gateway treat this router as an edge router."
+    unset PARTNER_NAMESPACE
+    ask PARTNER_NAMESPACE "This router's namespace (must end in -edge)"
+done
 # The router resolves names through its host's DNS. In the Debian pod on a Teltonika that resolver does not know the NetBird mesh
 # names, so a name like tls/zenoh-gateway.example.org:7447 would never connect, silently. Ask again until the host resolves (or is an address).
 while true; do
