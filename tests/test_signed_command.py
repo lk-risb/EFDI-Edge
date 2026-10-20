@@ -132,3 +132,15 @@ def test_edge_control_runs_status_and_rejects_replay(pki, tmp_path, monkeypatch)
     assert not ec.handle(bad, pki["root"], now=NOW)["ok"]                    # zenoh is not restartable
     shell = json.dumps(sc.sign(payload(action="rm", counter=12), pki["key"], pki["chain"])).encode()
     assert "unknown action" in ec.handle(shell, pki["root"], now=NOW)["error"]
+
+
+def test_presence_tokens_sit_under_the_full_topic_root(monkeypatch):
+    monkeypatch.setenv("PARTNER_NAMESPACE", "site-a-EDGE")
+    monkeypatch.setenv("NAMESPACE_PREFIX", "LTU/SP")
+    import importlib
+    import namespace_prefix
+    importlib.reload(namespace_prefix)
+    sys.path.insert(0, str(ROOT / "compose"))
+    import presence
+    importlib.reload(presence)
+    assert presence.SLOT == "XX/UNIT/SITE-A-EDGE"

@@ -7,7 +7,7 @@ one that died unless it declares presence.  This service is the pod's producer
 side of the reference `examples/liveliness_presence.py` pattern — it declares one
 token per running data service under the slot root:
 
-    <PARTNER_NAMESPACE>/_meta/alive/<service>
+    <NAMESPACE_PREFIX>/<PARTNER_NAMESPACE>/_meta/alive/<service>
 
 The source of truth for "which feeds are live" is the launcher's pidfile dir
 (the same files start.sh writes).  Each sweep declares a token for every service
@@ -22,9 +22,11 @@ from __future__ import annotations
 import os
 import time
 
+from namespace_prefix import topic_root
 from protocols.gateway import open_session
 
-SLOT = os.environ.get("PARTNER_NAMESPACE", "")
+# The full data root (prefix/partner), the key space a parent router's ACL grants this router; the bare partner name is outside it.
+SLOT = topic_root()
 PID_DIR = os.path.join(os.environ.get("POD_STATE_DIR", os.path.join(os.path.dirname(__file__), "state")), ".pids")
 SWEEP_SECONDS = int(os.environ.get("PRESENCE_SWEEP_SECONDS", "10"))
 
