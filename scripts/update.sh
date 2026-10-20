@@ -254,12 +254,23 @@ section "Infrastructure restart"
 # digest-pinned upstream image, unlike the parent EFDI repo's own
 # locally-built zenoh-admin. `up -d` alone picks up a docker-compose.yml
 # change (a new pinned digest, an added port) without a build step.
+# install.sh renders the router config once, so an older router never gets ACL changes from the template: add the liveliness types
+# (presence tokens) if they are missing. A copy of the old config is kept and put back if the router does not come up.
+ACL_BACKUP=""
+python3 "$ROOT/scripts/patch_acl.py" "$ZENOH_CONFIG" > /tmp/patch_acl.out 2>&1
+case $? in
+    0)  ;;
+    10) ACL_BACKUP="$(sed -n 's/.*backup //p' /tmp/patch_acl.out)"; ok "Router ACL: liveliness types added ($ACL_BACKUP)" ;;
+    *)  warn "Router ACL check failed: $(cat /tmp/patch_acl.out)" ;;
+esac
+rm -f /tmp/patch_acl.out
+restore_acl() { [ -z "$ACL_BACKUP" ] || { cat "$ACL_BACKUP" > "$ZENOH_CONFIG"; warn "Router did not start with the patched ACL — the previous config was put back"; }; }
 info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then
-    zenoh_up || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
+    zenoh_up || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
 else
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --remove-orphans zenoh-router \
-    || { dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
+    || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
 fi
 ok "Router restarted"
 
