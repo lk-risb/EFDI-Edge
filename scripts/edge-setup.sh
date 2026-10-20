@@ -2,7 +2,7 @@
 # edge-setup.sh — the first step on any machine that is to become an EFDI-Edge router. Plain sh, so it runs on RutOS/OpenWrt, Alpine,
 # Debian and the rest (curl -fsSL <raw url>/scripts/edge-setup.sh | sh also works: questions are read from the terminal).
 #
-# It asks three things first, offering what it detected, because the next steps differ:
+# It asks four things first, offering what it detected, because the next steps differ:
 #   1. the CPU: x86 (amd64) or ARM 64-bit. The pod image and zenohd are built for the CPU they run on, so this must be what the machine is.
 #   2. where this is running:
 #        hardware  a Linux machine or VM of its own (systemd, can run Docker): hands over to scripts/install.sh
@@ -11,9 +11,13 @@
 #        router    a router OS (Teltonika RutOS, OpenWrt) with opkg or apk and no bash: sets up Docker's data directory, builds the pod
 #                  image and starts the pod, then you install inside the pod
 #   3. the package manager (opkg, apk, apt, dnf, pacman, zypper), for the commands that follow.
+#   4. what the machine is for:
+#        zenoh  an edge router that feeds Zenoh (the EFDI-Edge pod, the default; everything above applies)
+#        vpn    a VPN-to-VPN bridge between the router's NetBird and an IPsec VPN to another site; no Zenoh, no pod: hands over to
+#               scripts/router/vpn-bridge.sh (needs Docker on the machine itself, not inside a container)
 #
 # Answers can be given in the environment for unattended use: EFDI_SETUP_ARCH=x86|arm64  EFDI_SETUP_ENV=hardware|container|router
-# EFDI_SETUP_PM=<name>  EFDI_SETUP_YES=1 (accept every confirmation)  EFDI_SETUP_DRY_RUN=1 (print what would be done, change nothing).
+# EFDI_SETUP_PM=<name>  EFDI_SETUP_ROLE=zenoh|vpn  EFDI_SETUP_YES=1 (accept every confirmation)  EFDI_SETUP_DRY_RUN=1 (print what would be done, change nothing).
 set -eu
 
 RAW_URL="${EFDI_EDGE_RAW_URL:-https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main}"
@@ -82,9 +86,31 @@ done
 pm="${EFDI_SETUP_PM:-}"
 [ -n "$pm" ] || ask pm "Package manager (opkg, apk, apt, dnf, pacman, zypper, other). Detected: $detected_pm" "$detected_pm"
 
+# ---- 4. what the machine is for ---------------------------------------------------------------------------------------------------
+role="${EFDI_SETUP_ROLE:-}"
+if [ -z "$role" ]; then
+    say "What should this machine do?  zenoh = an edge router that feeds Zenoh (the EFDI-Edge pod) | vpn = a VPN-to-VPN bridge between NetBird and an IPsec VPN (no Zenoh)"
+    ask role "Role" "zenoh"
+fi
+case "$role" in zenoh|vpn) ;; *) die "answer zenoh or vpn" ;; esac
+[ "$role" = vpn ] && [ "$env_kind" = container ] && die "the VPN-to-VPN bridge runs its own containers: run this on the router or machine itself, not inside the pod"
+
 say ""
-say "CPU: $arch | running: $env_kind | package manager: $pm"
+say "CPU: $arch | running: $env_kind | package manager: $pm | role: $role"
 say ""
+
+run_vpn_bridge() {   # the VPN-to-VPN role: the bridge script does the rest (it needs only sh and Docker)
+    if [ -n "$REPO" ] && [ -f "$REPO/scripts/router/vpn-bridge.sh" ]; then bridge_script="$REPO/scripts/router/vpn-bridge.sh"
+    else
+        bridge_script="$(mktemp)"
+        if command -v wget >/dev/null 2>&1; then wget -qO "$bridge_script" "$RAW_URL/scripts/router/vpn-bridge.sh"
+        elif command -v curl >/dev/null 2>&1; then curl -fsSL -o "$bridge_script" "$RAW_URL/scripts/router/vpn-bridge.sh"
+        else die "neither wget nor curl is available to download scripts/router/vpn-bridge.sh"; fi
+    fi
+    say "Handing over to scripts/router/vpn-bridge.sh"
+    if [ "$DRY" = 1 ]; then say "[dry run] sh $bridge_script install"; exit 0; fi
+    exec sh "$bridge_script" install
+}
 
 handover() {   # hand over to the full installer, which needs bash
     [ -n "$REPO" ] || die "scripts/install.sh is not next to this script: clone the repository first (git clone https://github.com/lk-risb/EFDI-Edge.git) and run scripts/edge-setup.sh from it"
@@ -115,6 +141,7 @@ fi
 
 # ---- branch: a machine of its own -------------------------------------------------------------------------------------------------
 if [ "$env_kind" = hardware ]; then
+    [ "$role" = vpn ] && { command -v docker >/dev/null 2>&1 || die "Docker is not installed: install it first, the bridge runs in a container"; run_vpn_bridge; }
     command -v docker >/dev/null 2>&1 || say "Docker is not installed: scripts/install.sh installs it from Docker's repository on apt and dnf systems; on '$pm' install Docker yourself first."
     handover
 fi
@@ -165,6 +192,9 @@ if [ "$free_mb" -lt "$MIN_DOCKER_FREE_MB" ]; then
     fi
     [ "$DRY" = 1 ] || { say "Docker now uses: $(docker info --format '{{.DockerRootDir}}')"; }
 fi
+
+# The VPN-to-VPN role needs Docker and its data directory prepared (above), then no pod: the bridge script takes over.
+[ "$role" = vpn ] && run_vpn_bridge
 
 # The pod image and the container: from a clone if there is one, else from the repository's raw files.
 ctx="$(mktemp -d)"
