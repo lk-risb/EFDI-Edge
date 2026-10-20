@@ -33,6 +33,7 @@ fi
 POD_STATE_DIR="${POD_STATE_DIR:-$SCRIPT_DIR/compose/state}"
 PID_DIR="$POD_STATE_DIR/.pids"
 COMPOSE_FILE="$SCRIPT_DIR/compose/docker-compose.yml"
+# shellcheck source=scripts/_zenoh.sh
 . "$SCRIPT_DIR/scripts/_zenoh.sh"
 
 is_bridge_pid() {
