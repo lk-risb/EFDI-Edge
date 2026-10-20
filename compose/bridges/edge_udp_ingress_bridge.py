@@ -183,6 +183,18 @@ def envelope_for(datagram: bytes, source_ip: str, source_port: int, sequence: in
     return envelope
 
 
+STREAMS_REPORT_S = 10                                 # seconds between stream reports (only sent while datagrams arrive)
+STREAMS_MAX = 32                                      # distinct (label, source) pairs kept, so a spoofed-source flood cannot grow this
+
+
+def _router_zid(session):
+    """Zenoh ID of the router this pod is linked to; the gateway matches it to a card on the map."""
+    try:
+        return str(next(iter(session.info.routers_zid())))
+    except Exception:
+        return None
+
+
 def run(args) -> None:
     categories = parse_categories(args.categories)
     dispatchers = parse_dispatchers(args.dispatch)
@@ -215,10 +227,20 @@ def run(args) -> None:
         print("multicast group={} interface={}".format(args.multicast_group, args.multicast_interface), flush=True)
     if allowed_sources:
         print("allowed sources={}".format(",".join(str(n) for n in allowed_sources)), flush=True)
+    streams = {}                                     # (label, source ip) -> [datagrams, bytes]; published as JSON for the gateway's map
+    router_zid = _router_zid(session)
+    stats_publisher = session.declare_publisher("{}/_meta/streams".format(root), congestion_control=drop)
+    last_report = 0.0
     try:
         sequence = 0
         while True:
             datagram, address = sock.recvfrom(MAX_DATAGRAM)
+            if time.time() - last_report >= STREAMS_REPORT_S:
+                last_report = time.time()
+                report = {"router_zid": router_zid, "port": args.port, "at": last_report,
+                          "streams": [{"label": label, "source": source, "datagrams": counts[0], "bytes": counts[1]}
+                                      for (label, source), counts in sorted(streams.items())[:STREAMS_MAX]]}
+                stats_publisher.put(json.dumps(report, separators=(",", ":")).encode(), encoding=zenoh.Encoding.APPLICATION_JSON)
             source_ip = address[0]
             if not source_allowed(source_ip, allowed_sources):
                 if args.verbose:
@@ -236,6 +258,10 @@ def run(args) -> None:
             if args.verbose:
                 print("UDP {} bytes from {}:{} protocol={}{}".format(
                     len(datagram), source_ip, address[1], protocol, " " + profile if profile else ""), flush=True)
+            if len(streams) < STREAMS_MAX or (protocol, source_ip) in streams:
+                counts = streams.setdefault((protocol, source_ip), [0, 0])
+                counts[0] += 1
+                counts[1] += len(datagram)
             envelope = envelope_for(datagram, source_ip, address[1], sequence, protocol, profile, time.time())
             raw_publisher.put(envelope.SerializeToString(), encoding=zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
             for suffix, payload in routed:
