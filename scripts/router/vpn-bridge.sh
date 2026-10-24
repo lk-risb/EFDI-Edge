@@ -22,7 +22,8 @@
 #   VPN_LOCAL_NETS     networks on this side the remote end may reach in routed mode (default: the NetBird network of this router)
 #   VPN_IKE_VERSION    2 (default) or 1 (aggressive mode; untested here)
 #   VPN_AUTH           psk (default) or cert (VPN_CERT_FILE, VPN_KEY_FILE, VPN_CA_FILE, tested only with PSK)
-#   VPN_LOCAL_ID, VPN_REMOTE_ID   IKE identities (default: this host's name and the remote address)
+#   VPN_LOCAL_ID, VPN_REMOTE_ID   IKE identities (default: this host's name and %any, i.e. accept the gateway's own)
+#   VPN_IKE_LIFETIME, VPN_ESP_LIFETIME   the partner's key lifetimes in seconds (phase 1, phase 2); unset = strongSwan defaults
 #   VPN_XAUTH_USER     XAuth user name (IKEv1 dial-up as FortiClient does it; untested here)
 #   VPN_PROPOSALS, VPN_ESP   IKE and ESP proposals (default aes256-sha256-modp2048 and aes256-sha256)
 #   VPN_PUBLISH        NetBird-side services the remote end may start connections to: [tcp:|udp:]<tunnel port>=<NetBird address>:<port>,
@@ -130,11 +131,21 @@ fi
 say "VPN-to-VPN bridge: this router will carry traffic between the VPN it already has (NetBird) and an IPsec VPN to another site."
 ask VPN_REMOTE_GW "Remote IPsec gateway (address or name)"
 ask VPN_REMOTE_NETS "Networks behind it to reach, comma-separated (CIDR)"
+# A remote network that overlaps what the host already reaches (a default route, NetBird, the LAN) would reroute that traffic into the
+# tunnel and can cut the management path: refuse it here rather than find out on a router that is far away.
+for _n in $(echo "$VPN_REMOTE_NETS" | tr ',' ' '); do
+    case "$_n" in */*) ;; *) die "remote network '$_n' is not CIDR (address/prefix)" ;; esac
+    [ "${_n#*/}" -ge 8 ] 2>/dev/null || die "remote network $_n is too broad (prefix below /8): it would capture the router's own traffic"
+    _dev="$(ip route get "${_n%/*}" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
+    case "$_dev" in
+        wt0|wt-*|br-lan|lan*|docker0|br-vpn) die "remote network $_n is already reached through $_dev here: it overlaps a network the router uses. Ask the partner for a different range, or use NAT on their side" ;;
+    esac
+done
 ask VPN_IKE_VERSION "IKE version (2, or 1 for aggressive mode)" "2"
 ask VPN_AUTH "Authentication: psk or cert" "psk"
 host_name="$(uname -n 2>/dev/null || echo edge)"
 ask VPN_LOCAL_ID "Local IKE identity" "$host_name"
-ask VPN_REMOTE_ID "Remote IKE identity" "$VPN_REMOTE_GW"
+ask VPN_REMOTE_ID "Remote IKE identity (%any = accept whatever the gateway presents; a FortiClient profile leaves it optional)" "%any"
 VPN_LOCAL_NETS="${VPN_LOCAL_NETS:-}"
 VPN_NETBIRD_IF="${VPN_NETBIRD_IF:-wt0}"
 # nat or routed. Setting VPN_LOCAL_NETS or VPN_SNAT=0 means routed.
@@ -169,11 +180,14 @@ if [ -z "${VPN_PUBLISH+x}" ]; then
 fi
 VPN_PROPOSALS="${VPN_PROPOSALS:-aes256-sha256-modp2048}"
 VPN_ESP="${VPN_ESP:-aes256-sha256}"
+VPN_IKE_LIFETIME="${VPN_IKE_LIFETIME:-}"       # seconds: the partner's phase 1 key life (strongSwan rekeys at that age); empty = strongSwan default
+VPN_ESP_LIFETIME="${VPN_ESP_LIFETIME:-}"       # seconds: the partner's phase 2 key life; empty = strongSwan default
+case "$VPN_IKE_LIFETIME$VPN_ESP_LIFETIME" in *[!0-9]*) die "lifetimes are whole seconds" ;; esac
 VPN_XAUTH_USER="${VPN_XAUTH_USER:-}"
 case "$VPN_IKE_VERSION" in 1|2) ;; *) die "IKE version must be 1 or 2" ;; esac
 case "$VPN_AUTH" in psk|cert) ;; *) die "authentication must be psk or cert" ;; esac
 case "$VPN_REMOTE_GW" in *[!A-Za-z0-9._:-]*) die "the gateway may contain only letters, digits and . _ : -" ;; esac
-case "$VPN_LOCAL_ID$VPN_REMOTE_ID" in *[!A-Za-z0-9._@:=,-]*) die "identities may contain only letters, digits and . _ @ : = , -" ;; esac
+case "$VPN_LOCAL_ID$VPN_REMOTE_ID" in *[!A-Za-z0-9._@:=,%-]*) die "identities may contain only letters, digits and . _ @ : = , % -" ;; esac
 for n in $(echo "$VPN_REMOTE_NETS,$VPN_LOCAL_NETS" | tr ',' ' '); do
     case "$n" in *[!0-9./]*) die "'$n' is not a network in CIDR form" ;; esac
 done
@@ -211,6 +225,7 @@ else
         [ -z "$VPN_LOCAL_NETS" ] && echo "    vips = 0.0.0.0"
         [ "$VPN_IKE_VERSION" = 1 ] && echo "    aggressive = yes"
         echo "    proposals = $VPN_PROPOSALS"
+        [ -n "$VPN_IKE_LIFETIME" ] && echo "    rekey_time = ${VPN_IKE_LIFETIME}s"
         echo "    dpd_delay = 10s"
         echo "    local {"
         if [ "$VPN_AUTH" = psk ]; then echo "      auth = psk"; else echo "      auth = pubkey"; echo "      certs = bridge.pem"; fi
@@ -228,6 +243,7 @@ else
         echo "        local_ts = $local_ts"
         echo "        remote_ts = $VPN_REMOTE_NETS"
         echo "        esp_proposals = $VPN_ESP"
+        [ -n "$VPN_ESP_LIFETIME" ] && echo "        rekey_time = ${VPN_ESP_LIFETIME}s"
         echo "        start_action = start"
         echo "        dpd_action = restart"
         echo "        close_action = restart"
