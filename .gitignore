@@ -50,3 +50,7 @@ COMMIT_MSG.txt
 
 # Local repowise index (generated, large, per-machine)
 .repowise/
+
+# Generated protobuf bindings (scripts/generate-protobuf.sh builds them when the optional edge-translate service starts)
+compose/generated
+compose/generated.*

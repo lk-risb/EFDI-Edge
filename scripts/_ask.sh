@@ -4,8 +4,19 @@
 # secrets, paste-friendly keys), so this is the one place that logic lives.
 # Requires $BOLD/$NC (color) vars from the sourcing script's own setup.
 
+# Unattended installs (Ansible, scripts): with EFDI_INSTALL_UNATTENDED=1 no helper below reads the terminal. Each answers from the
+# environment variable named like the variable it fills (for example POD_STATE_DIR, ZENOH_ADMIN_FIRST_USER, NETBIRD_SETUP_KEY),
+# falling back to its default; a required answer that is missing stops the install with the name of the variable to set.
+_unattended() { [ "${EFDI_INSTALL_UNATTENDED:-0}" = 1 ]; }
+_unattended_answer() {  # _unattended_answer <var> <default> <required 0|1>
+    local _value="${!1:-${2:-}}"
+    if [ "$3" = 1 ] && [ -z "$_value" ]; then echo "unattended install: set $1" >&2; exit 2; fi
+    printf -v "$1" '%s' "$_value"
+}
+
 ask() {  # ask <var> <question> [default]  — empty answer re-prompts if no default
     local _var="$1" _q="$2" _default="${3:-}" _ans
+    if _unattended; then _unattended_answer "$_var" "$_default" 1; return; fi
     if [ -n "$_default" ]; then
         read -rp "$(echo -e "  ${BOLD}${_q}${NC} [${_default}]: ")" _ans
         printf -v "$_var" '%s' "${_ans:-$_default}"
@@ -21,6 +32,7 @@ ask() {  # ask <var> <question> [default]  — empty answer re-prompts if no def
 
 ask_opt() {  # ask_opt <var> <question> [default]  — empty answer allowed
     local _var="$1" _q="$2" _default="${3:-}" _ans
+    if _unattended; then _unattended_answer "$_var" "$_default" 0; return; fi
     if [ -n "$_default" ]; then
         read -rp "$(echo -e "  ${BOLD}${_q}${NC} [${_default}]: ")" _ans
         printf -v "$_var" '%s' "${_ans:-$_default}"
@@ -32,6 +44,7 @@ ask_opt() {  # ask_opt <var> <question> [default]  — empty answer allowed
 
 ask_secret() {  # ask_secret <var> <question>  — input hidden, no default
     local _var="$1" _q="$2" _ans
+    if _unattended; then _unattended_answer "$_var" "" 1; return; fi
     read -rsp "$(echo -e "  ${BOLD}${_q}${NC}: ")" _ans
     echo
     printf -v "$_var" '%s' "$_ans"
@@ -42,6 +55,7 @@ ask_secret() {  # ask_secret <var> <question>  — input hidden, no default
 # as TAK's install.sh does for its NetBird setup key prompt.
 ask_key() {
     local _var="$1" _q="$2" _ans
+    if _unattended; then _unattended_answer "$_var" "" 0; return; fi
     read -rp "$(echo -e "  ${BOLD}${_q}${NC}: ")" _ans
     printf -v "$_var" '%s' "$_ans"
 }
@@ -49,6 +63,7 @@ ask_key() {
 ask_yes_no() {  # ask_yes_no <var> <question> [default: y|n, default n]  — sets <var> to 0 or 1
     local _var="$1" _q="$2" _default="${3:-n}" _ans _prompt="y/N"
     [ "$_default" = "y" ] && _prompt="Y/n"
+    if _unattended; then _ans="${!_var:-}"; case "${_ans:-$_default}" in [Yy1]*) printf -v "$_var" '1' ;; *) printf -v "$_var" '0' ;; esac; return; fi
     read -rp "$(echo -e "  ${BOLD}${_q}${NC} [${_prompt}]: ")" _ans
     case "${_ans:-$_default}" in
         [Yy]*) printf -v "$_var" '1' ;;

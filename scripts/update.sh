@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # Fast-forward update with automatic recovery.
+#
+#   update.sh                 move to the tip of this branch's upstream (shows the changes and asks first when run from a terminal)
+#   update.sh --to <tag>      move to a release tag (for example v0.9.0, or stable); checked with git verify-tag when a signers file
+#                             exists (EFDI_ALLOWED_SIGNERS, or $POD_STATE_DIR/allowed_signers)
+#   update.sh --rollback      go back to the version this checkout was on before the last update
+#   --yes (or EFDI_UPDATE_YES=1) skips the question
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -7,8 +13,24 @@ ENV_FILE="$ROOT/compose/.env"
 COMPOSE_FILE="$ROOT/compose/docker-compose.yml"
 PYTHON="$ROOT/compose/venv/bin/python3"
 
+ORIG_ARGS=("$@")          # kept for the restart below, when update.sh itself changed
+TARGET_TAG="" ROLLBACK=0 ASSUME_YES="${EFDI_UPDATE_YES:-0}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --to) [ $# -ge 2 ] || { echo "update.sh: --to needs a tag" >&2; exit 2; }; TARGET_TAG="$2"; shift 2 ;;
+        --rollback) ROLLBACK=1; shift ;;
+        --yes|-y) ASSUME_YES=1; shift ;;
+        *) echo "usage: update.sh [--to <tag> | --rollback] [--yes]" >&2; exit 2 ;;
+    esac
+done
+[ -z "$TARGET_TAG" ] || [ "$ROLLBACK" = 0 ] || { echo "update.sh: use --to or --rollback, not both" >&2; exit 2; }
+
 # shellcheck source=scripts/_spinner.sh
 . "$ROOT/scripts/_spinner.sh"
+# shellcheck source=scripts/_release.sh
+. "$ROOT/scripts/_release.sh"
+# shellcheck source=scripts/_deps.sh
+. "$ROOT/scripts/_deps.sh"
 # shellcheck source=scripts/cleanup_stale_pycache.sh
 . "$ROOT/scripts/cleanup_stale_pycache.sh"
 
@@ -133,20 +155,66 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     autostash=1
 fi
 
+# The gateway's resolver (NetBird's) drops a lookup now and then (docs: troubleshooting, DNS); give the remote's name a few
+# chances to resolve before git is blamed. Never fails by itself: git reports a name that really does not resolve.
+_remote_host="$(git remote get-url origin 2>/dev/null | sed -nE 's#^[a-z+]+://([^@/]*@)?([^/:]+).*#\2#p')"
+if [[ -n "$_remote_host" ]]; then
+    for _try in 1 2 3 4 5; do
+        getent hosts "$_remote_host" >/dev/null 2>&1 && break
+        sleep 3
+    done
+fi
+
+# A private remote asks for a username and a password (or token). Ask before the spinner starts so the prompt is visible, and keep the
+# answer in memory only (git credential-cache, wiped when this script ends): nothing is written to disk, even when the host has a credential
+# helper such as `store` configured (the empty helper below resets it). Without a terminal, never prompt.
+_git_cred=(-c "credential.helper=" -c "credential.helper=cache --timeout=300")
+trap 'git credential-cache exit >/dev/null 2>&1 || true' EXIT
+if [ -t 0 ] && [ -t 1 ]; then
+    git "${_git_cred[@]}" ls-remote origin >/dev/null \
+        || fail "Could not read the remote: wrong username or token, or no network (docs: Updating from a private repository)"
+else
+    export GIT_TERMINAL_PROMPT=0
+fi
+
 pull_log="$(mktemp)"
 spin_start "Fetching latest changes ($upstream)"
-if ! git fetch --prune >"$pull_log" 2>&1; then
+if ! git "${_git_cred[@]}" fetch --prune --tags --force >"$pull_log" 2>&1; then
     spin_stop ""
     cat "$pull_log"
     rm -f "$pull_log"
-    fail "git fetch failed — check network and the configured remote"
+    fail "git fetch failed — an authentication or 'repository not found' message above means the username or token was refused (docs: Updating from a private repository); otherwise check network and the remote"
 fi
-if ! git merge --ff-only "$upstream" >>"$pull_log" 2>&1; then
+_signers="${EFDI_ALLOWED_SIGNERS:-}"
+[ -n "$_signers" ] || { [ -r "${POD_STATE_DIR}/allowed_signers" ] && _signers="${POD_STATE_DIR}/allowed_signers"; } || true
+_previous_file="${POD_STATE_DIR}/previous-version"
+if ! target="$(release_target "$upstream" "$TARGET_TAG" "$ROLLBACK" "$_previous_file" "$_signers" 2>>"$pull_log")"; then
     spin_stop ""
     cat "$pull_log"
     rm -f "$pull_log"
-    fail "Fast-forward failed; preserve or move conflicting local changes and retry"
+    fail "Cannot choose the version to move to (see above)"
 fi
+if [ "$target" != "$old_head" ]; then
+    spin_stop "Now at $(release_describe); moving to $(git describe --tags --always "$target")"
+    git --no-pager log --oneline --max-count=25 "$old_head..$target" 2>/dev/null || true
+    if git merge-base --is-ancestor "$target" "$old_head"; then warn "This moves BACK to an older version"; fi
+    if [ "$ASSUME_YES" != 1 ] && [ -t 0 ] && [ -t 1 ]; then
+        read -rp "  Proceed? [Y/n]: " _go
+        if ! [[ "${_go:-Y}" =~ ^[Yy] ]]; then
+            [ "$autostash" = "1" ] && git stash pop -q
+            rm -f "$pull_log"
+            fail "Cancelled; nothing was changed"
+        fi
+    fi
+    spin_start "Moving to $(git describe --tags --always "$target")"
+fi
+if ! release_apply "$target" >>"$pull_log" 2>&1; then
+    spin_stop ""
+    cat "$pull_log"
+    rm -f "$pull_log"
+    fail "Could not move to the chosen version (see above)"
+fi
+[ "$old_head" = "$(git rev-parse HEAD)" ] || release_remember "$old_head" "$_previous_file"
 rm -f "$pull_log"
 if [ "$autostash" = "1" ]; then
     warn "Discarding the stashed local modifications (superseded by the pull above)"
@@ -163,7 +231,7 @@ if [ "$old_head" != "$(git rev-parse HEAD)" ]; then
     fi
     if ! git diff --quiet "$old_head" HEAD -- update.sh; then
         info "update.sh changed — restarting from the updated version"
-        exec bash "$ROOT/scripts/update.sh" "$@"
+        exec bash "$ROOT/scripts/update.sh" "${ORIG_ARGS[@]}"
     fi
 else
     dim "No changes — already up to date."
@@ -241,9 +309,9 @@ section "Python dependencies"
 if [ ! -x "$PYTHON" ]; then
     python3 -m venv "$ROOT/compose/venv"
 fi
+pip_dep_args "$ROOT" "$ROOT/compose/requirements.txt"
 run_spin "Synchronizing Python dependencies" "Python dependencies synchronized" \
-    "$PYTHON" -m pip install --disable-pip-version-check \
-        -r "$ROOT/compose/requirements.txt" \
+    "$PYTHON" -m pip install --disable-pip-version-check "${PIP_DEP_ARGS[@]}" \
     || { restore_previous; fail "Python dependency installation failed"; }
 # The tools health.sh uses (shellcheck, gitleaks): a pod built before the image carried them gets them here (needs sudo and internet).
 bash "$ROOT/scripts/ensure-tools.sh" || warn "shellcheck/gitleaks could not be installed; health.sh will skip those checks"
@@ -314,5 +382,6 @@ section_done
 echo -e "\n${G}${_SECTION_RULE}${NC}"
 echo -e "${G}${BOLD}  EFDI-EDGE UPDATE COMPLETED SUCCESSFULLY${NC}"
 echo -e "${G}${_SECTION_RULE}${NC}\n"
+printf '  Version: %s   (go back: scripts/update.sh --rollback)\n' "$(release_describe)"
 printf '  %bLogs:%b  tail -f "%s"\n\n' \
     "$DIM" "$NC" "\${POD_STATE_DIR}/logs/<service>.log"
