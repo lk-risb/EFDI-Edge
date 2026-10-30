@@ -79,6 +79,12 @@ case "$MODE" in
     zenoh)
         stop_zenoh
         ;;
+    edge-translate)
+        echo "=== Stopping $MODE ==="
+        stop_scripts "edge-translate-*"
+        echo "Done."
+        exit 0
+        ;;
     admin-control|cert-renewer|presence|supervisor|router-watchdog|edge-udp-ingress|edge-control)
         echo "=== Stopping $MODE ==="
         stop_scripts "$MODE"
@@ -86,7 +92,7 @@ case "$MODE" in
         exit 0
         ;;
     *)
-        echo "Usage: $0 [all|native|zenoh|admin-control|cert-renewer|presence|supervisor|router-watchdog|edge-udp-ingress|edge-control]"
+        echo "Usage: $0 [all|native|zenoh|admin-control|cert-renewer|presence|supervisor|router-watchdog|edge-udp-ingress|edge-control|edge-translate]"
         exit 1
         ;;
 esac

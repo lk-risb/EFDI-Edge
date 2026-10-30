@@ -35,6 +35,9 @@ from protocols.gateway import open_session
 from protocols.raw_envelope import FULL_NAME, RawEnvelope
 
 MAX_DATAGRAM = 65_535
+# EDGE_BUFFER_SAMPLES > 0: each data publisher keeps its last N samples and numbers them, so a gateway whose link was cut can ask for what it
+# missed once the link is back (the gateway side: EFDI_RECOVER_RAW=1). 0 (the default) keeps the plain publisher: a datagram that cannot go out is dropped.
+BUFFER_SAMPLES = int(os.environ.get("EDGE_BUFFER_SAMPLES", "0") or 0)
 
 
 def split_asterix_datagram(datagram: bytes) -> list[tuple[int, bytes]]:
@@ -187,6 +190,16 @@ STREAMS_REPORT_S = 10                                 # seconds between stream r
 STREAMS_MAX = 32                                      # distinct (label, source) pairs kept, so a spoofed-source flood cannot grow this
 
 
+def declare_publisher(session, key: str, congestion_control):
+    """A plain publisher, or with EDGE_BUFFER_SAMPLES an advanced one with a bounded cache and missed-sample detection (memory: N samples per key)."""
+    if BUFFER_SAMPLES <= 0:
+        return session.declare_publisher(key, congestion_control=congestion_control)
+    import zenoh.ext
+    return zenoh.ext.declare_advanced_publisher(
+        session, key, congestion_control=congestion_control, cache=zenoh.ext.CacheConfig(max_samples=BUFFER_SAMPLES),
+        sample_miss_detection=zenoh.ext.MissDetectionConfig(heartbeat=2.0), publisher_detection=True)
+
+
 def _router_zid(session):
     """Zenoh ID of the router this pod is linked to; the gateway matches it to a card on the map."""
     try:
@@ -211,14 +224,16 @@ def run(args) -> None:
             print("UDP ingress Zenoh connect failed: {} — retry in 10s".format(exc), flush=True)
             time.sleep(10)
     drop = zenoh.CongestionControl.DROP              # a slow uplink must never block the receive loop
-    raw_publisher = session.declare_publisher("{}/raw/udp/ingress".format(root), congestion_control=drop)
+    raw_publisher = declare_publisher(session, "{}/raw/udp/ingress".format(root), drop)
     publishers = {}                                  # topic suffix -> publisher, created when first needed
 
     def publisher_for(suffix: str):
         if suffix not in publishers:
-            publishers[suffix] = session.declare_publisher("{}/{}".format(root, suffix), congestion_control=drop)
+            publishers[suffix] = declare_publisher(session, "{}/{}".format(root, suffix), drop)
         return publishers[suffix]
 
+    if BUFFER_SAMPLES:
+        print("buffering the last {} samples per topic for a gateway that was cut off".format(BUFFER_SAMPLES), flush=True)
     print("UDP dump port {}:{} -> {}/raw/udp/ingress; dispatchers: {}{}".format(
         args.bind, args.port, root, ",".join(dispatchers) or "none (plain dump)",
         "; ASTERIX categories: " + ("all" if categories is None else ",".join(str(c) for c in sorted(categories)))

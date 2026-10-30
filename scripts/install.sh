@@ -3,6 +3,13 @@
 # Configures compose/.env, Python venv, enrolls this router with a parent
 # zenoh-gateway/SCOUT, and starts the Zenoh router + local control plane.
 # Run as the deployment user (not root) on bare-metal Debian.
+#
+# Unattended (Ansible, scripts): EFDI_INSTALL_UNATTENDED=1 stops every prompt reading the terminal; each answers from the environment
+# variable named like the value it sets (see scripts/_ask.sh). The fixed questions have their own variables:
+#   EFDI_INSTALL_ACTION=reconfigure|cancel   (an installation already exists)
+#   EFDI_INSTALL_CONNECT=yes|no              (join NetBird now; the setup key comes from NETBIRD_SETUP_KEY)
+#   EFDI_INSTALL_YES=1                       (accept the final "Proceed?")
+# Secrets are never defaults: pass them at run time. The first clone comes from EFDI_REPO_URL (default: the private Forgejo repository).
 
 # Intended patterns: package lists are split on purpose (SC2086), section() is called through the helpers (SC2317), A && B || C is used as a short if (SC2015), os-release is sourced from the host (SC1091), and ZENOH_CONNECT_ENDPOINTS holds literal JSON for envsubst (SC2089/SC2090).
 # shellcheck disable=SC1091,SC2086,SC2317,SC2015,SC2089,SC2090
@@ -13,10 +20,7 @@ set -euo pipefail
 # with `set -u` that turns every usage below into a hard crash.
 USER="${USER:-$(whoami)}"
 
-# TODO: point this at the real EFDI-Edge repository once one exists — this
-# is a placeholder following the parent EFDI repo's own naming convention,
-# not a URL that has been verified to resolve.
-REPO_URL="https://github.com/lk-risb/EFDI-Edge.git"
+REPO_URL="${EFDI_REPO_URL:-https://git.example.org/user/EFDI-Edge.git}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/efdi-edge}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd || echo "$PWD")"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
@@ -96,6 +100,8 @@ dump_service_logs() {
 
 # shellcheck source=scripts/_ask.sh
 . "$SCRIPT_DIR/scripts/_ask.sh"
+# shellcheck source=scripts/_deps.sh
+. "$SCRIPT_DIR/scripts/_deps.sh"
 # shellcheck source=scripts/_lan.sh
 . "$SCRIPT_DIR/scripts/_lan.sh"
 
@@ -159,7 +165,8 @@ if [ -f "$ENV_FILE" ]; then
     echo -e "\n${NATO_BLUE}── Existing installation ──────────────────────────────────────${NC}"
     echo "  [C] Reconfigure (re-run this installer)"
     echo "  [Q] Cancel"
-    read -rp "  Action [C/q]: " _EXISTING_ACTION
+    _EXISTING_ACTION="${EFDI_INSTALL_ACTION:-}"          # reconfigure | cancel
+    [ -n "$_EXISTING_ACTION" ] || read -rp "  Action [C/q]: " _EXISTING_ACTION
     case "${_EXISTING_ACTION:-C}" in
         [Cc]*) ;;
         *) echo "Aborted."; exit 0 ;;
@@ -312,7 +319,8 @@ else
     echo "  the only mesh VPN this project uses. NetBird is not connected on this host yet."
     echo ""
     while true; do
-        read -rp "$(echo -e "  ${BOLD}Connect now?${NC} [Y]es / [N]o (manual/offline): ")" _VPN_ACTION
+        _VPN_ACTION="${EFDI_INSTALL_CONNECT:-}"          # yes | no
+        [ -n "$_VPN_ACTION" ] || read -rp "$(echo -e "  ${BOLD}Connect now?${NC} [Y]es / [N]o (manual/offline): ")" _VPN_ACTION
         case "${_VPN_ACTION:-Y}" in
             [Yy]*)
                 ask_key NETBIRD_SETUP_KEY "NetBird setup key (app.netbird.io → Keys)"
@@ -538,7 +546,7 @@ echo "  ZENOH_ENDPOINT    : $ZENOH_LOCAL_ENDPOINT"
 echo "  Fabric endpoint   : $ZENOH_FABRIC_ENDPOINT"
 echo "  Parent gateway    : $GATEWAY_WEBUI_URL"
 echo ""
-read -rp "$(echo -e "  ${BOLD}Proceed?${NC} [Y/n]: ")" _CONFIRM
+if [ "${EFDI_INSTALL_YES:-0}" = 1 ]; then _CONFIRM=Y; else read -rp "$(echo -e "  ${BOLD}Proceed?${NC} [Y/n]: ")" _CONFIRM; fi
 [[ "${_CONFIRM:-Y}" =~ ^[Yy] ]] || { echo "Aborted."; exit 0; }
 
 mkdir -p "$POD_STATE_DIR"
@@ -620,9 +628,9 @@ if [ ! -x "$VENV/bin/pip" ]; then
     "$PYTHON" -m venv "$VENV"
 fi
 info "Synchronizing Python runtime dependencies…"
-"$VENV/bin/pip" install --quiet --disable-pip-version-check \
-    -r "$SCRIPT_DIR/compose/requirements.txt"
-ok "Venv ready from compose/requirements.txt"
+pip_dep_args "$SCRIPT_DIR" "$SCRIPT_DIR/compose/requirements.txt"
+"$VENV/bin/pip" install --quiet --disable-pip-version-check "${PIP_DEP_ARGS[@]}"
+ok "Venv ready from compose/requirements.lock when present (hash-checked), else requirements.txt"
 section_done
 
 # ── Infrastructure ────────────────────────────────────────────────────────────

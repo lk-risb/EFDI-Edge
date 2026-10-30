@@ -15,8 +15,9 @@
 EFDI-Edge is a stripped-down sibling of the [parent EFDI project](https://github.com/lk-risb/EFDI):
 a Zenoh router plus a small local control plane, meant to be bolted onto a
 piece of sensor hardware in the field rather than run as a full fusion pod.
-It carries **no protocol translators, sensor bridges, or C2 output layers**
-— those live in the parent EFDI repo. It carries **no local WebUI** either —
+It carries **no sensor bridges or C2 output layers**, and no protocol translators unless
+you switch on the optional `edge-translate` service (`EDGE_TRANSLATE=1`, ASTERIX to SAPIENT,
+JSON and protobuf, off by default) — the rest lives in the parent EFDI repo. It carries **no local WebUI** either —
 this router is configured, updated, and restarted remotely by a central
 zenoh-gateway/SCOUT instance, over the same control plane described below.
 

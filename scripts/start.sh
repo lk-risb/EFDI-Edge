@@ -6,6 +6,8 @@
 # shellcheck disable=SC2059,SC2015
 
 # ── OS facts first, in the RutOS login-banner layout ─────────────────────
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/_deps.sh"
 _b="$(dirname "${BASH_SOURCE[0]}")/_banner.sh"
 # shellcheck source=/dev/null
 [[ -f "$_b" ]] && { . "$_b"; os_banner; }
@@ -67,12 +69,14 @@ mkdir -p "$LOG_DIR" "$PID_DIR"
 if [[ ! -x "$VENV/bin/python3" ]]; then
     echo "Creating venv at $VENV…"
     python3 -m venv "$VENV"
-    "$VENV/bin/python3" -m pip install --quiet -r "$COMPOSE_DIR/requirements.txt"
+    pip_dep_args "$SCRIPT_DIR" "$COMPOSE_DIR/requirements.txt"
+    "$VENV/bin/python3" -m pip install --quiet "${PIP_DEP_ARGS[@]}"
     echo "Venv ready."
 fi
 PYTHON="$VENV/bin/python3"
 if ! "$PYTHON" -c 'import zenoh' 2>/dev/null; then
-    "$PYTHON" -m pip install --quiet -r "$COMPOSE_DIR/requirements.txt"
+    pip_dep_args "$SCRIPT_DIR" "$COMPOSE_DIR/requirements.txt"
+    "$PYTHON" -m pip install --quiet "${PIP_DEP_ARGS[@]}"
 fi
 
 # ── ANSI colors (only when stdout is a terminal) ───────────────────────────
@@ -95,6 +99,7 @@ SERVICES=(
     admin-control
     cert-renewer supervisor presence router-watchdog
     edge-udp-ingress edge-control
+    edge-translate
 )
 
 # Restore only non-secret launcher choices. Explicit compose/.env values win;
@@ -149,6 +154,7 @@ declare -A SVC_CAT=(
     [router-watchdog]="Infrastructure"
     [edge-udp-ingress]="Data relay"
     [edge-control]="Infrastructure"
+    [edge-translate]="Data relay"
 )
 
 declare -A SVC_DESC=(
@@ -160,6 +166,7 @@ declare -A SVC_DESC=(
     [router-watchdog]="Restarts the local Zenoh router if it stops accepting clients (on unless ROUTER_WATCHDOG=0)"
     [edge-udp-ingress]="UDP dump port: every datagram on one LAN port goes into Zenoh unchanged (raw/udp/ingress)"
     [edge-control]="Signed commands from the gateway (status, restart a service) on ctl/cmd"
+    [edge-translate]="Optional: translate the raw ASTERIX of this router to SAPIENT, JSON and protobuf here (off unless EDGE_TRANSLATE=1)"
 )
 
 # ── Ready check — 0=can start, 1=missing config ───────────────────────────
@@ -174,6 +181,7 @@ svc_ready() {
                -f "${EFDI_STEP_RENEW_KEY_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-key.pem}" ]]
             ;;
         presence|edge-udp-ingress) [[ -n "${PARTNER_NAMESPACE:-}" ]] ;;
+        edge-translate) [[ "${EDGE_TRANSLATE:-0}" == "1" && -n "${PARTNER_NAMESPACE:-}" ]] ;;
         edge-control) [[ -n "${PARTNER_NAMESPACE:-}" && -r "${EDGE_CONTROL_ROOT:-${EFDI_CERT_DIR}/efdi-ca-root.pem}" ]] ;;
         router-watchdog) [[ "${ROUTER_WATCHDOG:-1}" != "0" ]] ;;
         *)        return 0 ;;
@@ -247,6 +255,15 @@ pid_has_args() {
 
 is_running() {
     local f="$PID_DIR/$1.pid" pid cmd live_pid
+    if [[ "$1" == "edge-translate" && -z "${2:-}" ]]; then      # one process per ASTERIX category: running when any of them is
+        local child_file
+        for child_file in "$PID_DIR"/edge-translate-cat*.pid; do
+            [[ -e "$child_file" ]] || continue
+            child_file="${child_file##*/}"
+            is_running "${child_file%.pid}" && return 0
+        done
+        return 1
+    fi
     if [[ -f "$f" ]]; then
         IFS= read -r pid < "$f"
         # A PID another service already owns is not this service's process; the
@@ -388,14 +405,6 @@ launch() {
                 zenoh_native_up || printf "  ${YELLOW}[warn]${R}  zenohd did not start — see %s/zenoh.log\n" "$LOG_DIR"
                 return
             fi
-            if [[ -f "${POD_STATE_DIR}/pki/step-ca/config/ca.json" ]]; then
-                mesh_ip=$(netbird status 2>/dev/null | sed -n 's/.*NetBird IP:[[:space:]]*\([0-9.]*\).*/\1/p' | head -1 || true)
-                if [[ "$mesh_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                    "$SCRIPT_DIR/scripts/pki/configure-step-ca-names.sh" \
-                        "${POD_STATE_DIR}/pki/step-ca" "$mesh_ip" >/dev/null
-                fi
-                docker compose -f "$SCRIPT_DIR/compose/docker-compose.yml" --profile managed-ca up -d step-ca
-            fi
             if docker compose -f "$SCRIPT_DIR/compose/docker-compose.yml" ps zenoh-router \
                     --format "{{.Status}}" 2>/dev/null | grep -q "healthy\|Up"; then
                 printf "  ${DIM}[skip]${R}  zenoh-router already running\n"
@@ -457,6 +466,19 @@ launch() {
 
         edge-udp-ingress)
             _start edge-udp-ingress bridges/edge_udp_ingress_bridge.py
+            ;;
+
+        edge-translate)
+            # Optional: the ASTERIX translators of the gateway, unchanged, read this router's own raw ASTERIX and publish each
+            # object as SAPIENT, JSON and protobuf (the router stays send-only). Needs the protobuf compiler, installed on first use.
+            local category
+            "$PYTHON" -c 'import grpc_tools.protoc' 2>/dev/null ||
+                "$PYTHON" -m pip install --quiet -r "$COMPOSE_DIR/requirements-translate.txt"
+            EFDI_PROTOC_PYTHON="$PYTHON" "$SCRIPT_DIR/scripts/generate-protobuf.sh" >/dev/null
+            for category in $(printf '%s' "${EDGE_TRANSLATE_CATEGORIES:-34,48}" | tr ',' ' '); do
+                [[ "$category" =~ ^[0-9]+$ ]] || continue
+                _start "edge-translate-cat${category}" protocols/vendors/asterix/cat.py --category "$category" --zenoh-raw
+            done
             ;;
 
         cert-renewer)
