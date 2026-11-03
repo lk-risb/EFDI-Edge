@@ -559,7 +559,7 @@ section "Writing compose/.env"
 EXTRA_LINES=""
 if [ -f "$ENV_FILE" ]; then
     MANAGED_KEYS="POD_STATE_DIR|PARTNER_NAMESPACE|NAMESPACE_PREFIX|DATA_NAMESPACE_PREFIX|POD_ID"
-    MANAGED_KEYS+="|BUNDLE_DIR|EFDI_CERT_DIR"
+    MANAGED_KEYS+="|BUNDLE_DIR|EFDI_CERT_DIR|GATEWAY_WEBUI_URL"
     MANAGED_KEYS+="|ZENOH_LOCAL_ENDPOINT|ZENOH_LISTEN_PORT|ZENOH_LOCAL_TCP_PORT|ZENOH_LOG|ZENOH_FABRIC_ENDPOINT"
     MANAGED_KEYS+="|EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_TOKEN"
     MANAGED_KEYS+="|EFDI_SHELL_CONTROL_HOST|EFDI_SHELL_CONTROL_PORT|ZENOH_ADMIN_SECRET_KEY"
@@ -582,6 +582,7 @@ fi
     echo "# ── Certificates ──────────────────────────────────────────────────────"
     echo "BUNDLE_DIR=${BUNDLE_DIR}"
     echo "EFDI_CERT_DIR=${BUNDLE_DIR}/efdi"
+    echo "GATEWAY_WEBUI_URL=${GATEWAY_WEBUI_URL}"      # update.sh fetches the Forgejo read credential from here (compose/control/fetch_deploy_credentials.py)
     echo ""
     echo "# ── Zenoh ─────────────────────────────────────────────────────────────"
     echo "ZENOH_LOCAL_ENDPOINT=${ZENOH_LOCAL_ENDPOINT}"

@@ -1,0 +1,20 @@
+- name: NetBird is connected
+  ansible.builtin.command: ip -4 -o addr show wt0
+  changed_when: false
+
+- name: Clock is synchronised
+  ansible.builtin.command: chronyc tracking
+  register: chrony_tracking
+  changed_when: false
+  failed_when: "'Leap status     : Normal' not in chrony_tracking.stdout"
+
+- name: EFDI containers are up
+  ansible.builtin.command: docker ps --format '{{ "{{.Names}} {{.Status}}" }}'
+  become: true
+  register: containers
+  changed_when: false
+  failed_when: containers.stdout_lines | length == 0
+
+- name: Result
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} ready: {{ containers.stdout_lines }}"

@@ -1,0 +1,29 @@
+- name: Refresh package lists and upgrade the system
+  become: true
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: full
+    cache_valid_time: 3600
+
+- name: Base packages
+  become: true
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    state: present
+
+- name: Hostname is the router name
+  become: true
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Router name must end in -edge
+  ansible.builtin.assert:
+    that: (inventory_hostname | lower).endswith('-edge')
+    fail_msg: "{{ inventory_hostname }}: the name must end in -edge (the gateway's ACL and the certificate layer rule need it)"
+
+- name: Keep the clock right (signed gateway commands are refused when it is off by more than 5 minutes)
+  become: true
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
