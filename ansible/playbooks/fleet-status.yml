@@ -1,0 +1,21 @@
+# Read-only look at every router: version, clock, certificate end, disk, services. Changes nothing.
+- name: Fleet status
+  hosts: edges
+  gather_facts: false
+  tasks:
+    - name: Collect
+      ansible.builtin.shell: |
+        set -o pipefail
+        printf 'version=%s\n' "$(git -C {{ efdi_repo_dir }} describe --tags --always 2>/dev/null)"
+        printf 'clock_utc=%s\n' "$(date -u +%FT%TZ)"
+        printf 'netbird=%s\n' "$(ip -4 -o addr show wt0 2>/dev/null | awk '{print $4}')"
+        printf 'cert_end=%s\n' "$(openssl x509 -enddate -noout -in {{ efdi_cert_dir }}/{{ inventory_hostname }}-cert.pem 2>/dev/null | cut -d= -f2)"
+        printf 'disk_free=%s\n' "$(df -h --output=avail {{ efdi_user_home }} | tail -1 | tr -d ' ')"
+        printf 'containers=%s\n' "$(docker ps --format '{{ '{{.Names}}' }}' 2>/dev/null | paste -sd, -)"
+      args:
+        executable: /bin/bash
+      register: status
+      changed_when: false
+    - name: Show
+      ansible.builtin.debug:
+        msg: "{{ status.stdout_lines }}"

@@ -38,6 +38,8 @@ RESTARTABLE = {"admin-control", "cert-renewer", "presence", "supervisor", "route
 # What the gateway may change in this router's compose/.env, and nothing else: no addresses, ports, certificates, credentials or ACLs.
 # key -> (kind, low, high, service to restart afterwards). A command naming any other key, or a bad value, is refused as a whole.
 ENV_FILE = os.path.join(SCRIPTS, "..", "compose", ".env")
+_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+DENIED = {"EDGE_CONTROL_ROOT", "EDGE_CONTROL_SIGNERS"}      # changing these remotely could hand the router to someone else or lock the gateway out
 CONFIGURABLE = {
     "EDGE_TRANSLATE": ("flag", 0, 1, "edge-translate"),
     "EDGE_TRANSLATE_CATEGORIES": ("categories", 1, 255, "edge-translate"),
@@ -47,10 +49,14 @@ CONFIGURABLE = {
 
 def valid_setting(key: str, value) -> str | None:
     """The cleaned value for an allowed key, or None when the key is not allowed or the value is not acceptable."""
-    if key not in CONFIGURABLE or not isinstance(value, (str, int)) or isinstance(value, bool):
+    if not isinstance(key, str) or not isinstance(value, (str, int)) or isinstance(value, bool):
         return None
-    kind, low, high, _ = CONFIGURABLE[key]
     text = str(value).strip()
+    if key not in CONFIGURABLE:
+        # Any other setting of this router may be changed too (full control from the gateway), as one plain line: a valid name, no
+        # newline, no NUL, not too long. Only the keys that decide who may command this router are refused.
+        return text if _KEY_RE.fullmatch(key) and key not in DENIED and len(text) <= 500 and not any(c in text for c in "\n\r\0") else None
+    kind, low, high, _ = CONFIGURABLE[key]
     try:
         if kind == "flag":
             return text if text in ("0", "1") else None
@@ -90,7 +96,7 @@ def apply_settings(settings: dict, path: str | None = None) -> dict:
         else:
             clean[key] = cleaned
     if refused:
-        return {"ok": False, "error": "not allowed or not valid: {}".format(", ".join(sorted(str(k) for k in refused))), "allowed": sorted(CONFIGURABLE)}
+        return {"ok": False, "error": "not allowed or not valid: {}".format(", ".join(sorted(str(k) for k in refused))), "refused_always": sorted(DENIED)}
     try:
         lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
     except OSError as exc:
@@ -108,7 +114,153 @@ def apply_settings(settings: dict, path: str | None = None) -> dict:
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
-    return {"ok": True, "applied": clean, "restart": sorted({CONFIGURABLE[k][3] for k in clean}), "note": "written to .env; restart the listed services to use it"}
+    return {"ok": True, "applied": clean, "restart": sorted({CONFIGURABLE[k][3] for k in clean if k in CONFIGURABLE}),
+            "note": "written to .env; restart the services that read it (the listed ones are known; for other keys restart the service that uses them)"}
+
+
+def _tail(text: str, limit: int = 16000) -> str:
+    return text if len(text) <= limit else "…" + text[-limit:]
+
+
+def run_command(args: dict) -> dict:
+    """Run a command on this router for the gateway: `argv` (a list, no shell) or `shell` (one string). No terminal, a time limit (default 60 s, at
+    most 900 s) and capped output; a command that fails, hangs or does not exist is an answer, never an exception."""
+    argv, shell = args.get("argv"), args.get("shell")
+    if (argv is None) == (shell is None):
+        return {"ok": False, "error": "exec needs either argv (a list of strings) or shell (a string)"}
+    if argv is not None and not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
+        return {"ok": False, "error": "argv must be a non-empty list of strings"}
+    if shell is not None and not isinstance(shell, str):
+        return {"ok": False, "error": "shell must be a string"}
+    try:
+        timeout = min(900, max(1, int(args.get("timeout_s", 60))))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "timeout_s must be a number"}
+    try:
+        result = subprocess.run(argv if argv is not None else ["bash", "-c", shell], capture_output=True, text=True, timeout=timeout,
+                                stdin=subprocess.DEVNULL, cwd=os.path.join(SCRIPTS, ".."), env={**os.environ, "EFDI_NONINTERACTIVE": "1"})
+    except subprocess.TimeoutExpired as exc:
+        return {"ok": False, "error": "timed out after {} s".format(timeout), "stdout": _tail((exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))}
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
+    return {"ok": result.returncode == 0, "rc": result.returncode, "stdout": _tail(result.stdout), "stderr": _tail(result.stderr)}
+
+
+def in_container() -> bool:
+    return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+
+
+def _detached(shell: str) -> None:
+    subprocess.Popen(["sh", "-c", shell], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def reboot() -> dict:
+    """Reboot the DEVICE after the answer has gone out (a few seconds later, detached), so the gateway is told before the link drops.
+    Inside a container this is not possible from here: the host's reboot has to be configured (EFDI_HOST_REBOOT_CMD in compose/.env, for
+    example an ssh command to the RutOS host) and the answer says so when it is not. `restart_pod` restarts the container instead."""
+    if in_container():
+        command = os.environ.get("EFDI_HOST_REBOOT_CMD", "").strip()
+        if not command:
+            return {"ok": False, "error": "this router runs in a container and no host reboot path is configured (EFDI_HOST_REBOOT_CMD); restart_pod restarts the container"}
+        shell = "sleep 5; " + command
+    else:
+        shell = "sleep 5; (sudo -n reboot || reboot)"
+    try:
+        _detached(shell)
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
+    return {"ok": True, "note": "rebooting the device in about 5 seconds"}
+
+
+def restart_pod() -> dict:
+    """Restart the CONTAINER this router runs in: stop its first process, which stops the router cleanly (the entrypoint traps TERM) and exits;
+    Docker's restart policy then starts the container again and the entrypoint brings the router back. Not possible outside a container."""
+    if not in_container():
+        return {"ok": False, "error": "this router does not run in a container; use reboot for the device or restart for one service"}
+    try:
+        _detached("sleep 5; (sudo -n kill -TERM 1 || kill -TERM 1)")
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
+    return {"ok": True, "note": "restarting the container in about 5 seconds (it must have a restart policy, or it stays down)"}
+
+
+def service_log(args: dict) -> dict:
+    """The last lines of one service's log (at most 500)."""
+    service = args.get("service")
+    if not isinstance(service, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", service):
+        return {"ok": False, "error": "service must be a service name"}
+    try:
+        lines = min(500, max(1, int(args.get("lines", 100))))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "lines must be a number"}
+    path = os.path.join(STATE, "logs", service + ".log")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = "".join(handle.readlines()[-lines:])
+    except OSError as exc:
+        return {"ok": False, "error": "no log for {}: {}".format(service, exc)}
+    return {"ok": True, "service": service, "log": _tail(text)}
+
+
+UPDATE_LOG = os.path.join(STATE, "logs", "update.log")          # `logs` with service "update" reads it
+LEDGER = os.path.join(STATE, "deploy-history.jsonl")           # append-only: one row when an update starts (pending), one when it ends (done / failed)
+INTENT_STATE = os.path.join(STATE, "intent-applied.json")        # what fleet intent this router has applied (intent_pull.py)
+UPDATE_RESULT = os.path.join(STATE, "last-update.json")         # {"state": "running"} while it runs, then {"state": "done", "rc": n, ...}
+
+
+def git_version() -> str | None:
+    try:
+        return subprocess.run(["git", "describe", "--tags", "--always"], cwd=os.path.join(SCRIPTS, ".."), capture_output=True, text=True, timeout=10,
+                              stdin=subprocess.DEVNULL).stdout.strip() or None
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def ledger_row(path: str, row: dict) -> None:
+    """Append one JSON line to the deploy ledger (what was deployed, from what, when, with what outcome). Never raises: a full disk must not stop an update."""
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"ts": int(time.time()), "operator": "gateway", **row}, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+def ledger_tail(path: str, count: int = 3) -> list[dict]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            rows = [json.loads(line) for line in handle.read().splitlines()[-count:] if line.strip()]
+        return [r for r in rows if isinstance(r, dict)]
+    except (OSError, ValueError):
+        return []
+
+
+def update(args: dict) -> dict:
+    """Move this router to a release tag, or back to the previous version, with its own update.sh (no questions, up to 15 minutes).
+    The update stops every service, including this one, so it must not be a child that dies with us: it is started detached, its output goes to
+    a log file (no pipe to lose), and the answer is only "started". The outcome is in `status` (last_update, version) and in `logs` (service update)."""
+    if args.get("rollback"):
+        flags, label = ["--rollback"], "rollback"
+    else:
+        tag = args.get("to")
+        if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,64}", tag) or tag.startswith("-"):
+            return {"ok": False, "error": "update needs 'to': a release tag, or rollback: true"}
+        flags, label = ["--to", tag], tag
+    try:
+        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
+        with open(UPDATE_RESULT, "w", encoding="utf-8") as handle:
+            json.dump({"state": "running", "to": label, "at": int(time.time())}, handle)
+        ledger_row(LEDGER, {"action": "update", "ref": label, "prior_ref": git_version(), "state": "pending"})
+        script = ('"$@" >"$EFDI_UPD_LOG" 2>&1 </dev/null; rc=$?; '
+                  'printf \'{"state": "done", "to": "%s", "rc": %s, "at": %s}\\n\' "$EFDI_UPD_TO" "$rc" "$(date +%s)" >"$EFDI_UPD_RESULT"; '
+                  'if [ "$rc" = 0 ]; then st=done; else st=failed; fi; '
+                  'printf \'{"action": "update", "operator": "gateway", "rc": %s, "ref": "%s", "state": "%s", "ts": %s}\\n\' "$rc" "$EFDI_UPD_TO" "$st" "$(date +%s)" >>"$EFDI_UPD_LEDGER"')
+        subprocess.Popen(["sh", "-c", script, "update", os.path.join(SCRIPTS, "update.sh"), *flags, "--yes"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         env={**os.environ, "EFDI_NONINTERACTIVE": "1", "GIT_TERMINAL_PROMPT": "0", "EFDI_UPD_LOG": UPDATE_LOG,
+                              "EFDI_UPD_RESULT": UPDATE_RESULT, "EFDI_UPD_TO": label, "EFDI_UPD_LEDGER": LEDGER})
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[-300:]}
+    return {"ok": True, "started": True, "note": "update runs detached; see status (last_update, version) and logs (service update)"}
 
 
 def read_counter() -> int:
@@ -161,6 +313,26 @@ def facts() -> dict:
                                         text=True, timeout=10, stdin=subprocess.DEVNULL).stdout.strip() or None
     except (subprocess.TimeoutExpired, OSError):
         out["version"] = None
+    out["deploy_history"] = ledger_tail(LEDGER)
+    import intent_pull
+    applied = intent_pull.read_state(INTENT_STATE)
+    out["intent"] = {"version": applied.get("version"), "error": applied.get("error"), "at": applied.get("at")} if applied else None
+    try:
+        with open("/proc/uptime", encoding="utf-8") as handle:      # lets the gateway see that a reboot really happened
+            out["uptime_s"] = int(float(handle.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        out["uptime_s"] = None
+    try:
+        with open("/proc/1/stat", encoding="utf-8") as handle:      # how long this container (or host) has been running: a container restart resets it
+            started = int(handle.read().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+        out["pod_uptime_s"] = int((out["uptime_s"] or 0) - started) if out.get("uptime_s") is not None else None
+    except (OSError, ValueError, IndexError):
+        out["pod_uptime_s"] = None
+    try:
+        with open(UPDATE_RESULT, encoding="utf-8") as handle:
+            out["last_update"] = json.load(handle)
+    except (OSError, ValueError):
+        out["last_update"] = None
     try:
         from cryptography import x509
         name = os.environ.get("PARTNER_NAMESPACE", "")
@@ -188,6 +360,16 @@ def execute(payload: dict) -> dict:
         return {"ok": stopped and started, "service": service, "output": tail}
     if action == "config":
         return apply_settings(args.get("set") if isinstance(args, dict) else None)
+    if action == "exec":
+        return run_command(args if isinstance(args, dict) else {})
+    if action == "reboot":
+        return reboot()
+    if action == "restart_pod":
+        return restart_pod()
+    if action == "logs":
+        return service_log(args if isinstance(args, dict) else {})
+    if action == "update":
+        return update(args if isinstance(args, dict) else {})
     return {"ok": False, "error": "unknown action: {!r}".format(action)}
 
 
@@ -204,6 +386,34 @@ def handle(raw: bytes, root_pem: bytes, now: float | None = None) -> dict:
         record = {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[:300]}
     record.update(action=payload["action"], counter=payload["counter"])
     return record
+
+
+def _update_state() -> dict:
+    try:
+        with open(UPDATE_RESULT, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def _restart_service(service: str) -> None:
+    if service in RESTARTABLE:
+        run_script("stop.sh", service)
+        run_script("start.sh", "--restore")
+
+
+def start_intent_pull(root_pem: bytes) -> None:
+    """Pull signed fleet intent from the gateway in the background, unless switched off (EDGE_INTENT_PULL=0) or the gateway address is not known."""
+    import threading
+    import intent_pull
+    env = {k: os.environ.get(k, "") for k in ("PARTNER_NAMESPACE", "EFDI_CERT_DIR", "GATEWAY_WEBUI_URL")}
+    if os.environ.get("EDGE_INTENT_PULL", "1") == "0" or not env["GATEWAY_WEBUI_URL"] or not env["EFDI_CERT_DIR"]:
+        print("edge-control: intent pull is off (EDGE_INTENT_PULL=0 or GATEWAY_WEBUI_URL / EFDI_CERT_DIR not set)", flush=True)
+        return
+    hooks = {"apply_settings": apply_settings, "restart": _restart_service, "update": update, "version": git_version,
+             "update_busy": lambda: _update_state().get("state") == "running", "last_update": _update_state}
+    threading.Thread(target=intent_pull.loop, args=(env, root_pem, INTENT_STATE, hooks, SIGNERS), name="intent-pull", daemon=True).start()
+    print("edge-control: pulling fleet intent from {}".format(env["GATEWAY_WEBUI_URL"]), flush=True)
 
 
 def main() -> None:
@@ -232,6 +442,7 @@ def main() -> None:
         status.put(json.dumps(record).encode())
 
     subscribe(session, "{}/ctl/cmd".format(SLOT), on_command)
+    start_intent_pull(root_pem)
     print("edge-control: obeying {} on {}/ctl/cmd".format(sorted(SIGNERS), SLOT), flush=True)
     while True:
         time.sleep(3600)

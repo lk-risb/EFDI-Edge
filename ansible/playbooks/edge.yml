@@ -1,0 +1,15 @@
+# Stand up (or re-run on) edge routers: system, NetBird, Docker, certificate, EFDI-Edge. Idempotent: running it again changes nothing that is already right.
+#   ansible-playbook playbooks/edge.yml --ask-vault-pass            all routers, efdi_batch at a time
+#   ansible-playbook playbooks/edge.yml --limit site-a-01-edge   one router
+#   ansible-playbook playbooks/edge.yml --check --diff               what it would change
+- name: Stand up edge routers
+  hosts: edges
+  serial: "{{ efdi_batch | default(10) }}"      # set with -e efdi_batch=N (the play keyword cannot read inventory variables)
+  any_errors_fatal: false
+  max_fail_percentage: 20          # a batch that fails more than this stops the rollout
+  roles:
+    - edge_base
+    - netbird
+    - docker
+    - efdi_edge
+    - edge_verify

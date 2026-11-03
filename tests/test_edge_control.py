@@ -4,8 +4,32 @@ import pathlib
 import subprocess
 import sys
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "compose" / "control"))
 import edge_control as ec  # noqa: E402
+
+ORIGINAL_POPEN = subprocess.Popen
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_the_real_host(monkeypatch):
+    """These tests run on a developer machine: nothing here may reboot it or run the real stop/start/update scripts.
+    A test that needs either replaces it with its own stub (a later monkeypatch wins). Learned the hard way on 2026-11-03."""
+    real_popen = subprocess.Popen
+
+    def guarded_popen(argv, *a, **k):          # subprocess.run uses Popen too, so only refuse the reboot command itself
+        if "reboot" in str(argv):
+            raise AssertionError("a test tried to run a real reboot: stub subprocess.Popen in the test")
+        return real_popen(argv, *a, **k)
+    real_run = subprocess.run
+
+    def guarded_run(argv, *a, **k):
+        if isinstance(argv, (list, tuple)) and argv and str(argv[0]).endswith(("update.sh", "stop.sh", "start.sh")):
+            raise AssertionError("a test tried to run a real host script: stub subprocess.run in the test")
+        return real_run(argv, *a, **k)
+    monkeypatch.setattr(ec.subprocess, "Popen", guarded_popen)
+    monkeypatch.setattr(ec.subprocess, "run", guarded_run)
 
 
 def test_restart_runs_the_scripts_without_a_terminal_and_restores_the_remembered_selection(monkeypatch):
@@ -19,7 +43,6 @@ def test_restart_refuses_services_that_must_not_be_restarted_this_way(monkeypatc
     monkeypatch.setattr(ec, "run_script", lambda *a: (_ for _ in ()).throw(AssertionError("must not run")))
     for service in ("zenoh", "edge-control", "../x", None):
         assert not ec.execute({"action": "restart", "args": {"service": service}})["ok"]
-    assert not ec.execute({"action": "reboot"})["ok"]
 
 
 def test_a_hanging_or_missing_script_is_an_answer_not_an_exception(monkeypatch):
@@ -54,7 +77,7 @@ def test_status_has_running_services_and_facts(monkeypatch, tmp_path):
     monkeypatch.setattr(ec, "STATE", str(tmp_path))
     monkeypatch.setattr(ec, "PID_DIR", str(tmp_path / ".pids"))
     record = ec.execute({"action": "status"})
-    assert record["ok"] and record["running"] == [] and {"now", "version", "cert_not_after", "disk_free_mb", "edge_translate"} <= record.keys()
+    assert record["ok"] and record["running"] == [] and {"now", "version", "cert_not_after", "disk_free_mb", "edge_translate", "uptime_s", "pod_uptime_s", "last_update", "deploy_history", "intent"} <= record.keys()
 
 
 def test_config_changes_only_allowed_keys_and_keeps_a_backup(tmp_path):
@@ -67,11 +90,110 @@ def test_config_changes_only_allowed_keys_and_keeps_a_backup(tmp_path):
     assert ec.read_env(str(env)) == {"EDGE_BUFFER_SAMPLES": "500", "EDGE_TRANSLATE": "1", "EDGE_TRANSLATE_CATEGORIES": "34,48"}
 
 
-def test_config_refuses_everything_when_one_setting_is_not_allowed_or_invalid(tmp_path):
+def test_config_accepts_any_plain_setting_but_refuses_bad_values_and_the_control_keys(tmp_path):
     env = tmp_path / ".env"
     env.write_text("EDGE_TRANSLATE=0\n")
-    for bad in ({"ZENOH_FABRIC_ENDPOINT": "tcp/evil:7447"}, {"EDGE_TRANSLATE": "2"}, {"EDGE_BUFFER_SAMPLES": "-1"}, {"EDGE_BUFFER_SAMPLES": "1e9"},
-                {"EDGE_TRANSLATE_CATEGORIES": "34,999"}, {"EDGE_TRANSLATE": "1", "NETBIRD_SETUP_KEY": "x"}, {}, None):
-        assert not ec.apply_settings(bad, str(env))["ok"]
-    assert env.read_text() == "EDGE_TRANSLATE=0\n"          # nothing was written
-    assert not (tmp_path / ".env.bak-edge-control").exists()
+    ok = ec.apply_settings({"ZENOH_LOG": "debug", "MY_NEW_SETTING": "a b c"}, str(env))
+    assert ok["ok"] and ok["applied"] == {"ZENOH_LOG": "debug", "MY_NEW_SETTING": "a b c"}
+    assert "ZENOH_LOG=debug" in env.read_text().splitlines()
+    before = env.read_text()
+    for bad in ({"EDGE_TRANSLATE": "2"}, {"EDGE_BUFFER_SAMPLES": "-1"}, {"EDGE_BUFFER_SAMPLES": "1e9"}, {"EDGE_TRANSLATE_CATEGORIES": "34,999"}, {"EDGE_CONTROL_SIGNERS": "evil"}, {"EDGE_CONTROL_ROOT": "/tmp/x"},
+                {"lower": "x"}, {"OK_KEY": "line1\nINJECTED=1"}, {"OK_KEY": "x" * 501}, {"ZENOH_LOG": "debug", "EDGE_CONTROL_SIGNERS": "x"}, {}, None):
+        assert not ec.apply_settings(bad, str(env))["ok"], bad
+    assert env.read_text() == before                      # a refused command writes nothing
+
+
+def test_exec_runs_a_command_and_always_answers():
+    ok = ec.run_command({"argv": ["echo", "hello"]})
+    assert ok["ok"] and ok["stdout"].strip() == "hello" and ok["rc"] == 0
+    assert ec.run_command({"shell": "echo $((2+3)); exit 3"}) == {"ok": False, "rc": 3, "stdout": "5\n", "stderr": ""}
+    assert not ec.run_command({"argv": ["/no/such/binary"]})["ok"]
+    assert "timed out" in ec.run_command({"argv": ["sleep", "5"], "timeout_s": 1})["error"]
+    for bad in ({}, {"argv": []}, {"argv": "ls"}, {"argv": ["ls"], "shell": "ls"}, {"shell": 5}, {"argv": ["ls"], "timeout_s": "x"}):
+        assert not ec.run_command(bad)["ok"], bad
+
+
+def test_logs_returns_the_tail_of_one_services_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(ec, "STATE", str(tmp_path))
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "presence.log").write_text("".join("line {}\n".format(i) for i in range(10)))
+    out = ec.service_log({"service": "presence", "lines": 3})
+    assert out["ok"] and out["log"] == "line 7\nline 8\nline 9\n"
+    for bad in ({"service": "../../etc/passwd"}, {"service": "a b"}, {"service": "nolog"}, {}, {"service": "presence", "lines": "x"}):
+        assert not ec.service_log(bad)["ok"], bad
+
+
+def test_update_only_takes_a_tag_or_rollback(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(ec, "STATE", str(tmp_path))
+    monkeypatch.setattr(ec, "UPDATE_LOG", str(tmp_path / "logs" / "update.log"))
+    monkeypatch.setattr(ec, "UPDATE_RESULT", str(tmp_path / "last-update.json"))
+    monkeypatch.setattr(ec, "LEDGER", str(tmp_path / "deploy-history.jsonl"))
+    monkeypatch.setattr(ec, "git_version", lambda: "v1.0.0")
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw)))
+    assert ec.update({"to": "v1.2.0"})["started"] and calls[-1][0][5:] == ["--to", "v1.2.0", "--yes"]
+    assert ec.update({"rollback": True})["started"] and calls[-1][0][5:] == ["--rollback", "--yes"]
+    assert calls[-1][1]["start_new_session"] is True and calls[-1][1]["stdin"] is ec.subprocess.DEVNULL
+    for bad in ({}, {"to": "--evil"}, {"to": "a b"}, {"to": 5}, {"to": "x;rm"}):
+        assert not ec.update(bad)["ok"], bad
+    assert len(calls) == 2
+
+
+def test_update_runs_detached_writes_a_log_and_leaves_its_result_for_status(monkeypatch, tmp_path):
+    """The update stops edge-control itself, so it must finish and record its outcome without us. A fake update.sh stands in for the real one."""
+    import time
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    fake = scripts / "update.sh"
+    fake.write_text("#!/bin/sh\necho updating \"$@\"\nexit 3\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(ec, "SCRIPTS", str(scripts))
+    monkeypatch.setattr(ec, "STATE", str(tmp_path))
+    monkeypatch.setattr(ec, "UPDATE_LOG", str(tmp_path / "logs" / "update.log"))
+    monkeypatch.setattr(ec, "UPDATE_RESULT", str(tmp_path / "last-update.json"))
+    monkeypatch.setattr(ec, "LEDGER", str(tmp_path / "deploy-history.jsonl"))
+    monkeypatch.setattr(ec.subprocess, "Popen", ORIGINAL_POPEN)               # this test needs the real one, for the fake script only
+    out = ec.update({"to": "v9.9.9"})
+    assert out["ok"] and out["started"]
+    result = tmp_path / "last-update.json"
+    for _ in range(50):
+        if '"done"' in result.read_text():
+            break
+        time.sleep(0.1)
+    import json
+    assert json.loads(result.read_text())["rc"] == 3 and json.loads(result.read_text())["to"] == "v9.9.9"
+    assert "updating --to v9.9.9 --yes" in (tmp_path / "logs" / "update.log").read_text()
+    rows = [json.loads(line) for line in (tmp_path / "deploy-history.jsonl").read_text().splitlines()]
+    assert [r["state"] for r in rows] == ["pending", "failed"] and rows[0]["ref"] == rows[1]["ref"] == "v9.9.9" and rows[1]["rc"] == 3     # the ledger records start and outcome
+    assert ec.ledger_tail(str(tmp_path / "deploy-history.jsonl"), 1)[0]["state"] == "failed"
+
+
+def test_reboot_of_the_device_answers_first_and_detaches(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ec, "in_container", lambda: False)
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, **kw: seen.append((argv, kw)))
+    out = ec.reboot()
+    assert out["ok"] and "sleep 5" in seen[0][0][2] and "reboot" in seen[0][0][2] and seen[0][1]["start_new_session"] is True
+
+
+def test_inside_a_container_the_device_reboot_needs_a_configured_host_path(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ec, "in_container", lambda: True)
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, **kw: seen.append(argv))
+    monkeypatch.delenv("EFDI_HOST_REBOOT_CMD", raising=False)
+    out = ec.reboot()
+    assert not out["ok"] and "EFDI_HOST_REBOOT_CMD" in out["error"] and seen == []
+    monkeypatch.setenv("EFDI_HOST_REBOOT_CMD", "ssh host reboot")
+    assert ec.reboot()["ok"] and seen[0][2] == "sleep 5; ssh host reboot"
+
+
+def test_restarting_the_container_only_works_inside_one(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, **kw: seen.append(argv))
+    monkeypatch.setattr(ec, "in_container", lambda: False)
+    assert not ec.restart_pod()["ok"] and seen == []
+    monkeypatch.setattr(ec, "in_container", lambda: True)
+    assert ec.restart_pod()["ok"] and "kill -TERM 1" in seen[0][2]
+    assert ec.execute({"action": "restart_pod"})["ok"]
+
+

@@ -175,6 +175,18 @@ if [ -t 0 ] && [ -t 1 ]; then
         || fail "Could not read the remote: wrong username or token, or no network (docs: Updating from a private repository)"
 else
     export GIT_TERMINAL_PROMPT=0
+    # No terminal (the gateway started this): git asks compose/control/fetch_deploy_credentials.py, which fetches the Forgejo read credential from the
+    # gateway with this router's own certificate and keeps it nowhere. A router the gateway no longer lists gets nothing and the fetch fails with an
+    # authentication message instead of waiting for a password nobody can type.
+    _envval() { grep "^$1=" "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]'; }
+    GATEWAY_WEBUI_URL="${GATEWAY_WEBUI_URL:-$(_envval GATEWAY_WEBUI_URL)}"
+    PARTNER_NAMESPACE="${PARTNER_NAMESPACE:-$(_envval PARTNER_NAMESPACE)}"
+    EFDI_CERT_DIR="${EFDI_CERT_DIR:-$(_envval EFDI_CERT_DIR)}"
+    [ -n "$EFDI_CERT_DIR" ] || EFDI_CERT_DIR="$(_envval BUNDLE_DIR)/efdi"
+    if [ -n "$GATEWAY_WEBUI_URL" ]; then
+        export GATEWAY_WEBUI_URL PARTNER_NAMESPACE EFDI_CERT_DIR
+        _git_cred=(-c "credential.helper=" -c "credential.helper=!$PYTHON $ROOT/compose/control/fetch_deploy_credentials.py")
+    fi
 fi
 
 pull_log="$(mktemp)"

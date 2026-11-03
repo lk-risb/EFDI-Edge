@@ -1,0 +1,70 @@
+- name: NetBird signing key
+  become: true
+  ansible.builtin.get_url:
+    url: https://pkgs.netbird.io/debian/public.key
+    dest: /usr/share/keyrings/netbird-archive-keyring.asc
+    mode: "0644"
+
+- name: NetBird package source
+  become: true
+  ansible.builtin.deb822_repository:
+    name: netbird
+    types: deb
+    uris: https://pkgs.netbird.io/debian
+    suites: stable
+    components: main
+    signed_by: /usr/share/keyrings/netbird-archive-keyring.asc
+    state: present
+
+- name: Install NetBird
+  become: true
+  ansible.builtin.apt:
+    name: netbird
+    state: present
+    update_cache: true
+
+- name: Is this machine already on the mesh?
+  ansible.builtin.command: ip -4 -o addr show wt0
+  register: netbird_wt0
+  changed_when: false
+  failed_when: false
+
+- name: Join the mesh (setup key never printed)
+  become: true
+  ansible.builtin.command:
+    argv:
+      - netbird
+      - up
+      - --hostname
+      - "{{ inventory_hostname }}"
+      - --management-url
+      - "{{ netbird_management_url }}"
+      - --setup-key
+      - "{{ vault_netbird_setup_key }}"
+  no_log: true
+  when: netbird_wt0.rc != 0
+
+- name: Wait for a NetBird address
+  ansible.builtin.command: ip -4 -o addr show wt0
+  register: netbird_ip
+  retries: 12
+  delay: 5
+  until: netbird_ip.rc == 0
+  changed_when: false
+
+# A machine that already had a NetBird identity (a cloned RutOS backup, reused hardware) has a wt0 address, so the join above is skipped and the
+# setup key is never spent: it keeps its old name and groups with no error. Check who we really are. (Pattern from the moon-pod bring-up notes.)
+- name: Read NetBird status
+  become: true
+  ansible.builtin.command: netbird status
+  register: netbird_status
+  changed_when: false
+
+- name: This machine is the peer we meant to enrol
+  ansible.builtin.assert:
+    that:
+      - netbird_status.stdout is regex('(?im)^\s*Management:\s*Connected')
+      - netbird_status.stdout is regex('(?im)^\s*FQDN:\s*' ~ (inventory_hostname | lower | regex_escape) ~ '[.\s]')
+    fail_msg: >-
+      NetBird is up but not as {{ inventory_hostname }} (or management is not connected). If this hardware was used before it kept its old identity:
+      run 'sudo netbird down', remove /etc/netbird/config.json, and re-run this play. Status was: {{ netbird_status.stdout_lines | select('match', '(?i)^\s*(FQDN|Management)') | list }}

@@ -1,0 +1,59 @@
+# Code, then the certificate (so the installer finds it already in place), then the installer in unattended mode.
+- name: Check out EFDI-Edge (the token goes in a header through the environment, never into the remote URL or the process list)
+  ansible.builtin.git:
+    repo: "{{ efdi_repo_url }}"
+    dest: "{{ efdi_repo_dir }}"
+    version: "{{ efdi_repo_version }}"
+    update: true
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+    GIT_CONFIG_COUNT: "1"
+    GIT_CONFIG_KEY_0: http.extraHeader
+    GIT_CONFIG_VALUE_0: "Authorization: Basic {{ (vault_forgejo_user ~ ':' ~ vault_forgejo_token) | b64encode }}"
+  no_log: true
+
+- name: Certificate directory (private)
+  ansible.builtin.file:
+    path: "{{ efdi_cert_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Certificate, issued by the step-ca with this router's one-time token (the private key is made here and never leaves)
+  ansible.builtin.command:
+    argv:
+      - "{{ efdi_repo_dir }}/scripts/pki/request-cert.sh"
+      - "{{ efdi_step_ca_url }}"
+      - "{{ efdi_step_ca_fingerprint }}"
+      - "{{ inventory_hostname }}"
+      - "{{ efdi_cert_dir }}"
+    creates: "{{ efdi_cert_dir }}/{{ inventory_hostname }}-cert.pem"
+  environment:
+    EFDI_STEP_TOKEN: "{{ vault_step_tokens[inventory_hostname] }}"
+  no_log: true
+
+- name: Install EFDI-Edge (unattended; skipped when already installed, set efdi_reinstall=true to run it again)
+  ansible.builtin.command:
+    argv: ["{{ efdi_repo_dir }}/scripts/install.sh"]
+    chdir: "{{ efdi_repo_dir }}"
+    creates: "{{ omit if (efdi_reinstall | default(false) | bool) else efdi_repo_dir ~ '/compose/.env' }}"
+  environment:
+    EFDI_INSTALL_UNATTENDED: "1"
+    EFDI_INSTALL_YES: "1"
+    EFDI_INSTALL_ACTION: reconfigure
+    EFDI_INSTALL_CONNECT: "no"                      # NetBird is already up (role netbird)
+    POD_STATE_DIR: "{{ efdi_state_dir }}"
+    GATEWAY_WEBUI_URL: "{{ efdi_gateway_webui_url }}"
+    PARTNER_NAMESPACE: "{{ inventory_hostname }}"
+    NAMESPACE_PREFIX: "{{ efdi_namespace_prefix }}"
+    ZENOH_FABRIC_ENDPOINT: "{{ efdi_fabric_endpoint }}"
+    UDP_INGRESS_BIND: "{{ efdi_udp_bind }}"
+    UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source }}"
+    EFDI_STEP_CA_URL: "{{ efdi_step_ca_url }}"      # so cert-renewer renews the certificate by itself
+  register: efdi_install
+  changed_when: efdi_install.rc == 0
+
+- name: Tell update.sh where the gateway is (it fetches the Forgejo read credential from there; nothing secret is stored on the router)
+  ansible.builtin.lineinfile:
+    path: "{{ efdi_repo_dir }}/compose/.env"
+    regexp: "^GATEWAY_WEBUI_URL="
+    line: "GATEWAY_WEBUI_URL={{ efdi_gateway_webui_url }}"
