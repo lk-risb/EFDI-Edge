@@ -308,6 +308,8 @@ def publish_dual(
     Every leg after SAPIENT is best-effort: a schema mismatch in one view must
     never stop the others being delivered. Failures print, they do not raise.
     """
+    from protocols.vendors.random.track_generation import stamp
+    stamp(track)      # a recycled radar track number is a new target, not the old one moving
     key = semantic_topic(topic, track)
 
     # SAPIENT is the exchange contract with partners, so it is published first — a failure in any other view must not

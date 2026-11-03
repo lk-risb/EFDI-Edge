@@ -1175,6 +1175,22 @@ def track_to_sapient(track: dict, node_id: str = "") -> SapientMessage | None:
     location.coordinate_system = LocationCoordinateSystem.LOCATION_COORDINATE_SYSTEM_LAT_LNG_DEG_M
     location.datum = LocationDatum.LOCATION_DATUM_WGS84_G
 
+    # Position error in the units of the coordinate system (degrees for x and y, metres for z), from the source's own accuracy figure
+    # (a circular radius in metres): the same idea Open Billie has, but we never invent one when the source gave none.
+    radius = next((float(track[k]) for k in ("position_uncertainty_m", "position_accuracy_m") if isinstance(track.get(k), (int, float)) and track[k] > 0), None)
+    if radius is not None and math.isfinite(radius):
+        location.y_error = radius / 111_320.0
+        location.x_error = radius / (111_320.0 * max(0.01, math.cos(math.radians(float(lat)))))
+    height_error = track.get("height_accuracy_m")
+    if isinstance(height_error, (int, float)) and height_error > 0 and math.isfinite(height_error):
+        location.z_error = float(height_error)
+
+    # Special cases in effect, as free text (the field is free-form in the standard): the same words Open Billie uses, so both ends of a fabric agree.
+    special = [word for word, on in (("tentative", track.get("confirmed") is False), ("coasting", bool(track.get("coasting"))),
+                                      ("final-update", bool(track.get("_delete")))) if on]
+    if special:
+        report.state = ",".join(special)
+
     confidence = track.get("detection_confidence", track.get("confidence"))
     if confidence is not None:
         try:
@@ -1186,6 +1202,8 @@ def track_to_sapient(track: dict, node_id: str = "") -> SapientMessage | None:
     if classification:
         entry = report.classification.add()
         entry.type = classification
+        if report.HasField("detection_confidence"):
+            entry.confidence = report.detection_confidence        # the classification is as sure as the detection (what Open Billie does too)
 
     # Ground speed + heading describe the same vector ENUVelocity wants, just in
     # polar form; convert rather than drop it.

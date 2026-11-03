@@ -5515,6 +5515,9 @@ def _cat17__s24(b: bytes) -> int:
     return v - (1 << 24) if v & (1 << 23) else v
 
 
+_CAT17_POSITION_LSB_EXP = 23     # I017/045 LSB = 180 / 2**23 degrees, see the decision comment in the decoder
+
+
 def _cat17_decode_cat017_record(data: bytes, pos: int):
     """Decode exactly the public EUROCONTROL CAT-017 Edition 1.3 UAP."""
     fspec, pos = _cat17_parse_fspec(data, pos)
@@ -5550,13 +5553,12 @@ def _cat17_decode_cat017_record(data: bytes, pos: int):
             if pos + 3 > len(data): return track, len(data)
             track["tod_s"] = int.from_bytes(data[pos:pos + 3], "big") / 128.0; pos += 3
         elif frn == 7:                  # I017/045 Calculated Position WGS-84
-            # Spec text declares a +-90/+-180 semantic range, but a 24-bit
-            # signed field at this LSB tops out near +-45 deg — decoded
-            # literally as transmitted; the declared range is evidently a
-            # generic lat/lon domain annotation, not a promise this field
-            # reaches those extremes.
+            # The machine-readable spec (zoranbosnjak cat-1.3.ast) writes LSB 180/2^25 and a range of +-90 / +-180, which cannot both hold: 24 bits
+            # at 180/2^25 reach +-45 degrees only. Decision 2026-11-03: use the LSB the stated range needs, 180/2^23 (a 24-bit signed longitude then
+            # covers +-180, and it is the 24-bit scale CAT-021 I021/130 uses). NOT yet checked against the EUROCONTROL CAT-017 text or a real feed:
+            # do that before relying on CAT-017 positions (and change _CAT17_POSITION_LSB_EXP together with the encoder).
             if pos + 6 > len(data): return track, len(data)
-            scale = 180.0 / 2**25
+            scale = 180.0 / 2**_CAT17_POSITION_LSB_EXP
             track["lat_deg"] = round(_cat17__s24(data[pos:pos + 3]) * scale, 6)
             track["lon_deg"] = round(_cat17__s24(data[pos + 3:pos + 6]) * scale, 6); pos += 6
         elif frn == 8:                  # I017/070 Mode-3/A Code
@@ -7559,6 +7561,96 @@ def _cat21__presence(data: bytes, pos: int, maximum: int) -> tuple[list[bool], i
     if data[pos - 1] & 1:
         raise ValueError("unsupported ASTERIX compound presence extension")
     return present, pos
+
+
+# ---- CAT-021 ENCODER ------------------------------------------------------------------------------------------------------------------------
+# The reverse of _cat21_decode_cat021_record below (tests/test_cat021_encode.py round trip). Items, as FRN: 1 I021/010 SAC/SIC, 2 I021/040 target report
+# descriptor (+ first extension for on-ground / SIM / TST), 3 I021/161 track number, 7 I021/131 high-resolution position (180/2^30 deg), 11 I021/080 target address,
+# 12 I021/073 time of reception (1/128 s), 16 I021/140 geometric height (6.25 ft), 19 I021/070 Mode-3/A, 21 I021/145 flight level (25 ft), 26 I021/160 ground vector
+# (2^-14 NM/s, 360/65536 deg), 29 I021/170 target identification. None when the track has no position or an out-of-range value.
+
+def _cat21_encode_fspec(frns: list[int]) -> bytes:
+    octets = [0] * ((max(frns) + 6) // 7)
+    for frn in frns:
+        octets[(frn - 1) // 7] |= 1 << (7 - ((frn - 1) % 7))
+    for index in range(len(octets) - 1):
+        octets[index] |= 1
+    return bytes(octets)
+
+
+def _cat21_clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(high, value))
+
+
+def encode_cat021_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-021 Ed.2.x ADS-B target report record for a normalized track, or None when it cannot be one."""
+    try:
+        lat, lon = float(track.get("lat_deg")), float(track.get("lon_deg"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    sac = int(track.get("sac", sac)); sic = int(track.get("sic", sic))
+    if not (0 <= sac <= 255 and 0 <= sic <= 255):
+        return None
+    tod = track.get("tod_s")
+    if tod is None:
+        tod = float(track.get("_ts") or time.time()) % 86400
+    descriptor = [0x00]                                           # ATP 0 = 24-bit ICAO address, ARC 0 = 25 ft resolution
+    if track.get("on_ground") or track.get("simulated") or track.get("test_target"):
+        descriptor[0] |= 0x01                                     # FX
+        extension = (0x40 if track.get("on_ground") else 0) | (0x20 if track.get("simulated") else 0) | (0x10 if track.get("test_target") else 0)
+        descriptor.append(extension)
+    items: dict[int, bytes] = {
+        1: bytes([sac, sic]),
+        2: bytes(descriptor),
+        7: struct.pack(">ii", round(lat * (1 << 30) / 180), round(lon * (1 << 30) / 180)),
+        12: (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big"),
+    }
+    number = track.get("track_num")
+    if number is not None:
+        if not 0 <= int(number) <= 0x0FFF:
+            return None
+        items[3] = int(number).to_bytes(2, "big")
+    icao = str(track.get("icao24") or "")
+    if len(icao) == 6:
+        try:
+            items[11] = bytes.fromhex(icao)
+        except ValueError:
+            return None
+    geo = track.get("alt_geom_ft", None if track.get("geo_alt_m") is None else float(track["geo_alt_m"]) / 0.3048)
+    if geo is not None:
+        items[16] = struct.pack(">h", _cat21_clamp(round(float(geo) / 6.25), -32768, 32767))
+    baro = track.get("alt_baro_ft", None if track.get("baro_alt_m") is None else float(track["baro_alt_m"]) / 0.3048)
+    if baro is not None:
+        items[21] = struct.pack(">h", _cat21_clamp(round(float(baro) / 25), -32768, 32767))
+    squawk = track.get("squawk")
+    if squawk not in (None, ""):
+        try:
+            items[19] = (int(str(squawk), 8) & 0x0FFF).to_bytes(2, "big")
+        except ValueError:
+            pass
+    speed, heading = track.get("speed_ms"), track.get("heading_deg")
+    if speed is not None and heading is not None:
+        raw_speed = _cat21_clamp(round(float(speed) / 1852 * (1 << 14)), 0, 0x7FFF)
+        items[26] = struct.pack(">HH", raw_speed, round(float(heading) % 360 / 360 * 65536) & 0xFFFF)
+    callsign = str(track.get("callsign") or "").upper()[:8].ljust(8)
+    if callsign.strip() and all(c in _cat21__CHARSET_6BIT for c in callsign):
+        bits = 0
+        for c in callsign:
+            bits = (bits << 6) | _cat21__CHARSET_6BIT.index(c)
+        items[29] = bits.to_bytes(6, "big")
+    frns = sorted(items)
+    return _cat21_encode_fspec(frns) + b"".join(items[f] for f in frns)
+
+
+def encode_cat021(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-021 data block (category 21, 2-byte length, records) of the tracks that can be encoded; b"" when none can."""
+    records = [r for r in (encode_cat021_record(t, sac, sic) for t in tracks) if r]
+    if not records:
+        return b""
+    body = b"".join(records)
+    return bytes([21]) + (len(body) + 3).to_bytes(2, "big") + body
 
 
 def _cat21_decode_cat021_record(data: bytes, pos: int):
@@ -10383,6 +10475,820 @@ _cat62__EMERGENCY_CODES = {
     5: "UNLAWFUL INTERFERENCE",
     6: "DOWNED AIRCRAFT",
 }
+
+# ---- CAT-020 / CAT-010 / CAT-011 ENCODERS ---------------------------------------------------------------------------------------------------------
+# The reverse of the decoders of the same categories (round trips in tests/test_cat020_encode.py, test_cat010_encode.py, test_cat011_encode.py). Shared helpers
+# first. Each encoder takes the normalized track, writes the common items (identity, time, WGS-84 position, track number, Mode-3/A, ICAO address, target
+# identification, altitude, velocity) and returns None for a track that cannot be a valid record. Items are named by FRN (1-based).
+
+def _enc_fspec(frns: list[int]) -> bytes:
+    octets = [0] * ((max(frns) + 6) // 7)
+    for frn in frns:
+        octets[(frn - 1) // 7] |= 1 << (7 - ((frn - 1) % 7))
+    for index in range(len(octets) - 1):
+        octets[index] |= 1
+    return bytes(octets)
+
+
+def _enc_clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(high, value))
+
+
+def _enc_common(track: dict, sac: int, sic: int):
+    """(lat, lon, sac, sic, time of day) of a track that can be a record, else None."""
+    try:
+        lat, lon = float(track.get("lat_deg")), float(track.get("lon_deg"))
+        sac, sic = int(track.get("sac", sac)), int(track.get("sic", sic))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= sac <= 255 and 0 <= sic <= 255):
+        return None
+    tod = track.get("tod_s")
+    if tod is None:
+        tod = float(track.get("_ts") or time.time()) % 86400
+    return lat, lon, sac, sic, (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big")
+
+
+def _enc_squawk(track: dict) -> bytes | None:
+    try:
+        return (int(str(track["squawk"]), 8) & 0x0FFF).to_bytes(2, "big") if track.get("squawk") not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def _enc_ident6(track: dict) -> bytes | None:
+    """The 6 bytes of an ICAO 6-bit aircraft identification, or None."""
+    callsign = str(track.get("callsign") or "").upper()[:8].ljust(8)
+    if not callsign.strip() or any(c not in _cat62__CHARSET_6BIT for c in callsign):
+        return None
+    bits = 0
+    for c in callsign:
+        bits = (bits << 6) | _cat62__CHARSET_6BIT.index(c)
+    return bits.to_bytes(6, "big")
+
+
+def _enc_icao(track: dict) -> bytes | None:
+    icao = str(track.get("icao24") or "")
+    try:
+        return bytes.fromhex(icao) if len(icao) == 6 else None
+    except ValueError:
+        return None
+
+
+def _enc_velocity(track: dict) -> bytes | None:
+    """I0xx/202 cartesian velocity, east then north, 0.25 m/s, from speed and heading."""
+    speed, heading = track.get("speed_ms"), track.get("heading_deg")
+    if speed is None or heading is None:
+        return None
+    radians = math.radians(float(heading))
+    return struct.pack(">hh", _enc_clamp(round(float(speed) * math.sin(radians) / 0.25), -32768, 32767),
+                       _enc_clamp(round(float(speed) * math.cos(radians) / 0.25), -32768, 32767))
+
+
+def _enc_feet(track: dict, ft_key: str, m_key: str) -> float | None:
+    if track.get(ft_key) is not None:
+        return float(track[ft_key])
+    return None if track.get(m_key) is None else float(track[m_key]) / 0.3048
+
+
+def _enc_block(category: int, records: list) -> bytes:
+    body = b"".join(r for r in records if r)
+    return bytes([category]) + (len(body) + 3).to_bytes(2, "big") + body if body else b""
+
+
+def encode_cat020_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-020 Ed.1.11 (MLAT) record. FRN 1 I020/010, 2 I020/020 (technology left unspecified), 3 I020/140 time, 4 I020/041 position (180/2^25),
+    6 I020/161 track number, 8 I020/070 Mode-3/A, 9 I020/202 velocity, 10 I020/090 flight level, 12 I020/220 ICAO address, 13 I020/245 identification,
+    15 I020/105 geometric height (6.25 ft)."""
+    common = _enc_common(track, sac, sic)
+    if common is None:
+        return None
+    lat, lon, sac, sic, tod = common
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 2: b"\x00", 3: tod, 4: struct.pack(">ii", round(lat * (1 << 25) / 180), round(lon * (1 << 25) / 180))}
+    if track.get("track_num") is not None:
+        if not 0 <= int(track["track_num"]) <= 0x0FFF:
+            return None
+        items[6] = int(track["track_num"]).to_bytes(2, "big")
+    items.update({n: v for n, v in ((8, _enc_squawk(track)), (9, _enc_velocity(track)), (12, _enc_icao(track))) if v})
+    ident = _enc_ident6(track)
+    if ident:
+        items[13] = b"\x00" + ident
+    baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
+    if baro is not None:
+        items[10] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+    geo = _enc_feet(track, "alt_geom_ft", "geo_alt_m")
+    if geo is not None:
+        items[15] = struct.pack(">h", _enc_clamp(round(geo / 6.25), -32768, 32767))
+    frns = sorted(items)
+    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+
+
+def encode_cat020(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-020 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(20, [encode_cat020_record(t, sac, sic) for t in tracks])
+
+
+def encode_cat010_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-010 Ed.1.1 (surface movement) target report with a WGS-84 position. FRN 1 I010/010, 2 I010/000 (1 = target report), 3 I010/020 (sensor type
+    left unspecified), 4 I010/140 time, 5 I010/041 position (180/2^31), 9 I010/202 velocity, 10 I010/161 track number, 12 I010/060 Mode-3/A,
+    13 I010/220 target address, 14 I010/245 identification, 17 I010/090 flight level. Polar plots (I010/040) are not written: they carry the radar's range and azimuth."""
+    common = _enc_common(track, sac, sic)
+    if common is None:
+        return None
+    lat, lon, sac, sic, tod = common
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 2: b"\x01", 3: b"\x00", 4: tod, 5: struct.pack(">ii", round(lat * (1 << 31) / 180), round(lon * (1 << 31) / 180))}
+    if track.get("track_num") is not None:
+        if not 0 <= int(track["track_num"]) <= 0x0FFF:
+            return None
+        items[10] = int(track["track_num"]).to_bytes(2, "big")
+    items.update({n: v for n, v in ((9, _enc_velocity(track)), (12, _enc_squawk(track)), (13, _enc_icao(track))) if v})
+    ident = _enc_ident6(track)
+    if ident:
+        items[14] = b"\x00" + ident
+    baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
+    if baro is not None:
+        items[17] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+    frns = sorted(items)
+    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+
+
+def encode_cat010(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-010 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(10, [encode_cat010_record(t, sac, sic) for t in tracks])
+
+
+def encode_cat011_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-011 Ed.1.3 (A-SMGCS) track message. FRN 1 I011/010, 2 I011/000 (1 = target report), 4 I011/140 time, 5 I011/041 position (180/2^31),
+    7 I011/202 velocity, 9 I011/060 Mode-3/A, 10 I011/245 identification, 12 I011/161 track number (15 bits), 16 I011/090 flight level (1/4 FL),
+    18 I011/092 geometric altitude (6.25 ft)."""
+    common = _enc_common(track, sac, sic)
+    if common is None:
+        return None
+    lat, lon, sac, sic, tod = common
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 2: b"\x01", 4: tod, 5: struct.pack(">ii", round(lat * (1 << 31) / 180), round(lon * (1 << 31) / 180))}
+    if track.get("track_num") is not None:
+        if not 0 <= int(track["track_num"]) <= 0x7FFF:
+            return None
+        items[12] = int(track["track_num"]).to_bytes(2, "big")
+    items.update({n: v for n, v in ((7, _enc_velocity(track)), (9, _enc_squawk(track))) if v})
+    ident = _enc_ident6(track)
+    if ident:
+        items[10] = b"\x00" + ident
+    baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
+    if baro is not None:
+        items[16] = struct.pack(">h", _enc_clamp(round(baro / 25), -32768, 32767))
+    geo = _enc_feet(track, "alt_geom_ft", "geo_alt_m")
+    if geo is not None:
+        items[18] = struct.pack(">h", _enc_clamp(round(geo / 6.25), -32768, 32767))
+    frns = sorted(items)
+    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+
+
+def encode_cat011(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-011 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(11, [encode_cat011_record(t, sac, sic) for t in tracks])
+
+
+# ---- CAT-015 / CAT-017 / CAT-018 / CAT-205 ENCODERS -----------------------------------------------------------------------------------------------
+# Same rules as the encoders above (helpers _enc_*; round trips in tests/test_cat015_encode.py, test_cat017_encode.py, test_cat018_encode.py, test_cat205_encode.py).
+
+def _enc_assemble(items: dict) -> bytes:
+    frns = sorted(items)
+    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+
+
+def _enc_speed_word(track: dict) -> bytes | None:
+    """Ground speed in 2^-14 NM/s (unsigned 16 bit), the unit of I017/200 and I018/034."""
+    if track.get("speed_ms") is None:
+        return None
+    return _enc_clamp(round(float(track["speed_ms"]) / 1852 * (1 << 14)), 0, 0xFFFF).to_bytes(2, "big")
+
+
+def _enc_heading_word(track: dict) -> bytes | None:
+    if track.get("heading_deg") is None:
+        return None
+    return (round(float(track["heading_deg"]) % 360 / 360 * 65536) & 0xFFFF).to_bytes(2, "big")
+
+
+def encode_cat015_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-015 Ed.1.0 (INCS) record, a measurement track. FRN 1 I015/010, 2 I015/000 (2 = measurement track), 4 I015/020, 6 I015/145 time of applicability,
+    7 I015/161 track number (16 bits), 13 I015/600 (WGS-84 position, 180/2^31), 14 I015/601 (geometric height, 0.01 m), 15 I015/602 (horizontal velocity,
+    0.01 m/s east and north). The accuracy subitems are not written."""
+    common = _enc_common(track, sac, sic)
+    if common is None:
+        return None
+    lat, lon, sac, sic, tod = common
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 2: bytes([2 << 1]), 4: b"\x00", 6: tod,
+                               13: b"\x80" + struct.pack(">ii", round(lat * (1 << 31) / 180), round(lon * (1 << 31) / 180))}
+    if track.get("track_num") is not None:
+        if not 0 <= int(track["track_num"]) <= 0xFFFF:
+            return None
+        items[7] = int(track["track_num"]).to_bytes(2, "big")
+    height = track.get("geo_alt_m")
+    if height is None and track.get("alt_geom_ft") is not None:
+        height = float(track["alt_geom_ft"]) * 0.3048
+    if height is not None:
+        items[14] = b"\x80" + _enc_clamp(round(float(height) / 0.01), -(1 << 23), (1 << 23) - 1).to_bytes(3, "big", signed=True)
+    if track.get("speed_ms") is not None and track.get("heading_deg") is not None:
+        radians = math.radians(float(track["heading_deg"]))
+        vx = _enc_clamp(round(float(track["speed_ms"]) * math.sin(radians) / 0.01), -(1 << 19), (1 << 19) - 1)
+        vy = _enc_clamp(round(float(track["speed_ms"]) * math.cos(radians) / 0.01), -(1 << 19), (1 << 19) - 1)
+        items[15] = b"\x80" + (((vx & 0xFFFFF) << 20) | (vy & 0xFFFFF)).to_bytes(5, "big")
+    return _enc_assemble(items)
+
+
+def encode_cat015(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-015 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(15, [encode_cat015_record(t, sac, sic) for t in tracks])
+
+
+def encode_cat017_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-017 (Mode S surveillance coordination) track-data record: FRN 1 I017/010, 3 I017/000 (10 = track data), 5 I017/220 aircraft address
+    (required), 7 I017/140 time, 8 I017/045 position, 9 I017/070 Mode-3/A, 10 I017/050 flight level, 11 I017/200 polar velocity. I017/045 is written with the
+    scale our decoder reads (_CAT17_POSITION_LSB_EXP, 180/2^23 deg per bit, signed 24 bit: see the decoder comment, unverified against the EUROCONTROL text);
+    a position outside +-90 / +-180 returns None."""
+    common = _enc_common(track, sac, sic)
+    icao = _enc_icao(track)
+    if common is None or icao is None:
+        return None
+    lat, lon, sac, sic, tod = common
+    raw_lat, raw_lon = round(lat * (1 << _CAT17_POSITION_LSB_EXP) / 180), round(lon * (1 << _CAT17_POSITION_LSB_EXP) / 180)
+    if not (-(1 << 23) <= raw_lat < (1 << 23) and -(1 << 23) <= raw_lon < (1 << 23)):
+        return None                                          # +180 degrees longitude does not fit a signed 24 bit value
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 3: b"\x0a", 5: icao, 7: tod,
+                               8: raw_lat.to_bytes(3, "big", signed=True) + raw_lon.to_bytes(3, "big", signed=True)}
+    squawk = _enc_squawk(track)
+    if squawk:
+        items[9] = squawk
+    baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
+    if baro is not None:
+        items[10] = _enc_clamp(round(baro / 25), 0, 0x3FFF).to_bytes(2, "big")
+    speed, heading = _enc_speed_word(track), _enc_heading_word(track)
+    if speed and heading:
+        items[11] = speed + heading
+    return _enc_assemble(items)
+
+
+def encode_cat017(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-017 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(17, [encode_cat017_record(t, sac, sic) for t in tracks])
+
+
+def encode_cat018_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-018 (Mode S data link) aircraft report. It carries no WGS-84 position (only station-relative ones), so none is written. FRN 1 I018/036,
+    3 I018/000 (16 = aircraft report), 5 I018/005 Mode S address (required), 15 I018/002 time, 29 I018/031 identity, 30 I018/032 Mode A, 31 I018/033
+    height (1/4 FL), 32 I018/034 speed, 33 I018/035 heading."""
+    icao = _enc_icao(track)
+    try:
+        sac, sic = int(track.get("sac", sac)), int(track.get("sic", sic))
+    except (TypeError, ValueError):
+        return None
+    if icao is None or not (0 <= sac <= 255 and 0 <= sic <= 255):
+        return None
+    tod = track.get("tod_s")
+    if tod is None:
+        tod = float(track.get("_ts") or time.time()) % 86400
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 3: b"\x10", 5: icao, 15: (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big")}
+    ident = _enc_ident6(track)
+    if ident:
+        items[29] = ident
+    squawk = _enc_squawk(track)
+    if squawk:
+        items[30] = squawk
+    baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
+    if baro is not None:
+        items[31] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+    speed, heading = _enc_speed_word(track), _enc_heading_word(track)
+    if speed:
+        items[32] = speed
+    if heading:
+        items[33] = heading
+    return _enc_assemble(items)
+
+
+def encode_cat018(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-018 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(18, [encode_cat018_record(t, sac, sic) for t in tracks])
+
+
+def encode_cat205_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-205 Ed.1.0 (radio direction finder) system position report. FRN 1 I205/010, 3 I205/000 (1 = system position report), 4 I205/030 time,
+    5 I205/040 report number, 7 I205/050 WGS-84 position (180/2^25), 12 I205/110 estimated uncertainty (100 m per bit), 17 I205/160 track number."""
+    common = _enc_common(track, sac, sic)
+    if common is None:
+        return None
+    lat, lon, sac, sic, tod = common
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 3: b"\x01", 4: tod, 7: struct.pack(">ii", round(lat * (1 << 25) / 180), round(lon * (1 << 25) / 180))}
+    if track.get("report_number") is not None:
+        if not 0 <= int(track["report_number"]) <= 255:
+            return None
+        items[5] = bytes([int(track["report_number"])])
+    if isinstance(track.get("position_uncertainty_m"), (int, float)) and track["position_uncertainty_m"] >= 0:
+        items[12] = bytes([_enc_clamp(round(float(track["position_uncertainty_m"]) / 100), 0, 255)])
+    if track.get("track_num") is not None:
+        if not 0 <= int(track["track_num"]) <= 0xFFFF:
+            return None
+        items[17] = int(track["track_num"]).to_bytes(2, "big")
+    return _enc_assemble(items)
+
+
+def encode_cat205(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-205 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(205, [encode_cat205_record(t, sac, sic) for t in tracks])
+
+
+# ---- CAT-048 / CAT-034 ENCODERS (polar radar categories) -----------------------------------------------------------------------------------------
+# A CAT-048 plot is polar (range and azimuth from the radar), so a record is written ONLY from polar values: the track's own `range_nm` / `azimuth_deg`, or,
+# when a `site` (lat, lon) is passed, computed from the track's WGS-84 position with the formula the decoder inverts. Without either, None. These bytes carry
+# the radar's geometry: do not send them to C2 (radar_privacy); the encoders exist so the format works both ways, for tests and for a radar-side consumer.
+# CAT-034 service messages are written without I034/120 (the radar's own position) on purpose, for the same reason.
+
+_CAT48_TYP = {"no_detection": 0, "psr": 1, "ssr": 2, "ssr_psr": 3, "mode_s_all_call": 4, "mode_s_roll_call": 5, "mode_s_all_call_psr": 6, "mode_s_roll_call_psr": 7}
+
+
+def _cat48_polar_from_wgs84(site_lat: float, site_lon: float, lat: float, lon: float) -> tuple[float, float]:
+    """(range in NM, azimuth in degrees) from a site to a position: the inverse of _cat48__polar_to_wgs84 (same spherical model)."""
+    radius = 6_371_000.0
+    p1, p2 = math.radians(site_lat), math.radians(lat)
+    dl = math.radians(lon - site_lon)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    distance = 2 * radius * math.asin(min(1.0, math.sqrt(a)))
+    azimuth = math.degrees(math.atan2(math.sin(dl) * math.cos(p2), math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl))) % 360
+    return distance / 1852.0, azimuth
+
+
+def encode_cat048_record(track: dict, sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes | None:
+    """One CAT-048 Ed.1.32 target report. FRN 1 I048/010, 2 I048/140 time, 3 I048/020 descriptor (`detection_type`, default psr), 4 I048/040 slant polar
+    (1/256 NM, 360/65536 deg), 5 I048/070 Mode-3/A, 6 I048/090 flight level, 8 I048/220 ICAO address, 9 I048/240 identification, 11 I048/161 track number,
+    13 I048/200 polar velocity. None when there is no polar position, or a value does not fit."""
+    try:
+        sac, sic = int(track.get("sac", sac)), int(track.get("sic", sic))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= sac <= 255 and 0 <= sic <= 255):
+        return None
+    rng, az = track.get("range_nm"), track.get("azimuth_deg")
+    if (rng is None or az is None) and site is not None and track.get("lat_deg") is not None and track.get("lon_deg") is not None:
+        try:
+            rng, az = _cat48_polar_from_wgs84(float(site[0]), float(site[1]), float(track["lat_deg"]), float(track["lon_deg"]))
+        except (TypeError, ValueError):
+            return None
+    try:
+        rng, az = float(rng), float(az)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(rng) and math.isfinite(az) and 0 <= rng < 256):
+        return None
+    tod = track.get("tod_s")
+    if tod is None:
+        tod = float(track.get("_ts") or time.time()) % 86400
+    typ = _CAT48_TYP.get(str(track.get("detection_type") or "psr"), 1)
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 2: (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big"), 3: bytes([typ << 5]),
+                               4: round(rng * 256).to_bytes(2, "big") + (round(az % 360 / 360 * 65536) & 0xFFFF).to_bytes(2, "big")}
+    squawk = _enc_squawk(track)
+    if squawk:
+        items[5] = squawk
+    baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
+    if baro is not None:
+        items[6] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+    icao = _enc_icao(track)
+    if icao:
+        items[8] = icao
+    ident = _enc_ident6(track)
+    if ident:
+        items[9] = ident
+    if track.get("track_num") is not None:
+        if not 0 <= int(track["track_num"]) <= 0x0FFF:
+            return None
+        items[11] = int(track["track_num"]).to_bytes(2, "big")
+    speed, heading = _enc_speed_word(track), _enc_heading_word(track)
+    if speed and heading:
+        items[13] = speed + heading
+    return _enc_assemble(items)
+
+
+def encode_cat048(tracks: list[dict], sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes:
+    """A CAT-048 data block of the tracks that can be encoded; b"" when none can."""
+    return _enc_block(48, [encode_cat048_record(t, sac, sic, site) for t in tracks])
+
+
+def encode_cat034(msg: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-034 Ed.1.29 service message record (no data block header: the decoder reads a record). FRN 1 I034/010, 2 I034/000 (`msg_type` name or code),
+    3 I034/030 time, 4 I034/020 sector (degrees, 360/256 per step), 5 I034/041 antenna rotation period (1/128 s). I034/120 (the radar's position) is never written."""
+    names = {v: k for k, v in _cat34__MSG_TYPES_034.items()}
+    kind = msg.get("msg_type", 1)
+    code = names.get(kind) if isinstance(kind, str) else kind
+    try:
+        sac, sic = int(msg.get("sac", sac)), int(msg.get("sic", sic))
+    except (TypeError, ValueError):
+        return None
+    if code not in _cat34__MSG_TYPES_034 or not (0 <= sac <= 255 and 0 <= sic <= 255):
+        return None
+    tod = msg.get("tod_s")
+    if tod is None:
+        tod = float(msg.get("_ts") or time.time()) % 86400
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 2: bytes([code]), 3: (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big")}
+    if msg.get("sector_deg") is not None:
+        items[4] = bytes([round(float(msg["sector_deg"]) % 360 / 360 * 256) & 0xFF])
+    if msg.get("rotation_s") is not None:
+        items[5] = _enc_clamp(round(float(msg["rotation_s"]) * 128), 0, 0xFFFF).to_bytes(2, "big")
+    return _enc_assemble(items)
+
+
+# ---- TABLE-DRIVEN ENCODER FOR SERVICE / STATUS MESSAGE CATEGORIES -------------------------------------------------------------------------------
+# CAT 2, 4, 8, 9, 16, 19, 23, 25, 32, 63, 65, 150, 240, 247 (the categories listed in _MSG_SPECS) are messages, not tracks: a few fixed items each. The table gives, per category, the items as
+# (FRN, fields); a field is (kind, key, scale-or-map). Kinds: u8 u16 u24 s8 s16 s32 (value / scale), tod (3 bytes, 1/128 s), code (name -> number through the
+# decoder's own map), bits (one byte of bit fields [(key, shift, width, map|"bool"|None)]). An item is written when the message has at least one of its keys.
+# The decoder's own keys are the input keys, so a decoded message encodes back. Round trips: tests/test_cat_messages_encode.py. Items that carry a site's
+# position (CAT 19 I019/600, /610; CAT 16 I016/400, /405; CAT 25 I025/600, /610; CAT 34 I034/120) are left out on purpose (radar_privacy).
+
+def _enc_field(kind, key, arg, msg: dict) -> bytes | None:
+    value = msg.get(key)
+    if value is None:
+        return None
+    if kind == "code":
+        if isinstance(value, str):
+            reverse = {v: k for k, v in arg.items()}
+            if value in reverse:
+                return bytes([reverse[value]])
+            tail = value.rsplit("_", 1)[-1]
+            if tail.isdigit() and int(tail) < 256:
+                return bytes([int(tail)])
+            raise ValueError("unknown name {!r} for {}".format(value, key))
+        if not 0 <= int(value) < 256:
+            raise ValueError("{} does not fit a byte".format(key))
+        return bytes([int(value)])
+    scale = arg if isinstance(arg, (int, float)) else 1.0
+    if kind == "tod":
+        return (int(round(float(value) * 128)) & 0xFFFFFF).to_bytes(3, "big")
+    if kind == "text":                                            # fixed-width ASCII, left justified, padded with spaces
+        text = str(value)
+        if len(text) > int(arg) or not text.isascii():
+            raise ValueError("{} does not fit {} ASCII characters".format(key, arg))
+        return text.ljust(int(arg)).encode("ascii")
+    if kind == "oct12":                                           # a Mode-3/A code written as 4 octal digits, in the low 12 bits of 16
+        return (int(str(value), 8) & 0x0FFF).to_bytes(2, "big")
+    if kind == "hexrep":                                          # a repeated block: count byte, then `arg` bytes per cell, only when the cell size matches
+        cells = msg.get("video_block_cells")
+        try:
+            raw = bytes.fromhex(value)
+        except ValueError:
+            return None
+        return bytes([cells]) + raw if isinstance(cells, int) and 0 < cells < 256 and len(raw) == cells * int(arg) else None
+    width, signed = {"u8": (1, False), "u16": (2, False), "u24": (3, False), "u32": (4, False), "s8": (1, True), "s16": (2, True), "s32": (4, True)}[kind]
+    raw = round(float(value) / scale)
+    low, high = (-(1 << (8 * width - 1)), (1 << (8 * width - 1)) - 1) if signed else (0, (1 << (8 * width)) - 1)
+    return _enc_clamp(raw, low, high).to_bytes(width, "big", signed=signed)
+
+
+def _enc_bits(fields, msg: dict) -> bytes | None:
+    if not any(msg.get(key) is not None for key, _, _, _ in fields):
+        return None
+    byte = 0
+    for key, shift, width, kind in fields:
+        value = msg.get(key)
+        if value is None:
+            continue
+        if kind == "bool":
+            number = 1 if value else 0
+        elif isinstance(kind, dict):
+            reverse = {v: k for k, v in kind.items()}
+            number = reverse.get(value, int(value) if isinstance(value, int) else 0)
+        else:
+            number = int(value)
+        byte |= (number & ((1 << width) - 1)) << shift
+    return bytes([byte])
+
+
+def _enc_message(category: int, spec: list, msg: dict, sac: int, sic: int) -> bytes | None:
+    """One message record from a table of items; None when SAC/SIC does not fit."""
+    try:
+        sac, sic = int(msg.get("sac", sac)), int(msg.get("sic", sic))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= sac <= 255 and 0 <= sic <= 255):
+        return None
+    items: dict[int, bytes] = {} if category in _MSG_WITHOUT_SACSIC else {1: bytes([sac, sic])}
+    for frn, fields in spec:
+        try:
+            parts = [_enc_bits(f[1], msg) if f[0] == "bits" else _enc_field(f[0], f[1], f[2], msg) for f in fields]
+        except (ValueError, TypeError, OverflowError):
+            return None                                          # a value that has no code or does not fit: refuse, never drop it silently
+        if all(part is None for part in parts):
+            continue
+        if any(part is None for part in parts):
+            return None                                          # a multi-field item with only some of its fields: refuse rather than write zeros
+        items[frn] = b"".join(parts)
+    return _enc_assemble(items)
+
+
+_MSG_SPECS: dict[int, tuple] = {}
+_MSG_WITHOUT_SACSIC = {32, 150}          # their first items are not a SAC/SIC: server tag (32), destination and source ids (150)
+
+
+def _enc_message_specs() -> dict:
+    """Built on first use: the maps live further down the module."""
+    if not _MSG_SPECS:
+        _MSG_SPECS.update({
+            2: ((2, [("code", "msg_type", _cat2__MSG_TYPES)]), (3, [("u8", "sector_deg", 360.0 / 256.0)]), (4, [("tod", "tod_s", 0)]),
+                (5, [("u16", "antenna_rotation_s", 1 / 128.0)]),
+                (9, [("u16", "window_rho_start_nm", 1 / 128.0), ("u16", "window_rho_end_nm", 1 / 128.0),
+                     ("u16", "window_theta_start_deg", 360.0 / 65536.0), ("u16", "window_theta_end_deg", 360.0 / 65536.0)]),
+                (10, [("s8", "range_error_nm", 1 / 128.0), ("s8", "azimuth_error_deg", 360.0 / 16384.0)])),
+            19: ((2, [("code", "msg_type", _cat19__MSG_TYPES)]), (3, [("tod", "tod_s", 0)]),
+                 (4, [("bits", [("nogo", 6, 2, _cat19__NOGO), ("overload", 5, 1, "bool"), ("time_source_invalid", 4, 1, "bool"), ("test_target_failure", 3, 1, "bool")])]),
+                 (10, [("s8", "undulation_m", 1.0)])),
+            23: ((2, [("code", "report_type", _cat23__REPORT_TYPES)]),
+                 (3, [("bits", [("service_id", 4, 4, None), ("service_type", 0, 4, _cat23__SERVICE_TYPES)])]), (4, [("tod", "tod_s", 0)]),
+                 (7, [("u8", "operational_range_nm", 1.0)]), (8, [("bits", [("service_status", 1, 3, _cat23__SERVICE_STATUS)])])),
+            63: ((2, [("u8", "service_id", 1.0)]), (3, [("tod", "tod_s", 0)]), (4, [("u8", "sensor_sac", 1.0), ("u8", "sensor_sic", 1.0)]),
+                 (6, [("s16", "time_stamping_bias_ms", 1.0)]),
+                 (7, [("s16", "ssr_range_gain", 1e-5), ("s16", "ssr_range_bias_nm", 1 / 128.0)]), (8, [("s16", "ssr_azimuth_bias_deg", 360.0 / 65536.0)]),
+                 (9, [("s16", "psr_range_gain", 1e-5), ("s16", "psr_range_bias_nm", 1 / 128.0)]), (10, [("s16", "psr_azimuth_bias_deg", 360.0 / 65536.0)]),
+                 (11, [("s16", "psr_elevation_bias_deg", 360.0 / 65536.0)])),
+            65: ((2, [("code", "msg_type", _cat65__MSG_TYPES)]), (3, [("u8", "service_id", 1.0)]), (4, [("tod", "tod_s", 0)]), (5, [("u8", "batch_number", 1.0)]),
+                 (6, [("bits", [("sdps_status", 6, 2, _cat65__NOGO), ("overload", 5, 1, "bool"), ("time_source_invalid", 4, 1, "bool"),
+                                ("processing_system", 2, 2, _cat65__PSS), ("track_renumbering_toggle", 1, 1, "bool")])]),
+                 (7, [("code", "service_status_report", _cat65__SERVICE_STATUS)])),
+            247: ((2, [("u8", "service_id", 1.0)]), (3, [("tod", "tod_s", 0)])),
+            16: ((2, [("u8", "service_id", 1.0)]), (3, [("code", "msg_type", _cat16__MSG_TYPES)]), (4, [("tod", "tod_s", 0)]),
+                 (5, [("u8", "reporting_period_s", 1.0)])),
+            25: ((2, [("bits", [("report_type_raw", 1, 7, None), ("event_driven", 0, 1, "bool")])]), (3, [("u24", "message_id", 1.0)]),
+                 (4, [("u8", "service_id", 1.0)]), (6, [("tod", "tod_s", 0)])),
+            9: ((2, [("code", "msg_type", _cat9__MSG_TYPES)]), (6, [("tod", "tod_s", 0)]), (9, [("u16", "vector_count", 1.0)])),
+            8: ((2, [("code", "msg_type", _cat8__MSG_TYPES)]), (8, [("tod", "tod_s", 0)]), (11, [("u16", "total_items", 1.0)])),
+            32: ((1, [("u8", "server_sac", 1.0), ("u8", "server_sic", 1.0)]), (2, [("u16", "user_number", 1.0)]),
+                 (3, [("u8", "sac", 1.0), ("u8", "sic", 1.0)]), (5, [("tod", "tod_s", 0)]), (6, [("u16", "track_num", 1.0)]),
+                 (8, [("oct12", "squawk", 0)]), (9, [("text", "callsign", 7)]), (10, [("u16", "plan_number", 1.0)]),
+                 (12, [("text", "departure_airport", 4)]), (13, [("text", "destination_airport", 4)]), (14, [("u16", "cleared_flight_level", 0.25)]),
+                 (15, [("u8", "control_centre", 1.0), ("u8", "control_position", 1.0)]), (16, [("text", "aircraft_type", 4)]),
+                 (17, [("code", "wake_turbulence_cat", _cat32__WTC)])),
+            150: ((1, [("u8", "dest_centre", 1.0), ("u8", "dest_workstation", 1.0)]), (2, [("u8", "source_centre", 1.0), ("u8", "source_workstation", 1.0)]),
+                  (3, [("code", "msg_type", _cat150__MSG_TYPES)]), (4, [("u16", "plan_ref_number", 1.0)]), (5, [("text", "callsign", 7)]),
+                  (6, [("text", "present_squawk", 4)]), (7, [("text", "next_squawk", 4)]), (8, [("text", "departure_airport", 4)]),
+                  (9, [("text", "destination_airport", 4)]),
+                  (10, [("bits", [("general_air_traffic", 7, 1, "bool"), ("operational_air_traffic", 6, 1, "bool"), ("complete_flight_plan", 2, 1, "bool"),
+                                  ("short_flight_plan", 1, 1, "bool")])]),
+                  (11, [("bits", [("in_hold", 6, 1, "bool"), ("rvsm_equipped", 5, 1, "bool"), ("rvsm_capable", 4, 1, "bool"), ("rvsm_exempted", 3, 1, "bool")])]),
+                  (13, [("text", "cleared_flight_level", 3)]), (19, [("text", "controller_id", 2)]), (21, [("u16", "correlated_track_num", 1.0)]),
+                  (22, [("u16", "max_plan_count", 1.0)]), (23, [("u16", "number_of_plans", 1.0)])),
+            4: ((2, [("code", "msg_type", _cat4__MSG_TYPES)]), (4, [("tod", "tod_s", 0)]), (5, [("u16", "alert_id", 1.0)]),
+                (6, [("bits", [("area_status_populated", 7, 1, "bool"), ("area_status", 4, 3, _cat4__AREA_STATUS), ("alert_status_raw", 1, 3, None)])]),
+                (8, [("u16", "track_num_1", 1.0)]), (12, [("s16", "vertical_deviation_ft", 25.0)]), (13, [("s16", "longitudinal_deviation_m", 32.0)])),
+            240: ((2, [("code", "msg_type", _cat240__MSG_TYPES)]), (3, [("u32", "sequence_number", 1.0)]),
+                  (5, [("u16", "start_azimuth_deg", 360.0 / 65536.0), ("u16", "end_azimuth_deg", 360.0 / 65536.0), ("u32", "start_range_cells", 1.0),
+                       ("u32", "cell_duration_ns", 1.0)]),
+                  (8, [("u16", "valid_octets", 1.0), ("u24", "valid_cells", 1.0)]),
+                  (9, [("hexrep", "video_block_hex", 4)]), (10, [("hexrep", "video_block_hex", 64)]), (11, [("hexrep", "video_block_hex", 256)]),
+                  (12, [("tod", "tod_s", 0)])),
+        })
+    return _MSG_SPECS
+
+
+def encode_message_record(category: int, msg: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One record of a service/status message category (see _enc_message_specs), from the keys its decoder produces; None when the category has no table
+    or a value does not fit."""
+    spec = _enc_message_specs().get(category)
+    return None if spec is None else _enc_message(category, list(spec), msg, sac, sic)
+
+
+def encode_message(category: int, msgs: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A data block of message records; b"" when none can be encoded."""
+    return _enc_block(category, [encode_message_record(category, m, sac, sic) for m in msgs])
+
+
+# ---- CAT-001 / CAT-007 ENCODERS (polar radar categories, same rule as CAT-048) --------------------------------------------------------------------
+# Written from polar values only (`range_nm`/`rho_nm` and `azimuth_deg`/`theta_deg` on the track, or computed from a `site` passed in); they carry the radar's
+# geometry, so they are not for C2 output (radar_privacy). Round trips: tests/test_cat001_cat007_encode.py.
+
+def _enc_polar(track: dict, site) -> tuple[float, float] | None:
+    rng = track.get("range_nm", track.get("rho_nm"))
+    az = track.get("azimuth_deg", track.get("theta_deg"))
+    if (rng is None or az is None) and site is not None and track.get("lat_deg") is not None and track.get("lon_deg") is not None:
+        try:
+            rng, az = _cat48_polar_from_wgs84(float(site[0]), float(site[1]), float(track["lat_deg"]), float(track["lon_deg"]))
+        except (TypeError, ValueError):
+            return None
+    try:
+        rng, az = float(rng), float(az)
+    except (TypeError, ValueError):
+        return None
+    return (rng, az) if math.isfinite(rng) and math.isfinite(az) and rng >= 0 else None
+
+
+def _enc_mode_code(track: dict) -> bytes | None:
+    """The V/G/L + 12-bit code layout of I001/070 and I007/070 (Mode-3/A, validated unless the track says otherwise)."""
+    squawk = track.get("mode3a_squawk", track.get("squawk"))
+    if squawk in (None, ""):
+        return None
+    try:
+        code = int(str(squawk), 8) & 0x0FFF
+    except ValueError:
+        return None
+    flags = (0x80 if track.get("mode3a_validated") is False else 0) | (0x40 if track.get("mode3a_garbled") else 0)
+    return bytes([flags | (code >> 8), code & 0xFF])
+
+
+def _enc_level(track: dict, key_ft: str, key_m: str) -> bytes | None:
+    ft = _enc_feet(track, key_ft, key_m)
+    if ft is None:
+        return None
+    return (_enc_clamp(round(ft / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+
+
+def encode_cat001_record(track: dict, sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes | None:
+    """One CAT-001 Ed.1.4 radar plot (`is_track` false) or track (`is_track` true). FRN 1 I001/010, 2 I001/020 (`simulated`, `ssr_psr` name, antenna 1 or 2),
+    then the plot items 040 polar (1/128 NM), 070 Mode-3/A, 090 Mode-C height, or the track items 161 number, 040 polar, 200 polar velocity, 070, 090, 170 status
+    (confirmed, radar_type), in the UAP order of the decoder. None without a polar position or when a value does not fit."""
+    try:
+        sac, sic = int(track.get("sac", sac)), int(track.get("sic", sic))
+    except (TypeError, ValueError):
+        return None
+    polar = _enc_polar(track, site)
+    if polar is None or not (0 <= sac <= 255 and 0 <= sic <= 255) or polar[0] * 128 > 0xFFFF:
+        return None
+    is_track = bool(track.get("is_track"))
+    reverse = {v: k for k, v in _cat1__SSR_PSR.items()}
+    descriptor = (0x80 if is_track else 0) | (0x40 if track.get("simulated") else 0) | (reverse.get(track.get("ssr_psr"), 0) << 4) | (0x08 if track.get("antenna") == 2 else 0)
+    rho, theta = round(polar[0] * 128).to_bytes(2, "big"), (round(polar[1] % 360 / 360 * 65536) & 0xFFFF).to_bytes(2, "big")
+    values: dict[str, bytes] = {"040": rho + theta}
+    if is_track:
+        if track.get("track_num") is not None:
+            if not 0 <= int(track["track_num"]) <= 0xFFFF:
+                return None
+            values["161"] = int(track["track_num"]).to_bytes(2, "big")
+        speed, heading = _enc_speed_word(track), _enc_heading_word(track)
+        if speed and heading:
+            values["200"] = speed + heading
+        values["170"] = bytes([(0x80 if track.get("confirmed") is False else 0) | (0x40 if track.get("radar_type") == "ssr_combined" else 0)])
+    mode = _enc_mode_code(track)
+    if mode:
+        values["070"] = mode
+    level = _enc_level(track, "alt_baro_ft", "baro_alt_m")
+    if level:
+        values["090"] = level
+    order = _cat1__TRACK_ITEMS if is_track else _cat1__PLOT_ITEMS
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 2: bytes([descriptor])}
+    for tag, raw in values.items():
+        items[3 + order.index(tag)] = raw
+    return _enc_assemble(items)
+
+
+def encode_cat001(tracks: list[dict], sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes:
+    """A CAT-001 data block of the records that can be encoded; b"" when none can."""
+    return _enc_block(1, [encode_cat001_record(t, sac, sic, site) for t in tracks])
+
+
+def encode_cat007_record(track: dict, sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes | None:
+    """One CAT-007 downlink target report: FRN 1 I007/010, 3 I007/410 (the message type, `msg_type` name, default the first downlink type), 4 I007/140 time,
+    7 I007/040 polar (1/256 NM), 8 I007/070 Mode-3/A, 9 I007/090 flight level, 11 I007/220 address, 12 I007/240 identification, 14 I007/161 track number.
+    None without a polar position or when a value does not fit."""
+    try:
+        sac, sic = int(track.get("sac", sac)), int(track.get("sic", sic))
+    except (TypeError, ValueError):
+        return None
+    polar = _enc_polar(track, site)
+    if polar is None or not (0 <= sac <= 255 and 0 <= sic <= 255) or polar[0] * 256 > 0xFFFF:
+        return None
+    names = {v: k for k, v in _cat7__MSG_TYPE_410.items() if k < 5}
+    code = names.get(track.get("msg_type"), names["target_report"] if not track.get("msg_type") else None)
+    if code is None:
+        return None
+    tod = track.get("tod_s")
+    if tod is None:
+        tod = float(track.get("_ts") or time.time()) % 86400
+    items: dict[int, bytes] = {1: bytes([sac, sic]), 3: bytes([code]), 4: (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big"),
+                               7: round(polar[0] * 256).to_bytes(2, "big") + (round(polar[1] % 360 / 360 * 65536) & 0xFFFF).to_bytes(2, "big")}
+    mode = _enc_mode_code(track)
+    if mode:
+        items[8] = mode
+    level = _enc_level(track, "alt_baro_ft", "baro_alt_m")
+    if level:
+        items[9] = level
+    icao, ident = _enc_icao(track), _enc_ident6(track)
+    if icao:
+        items[11] = icao
+    if ident:
+        items[12] = ident
+    if track.get("track_num") is not None:
+        if not 0 <= int(track["track_num"]) <= 0x0FFF:
+            return None
+        items[14] = int(track["track_num"]).to_bytes(2, "big")
+    return _enc_assemble(items)
+
+
+def encode_cat007(tracks: list[dict], sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes:
+    """A CAT-007 data block of the records that can be encoded; b"" when none can."""
+    return _enc_block(7, [encode_cat007_record(t, sac, sic, site) for t in tracks])
+
+
+# ---- CAT-062 ENCODER ------------------------------------------------------------------------------------------------------------------------
+# The reverse of _cat62_decode_cat62_record above, written from the same item layouts and checked by round trip: tests/test_cat062_encode.py.
+# Items written, as FRN: 1 I062/010 SAC/SIC, 4 I062/070 time (1/128 s), 5 I062/105 position (180/2^25 deg), 7 I062/185 velocity (0.25 m/s), 9 I062/060 Mode-3/A,
+# 10 I062/245 callsign (ICAO 6-bit), 12 I062/040 track number (12 bits), 13 I062/080 status (CNF, SIM, TSE, TSB, CST), 18 I062/130 geometric altitude (6.25 ft),
+# 20 I062/220 rate of climb (6.25 ft/min). Input is the normalized EFDI track; a track that cannot be a valid record (no position, no number, number above 4095,
+# SAC/SIC out of range) gives None instead of a wrong record.
+
+_CAT62_FT_PER_M = 1 / 0.3048
+
+
+def _cat62_encode_fspec(frns: list[int]) -> bytes:
+    octets = [0] * ((max(frns) + 6) // 7)
+    for frn in frns:
+        octets[(frn - 1) // 7] |= 1 << (7 - ((frn - 1) % 7))
+    for index in range(len(octets) - 1):
+        octets[index] |= 1
+    return bytes(octets)
+
+
+def _cat62_clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(high, value))
+
+
+def _cat62_encode_callsign(text: str) -> bytes | None:
+    text = str(text).upper()[:8].ljust(8)
+    if any(c not in _cat62__CHARSET_6BIT for c in text):
+        return None
+    bits = 0
+    for c in text:
+        bits = (bits << 6) | _cat62__CHARSET_6BIT.index(c)
+    return bits.to_bytes(6, "big")
+
+
+def _cat62_encode_status(track: dict) -> bytes:
+    octets = [0x00, 0x00, 0x00, 0x00]
+    if track.get("confirmed") is False:
+        octets[0] |= 0x02                                       # CNF: tentative track
+    if track.get("simulated"):
+        octets[1] |= 0x80                                       # SIM
+    if track.get("_delete"):
+        octets[1] |= 0x40                                       # TSE: last message for this track
+    if track.get("track_begin"):
+        octets[1] |= 0x20                                       # TSB: first message
+    if track.get("coasting"):
+        octets[3] |= 0x80                                       # CST: coasted
+    while len(octets) > 1 and octets[-1] == 0:
+        octets.pop()
+    for index in range(len(octets) - 1):
+        octets[index] |= 0x01                                   # FX
+    return bytes(octets)
+
+
+def encode_cat062_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
+    """One CAT-062 record (FSPEC + items) for a track, or None when the track cannot be one."""
+    lat, lon, number = track.get("lat_deg"), track.get("lon_deg"), track.get("track_num")
+    try:
+        lat, lon, number = float(lat), float(lon), int(number)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= number <= 0x0FFF):
+        return None
+    sac = int(track.get("sac", sac)); sic = int(track.get("sic", sic))
+    if not (0 <= sac <= 255 and 0 <= sic <= 255):
+        return None
+    tod = track.get("tod_s")
+    if tod is None:
+        tod = float(track.get("_ts") or time.time()) % 86400
+    items: dict[int, bytes] = {
+        1: bytes([sac, sic]),
+        4: (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big"),
+        5: struct.pack(">ii", round(lat * (1 << 25) / 180), round(lon * (1 << 25) / 180)),
+        12: (number & 0x0FFF).to_bytes(2, "big"),
+        13: _cat62_encode_status(track),
+    }
+    speed, heading = track.get("speed_ms"), track.get("heading_deg")
+    if speed is not None and heading is not None:
+        radians = math.radians(float(heading))
+        vx = _cat62_clamp(round(float(speed) * math.sin(radians) / 0.25), -32768, 32767)
+        vy = _cat62_clamp(round(float(speed) * math.cos(radians) / 0.25), -32768, 32767)
+        items[7] = struct.pack(">hh", vx, vy)
+    squawk = track.get("squawk")
+    if squawk not in (None, ""):
+        try:
+            items[9] = (int(str(squawk), 8) & 0x0FFF).to_bytes(2, "big")
+        except ValueError:
+            pass
+    callsign = _cat62_encode_callsign(track["callsign"]) if track.get("callsign") else None
+    if callsign:
+        items[10] = b"\x00" + callsign                           # STI = callsign or registration not downlinked from the target
+    altitude = track.get("geo_alt_m")
+    if altitude is not None:
+        items[18] = struct.pack(">h", _cat62_clamp(round(float(altitude) * _CAT62_FT_PER_M / 6.25), -32768, 32767))
+    rate = track.get("vertical_rate_ms")
+    if rate is not None:
+        items[20] = struct.pack(">h", _cat62_clamp(round(float(rate) * _CAT62_FT_PER_M * 60 / 6.25), -32768, 32767))
+    frns = sorted(items)
+    return _cat62_encode_fspec(frns) + b"".join(items[f] for f in frns)
+
+
+def encode_cat062(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
+    """A CAT-062 data block (category byte, 2-byte length, records) for the tracks that can be encoded; b"" when none can."""
+    records = [r for r in (encode_cat062_record(t, sac, sic) for t in tracks) if r]
+    if not records:
+        return b""
+    body = b"".join(records)
+    return bytes([62]) + (len(body) + 3).to_bytes(2, "big") + body
+
 
 def _cat62__recv_exact(sock: socket.socket, n: int) -> bytes:
     buf = b""
