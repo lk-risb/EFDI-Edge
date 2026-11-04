@@ -37,9 +37,16 @@ def test_default_target_is_the_upstream_tip_and_a_tag_and_describe(repos):
     git(repos, "reset", "-q", "--hard", "v0.2.0")
     tip = git(repos, "rev-parse", "origin/main")
     assert sh(repos, 'release_target origin/main "" 0 /nope').stdout.strip() == tip
-    assert sh(repos, 'release_target origin/main v0.2.0 0 /nope').stdout.strip() == git(repos, "rev-parse", "v0.2.0^{commit}")
+    assert sh(repos, 'EFDI_ALLOW_UNSIGNED=1 release_target origin/main v0.2.0 0 /nope').stdout.strip() == git(repos, "rev-parse", "v0.2.0^{commit}")
     assert sh(repos, "release_describe").stdout.strip() == "v0.2.0"
     assert "no tag 'v9'" in sh(repos, 'release_target origin/main v9 0 /nope').stderr
+
+
+def test_a_tag_is_refused_without_a_signers_file_unless_unsigned_is_allowed(repos):
+    refused = sh(repos, 'release_target origin/main v0.2.0 0 /nope')
+    assert refused.returncode == 1 and "cannot be verified" in refused.stderr and "EFDI_ALLOW_UNSIGNED=1" in refused.stderr
+    assert sh(repos, 'EFDI_ALLOW_UNSIGNED=1 release_target origin/main v0.2.0 0 /nope').returncode == 0
+    assert sh(repos, 'release_target origin/main "" 0 /nope').returncode == 0          # the branch tip is not a tag; rollback is not either
 
 
 def test_move_forward_then_back_and_remember(repos):

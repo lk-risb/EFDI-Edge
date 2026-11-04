@@ -2,8 +2,8 @@
 # Fast-forward update with automatic recovery.
 #
 #   update.sh                 move to the tip of this branch's upstream (shows the changes and asks first when run from a terminal)
-#   update.sh --to <tag>      move to a release tag (for example v0.9.0, or stable); checked with git verify-tag when a signers file
-#                             exists (EFDI_ALLOWED_SIGNERS, or $POD_STATE_DIR/allowed_signers)
+#   update.sh --to <tag>      move to a release tag (for example v0.9.0, or stable); checked with git verify-tag against a signers file
+#                             (EFDI_ALLOWED_SIGNERS, or $POD_STATE_DIR/allowed_signers); refused without one unless EFDI_ALLOW_UNSIGNED=1
 #   update.sh --rollback      go back to the version this checkout was on before the last update
 #   --yes (or EFDI_UPDATE_YES=1) skips the question
 set -euo pipefail
