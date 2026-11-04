@@ -54,12 +54,12 @@ def run(tmp_path, answer, host="git.example.test", env_extra=None):
     return rc, out.getvalue(), err.getvalue(), seen
 
 
-GOOD = {"host": "git.example.test", "username": "efdi-deploy", "password": "tok-0123456789"}
+GOOD = {"host": "git.example.test", "username": "efdi-deploy", "password": "tok-0123456789"}      # gitleaks:allow (a made-up test value)
 
 
 def test_the_request_is_signed_with_the_routers_certificate_and_the_answer_goes_to_git(tmp_path):
     rc, out, err, seen = run(tmp_path, GOOD)
-    assert rc == 0 and out == "username=efdi-deploy\npassword=tok-0123456789\n" and err == ""
+    assert rc == 0 and out == "username=efdi-deploy\npassword=tok-0123456789\n" and err == ""      # gitleaks:allow (a made-up test value)
     url, envelope, timeout = seen[0]
     assert url == "https://gw.example.test/api/deploy-credentials/fetch" and timeout == fdc.TIMEOUT_S
     assert envelope["payload"]["action"] == "fetch" and envelope["payload"]["target"] == "deploy-credentials"

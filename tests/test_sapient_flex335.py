@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, os.fspath(ROOT / "compose" / "protocols"))
+sys.path.insert(0, os.fspath(ROOT / "compose" / "generated"))          # the generated protobuf bindings (sapient_msg); alone, this file did not find them
 sys.path.insert(0, os.fspath(ROOT / "compose"))
 sys.path.insert(0, os.fspath(ROOT / "compose" / "control"))
 

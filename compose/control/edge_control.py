@@ -305,6 +305,9 @@ def run_script(*args: str) -> tuple[bool, str]:
     return result.returncode == 0, (result.stdout + result.stderr)[-500:]
 
 
+_BUILT: int | None = None
+
+
 def facts() -> dict:
     """What the gateway needs to know about this router besides which services run; any item that cannot be read is None."""
     out: dict = {"now": int(time.time()), "edge_translate": os.environ.get("EDGE_TRANSLATE") == "1"}
@@ -314,6 +317,11 @@ def facts() -> dict:
     except (subprocess.TimeoutExpired, OSError):
         out["version"] = None
     out["deploy_history"] = ledger_tail(LEDGER)
+    import clock_guard      # a clock behind the time it remembered (or the build time of this checkout) means a cold boot without a clock
+    global _BUILT
+    if _BUILT is None:
+        _BUILT = clock_guard.build_time() or 0
+    out["clock"] = {k: v for k, v in clock_guard.check(built=_BUILT).items() if k in ("ok", "last_known", "behind_s")}
     import intent_pull
     applied = intent_pull.read_state(INTENT_STATE)
     out["intent"] = {"version": applied.get("version"), "error": applied.get("error"), "at": applied.get("at")} if applied else None
@@ -443,6 +451,9 @@ def main() -> None:
 
     subscribe(session, "{}/ctl/cmd".format(SLOT), on_command)
     start_intent_pull(root_pem)
+    import threading
+    import clock_guard
+    threading.Thread(target=clock_guard.loop, name="clock-guard", daemon=True).start()
     print("edge-control: obeying {} on {}/ctl/cmd".format(sorted(SIGNERS), SLOT), flush=True)
     while True:
         time.sleep(3600)
