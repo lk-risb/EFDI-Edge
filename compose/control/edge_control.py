@@ -306,6 +306,29 @@ def run_script(*args: str) -> tuple[bool, str]:
 
 
 _BUILT: int | None = None
+STATS_DIR = os.environ.get("EFDI_STATS_DIR") or os.path.join(STATE, "stats")
+
+
+def local_traffic(directory: str | None = None) -> dict:
+    """This router's own counters per feed (the data_stats snapshots written by the ingest bridges): what it received from its sensors and what it published
+    towards the gateway, whether or not the link was up. The gateway compares them with what reached it. Integers only, at most 40 feeds."""
+    directory = directory or STATS_DIR
+    out: dict = {}
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))[:40]
+    except OSError:
+        return out
+    for name in names:
+        try:
+            with open(os.path.join(directory, name), encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            out[name[:-5]] = {k: int(data[k]) for k in ("frames_in", "bytes_in", "frames_out", "bytes_out") if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool)}
+            if isinstance(data.get("since"), (int, float)) and not isinstance(data.get("since"), bool):
+                out[name[:-5]]["since"] = int(data["since"])
+    return out
 
 
 def facts() -> dict:
@@ -322,6 +345,7 @@ def facts() -> dict:
     if _BUILT is None:
         _BUILT = clock_guard.build_time() or 0
     out["clock"] = {k: v for k, v in clock_guard.check(built=_BUILT).items() if k in ("ok", "last_known", "behind_s")}
+    out["traffic"] = local_traffic()
     import intent_pull
     applied = intent_pull.read_state(INTENT_STATE)
     out["intent"] = {"version": applied.get("version"), "error": applied.get("error"), "at": applied.get("at")} if applied else None
