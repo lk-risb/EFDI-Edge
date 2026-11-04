@@ -77,7 +77,7 @@ def test_status_has_running_services_and_facts(monkeypatch, tmp_path):
     monkeypatch.setattr(ec, "STATE", str(tmp_path))
     monkeypatch.setattr(ec, "PID_DIR", str(tmp_path / ".pids"))
     record = ec.execute({"action": "status"})
-    assert record["ok"] and record["running"] == [] and {"now", "version", "cert_not_after", "disk_free_mb", "edge_translate", "uptime_s", "pod_uptime_s", "last_update", "deploy_history", "intent", "clock"} <= record.keys()
+    assert record["ok"] and record["running"] == [] and {"now", "version", "cert_not_after", "disk_free_mb", "edge_translate", "uptime_s", "pod_uptime_s", "last_update", "deploy_history", "intent", "clock", "traffic"} <= record.keys()
     assert set(record["clock"]) == {"ok", "last_known", "behind_s"}
 
 
@@ -198,3 +198,15 @@ def test_restarting_the_container_only_works_inside_one(monkeypatch):
     assert ec.execute({"action": "restart_pod"})["ok"]
 
 
+
+
+def test_local_traffic_reads_the_feed_counters_and_survives_bad_files(tmp_path):
+    (tmp_path / "edge-udp-ingress-asterix.json").write_text('{"frames_in": 10, "bytes_in": 900, "frames_out": 9, "bytes_out": 800, "since": 1700000000, "extra": "ignored"}')
+    (tmp_path / "broken.json").write_text("{nope")
+    (tmp_path / "text.json").write_text('"a string"')
+    (tmp_path / "notes.txt").write_text("not json at all")
+    (tmp_path / "bool.json").write_text('{"frames_in": true}')
+    out = ec.local_traffic(str(tmp_path))
+    assert out["edge-udp-ingress-asterix"] == {"frames_in": 10, "bytes_in": 900, "frames_out": 9, "bytes_out": 800, "since": 1700000000}
+    assert set(out) == {"edge-udp-ingress-asterix", "bool"} and out["bool"] == {}      # nothing invented from a bad value, nothing from a broken file
+    assert ec.local_traffic(str(tmp_path / "missing")) == {}
