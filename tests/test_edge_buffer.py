@@ -71,3 +71,13 @@ def test_without_buffering_nothing_is_kept(fabric, monkeypatch):
         publisher.put(f"d{n}".encode())
     time.sleep(0.5)
     assert _late_subscriber(fabric(), "TEST/raw/udp/ingress") == []
+
+
+def test_buffering_is_on_by_default(monkeypatch):
+    import importlib
+    monkeypatch.delenv("EDGE_BUFFER_SAMPLES", raising=False)
+    assert importlib.reload(bridge).BUFFER_SAMPLES == 5000          # a cut link is covered unless someone sets 0
+    monkeypatch.setenv("EDGE_BUFFER_SAMPLES", "0")
+    assert importlib.reload(bridge).BUFFER_SAMPLES == 0
+    monkeypatch.delenv("EDGE_BUFFER_SAMPLES", raising=False)
+    importlib.reload(bridge)

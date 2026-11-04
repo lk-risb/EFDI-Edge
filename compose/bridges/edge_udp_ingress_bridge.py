@@ -35,9 +35,11 @@ from protocols.gateway import open_session
 from protocols.raw_envelope import FULL_NAME, RawEnvelope
 
 MAX_DATAGRAM = 65_535
-# EDGE_BUFFER_SAMPLES > 0: each data publisher keeps its last N samples and numbers them, so a gateway whose link was cut can ask for what it
-# missed once the link is back (the gateway side: EFDI_RECOVER_RAW=1). 0 (the default) keeps the plain publisher: a datagram that cannot go out is dropped.
-BUFFER_SAMPLES = int(os.environ.get("EDGE_BUFFER_SAMPLES", "0") or 0)
+# EDGE_BUFFER_SAMPLES (default 5000): each data publisher keeps its last N samples in memory and numbers them, so a gateway whose link was cut can ask for
+# what it missed once the link is back (the gateway side: EFDI_RECOVER_RAW, on by default there). The cache is RAM only: N samples per topic, so how long a
+# cut it covers is N divided by the datagram rate (5000 at 50 datagrams/s is 100 s), and a restart of the pod empties it. 0 gives the plain publisher, where a
+# datagram that cannot go out is dropped.
+BUFFER_SAMPLES = int(os.environ.get("EDGE_BUFFER_SAMPLES", "5000") or 0)
 
 
 def split_asterix_datagram(datagram: bytes) -> list[tuple[int, bytes]]:
