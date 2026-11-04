@@ -65,6 +65,16 @@ PID_DIR="$POD_STATE_DIR/.pids"
 LAUNCHER_STATE_FILE="$POD_STATE_DIR/launcher-state.env"
 mkdir -p "$LOG_DIR" "$PID_DIR"
 
+# ── Clock: a board with no battery-backed clock boots at 1970 and every certificate then looks not-yet-valid (compose/control/clock_guard.py).
+# Sets the clock forward to the last remembered time when it may, otherwise warns; EFDI_CLOCK_STRICT=1 refuses to start while it is still behind.
+if command -v python3 >/dev/null 2>&1 && ! _clock="$(python3 "$COMPOSE_DIR/control/clock_guard.py" restore 2>/dev/null)"; then
+    printf 'WARNING: the clock is behind the last time this router remembered: %s\n' "$_clock" >&2
+    if [[ "${EFDI_CLOCK_STRICT:-0}" == "1" ]]; then
+        echo "EFDI_CLOCK_STRICT=1: not starting. Set the date, then start again." >&2
+        exit 1
+    fi
+fi
+
 # ── Ensure venv ────────────────────────────────────────────────────────────
 if [[ ! -x "$VENV/bin/python3" ]]; then
     echo "Creating venv at $VENV…"

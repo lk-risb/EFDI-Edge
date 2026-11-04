@@ -77,7 +77,8 @@ def test_status_has_running_services_and_facts(monkeypatch, tmp_path):
     monkeypatch.setattr(ec, "STATE", str(tmp_path))
     monkeypatch.setattr(ec, "PID_DIR", str(tmp_path / ".pids"))
     record = ec.execute({"action": "status"})
-    assert record["ok"] and record["running"] == [] and {"now", "version", "cert_not_after", "disk_free_mb", "edge_translate", "uptime_s", "pod_uptime_s", "last_update", "deploy_history", "intent"} <= record.keys()
+    assert record["ok"] and record["running"] == [] and {"now", "version", "cert_not_after", "disk_free_mb", "edge_translate", "uptime_s", "pod_uptime_s", "last_update", "deploy_history", "intent", "clock"} <= record.keys()
+    assert set(record["clock"]) == {"ok", "last_known", "behind_s"}
 
 
 def test_config_changes_only_allowed_keys_and_keeps_a_backup(tmp_path):

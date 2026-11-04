@@ -1,8 +1,17 @@
 """A test must never reboot or power off the machine that runs it (edge_control.reboot() runs `sudo -n reboot || reboot` five seconds later)."""
 
+import pathlib
 import subprocess
 
 import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def pytest_configure(config):
+    """Generate the protobuf bindings on first use: they are not committed, and a fresh checkout otherwise fails to collect every test that imports them."""
+    if not (ROOT / "compose" / "generated").exists():
+        subprocess.run(["bash", str(ROOT / "scripts" / "generate-protobuf.sh")], check=False, capture_output=True)
 
 _real_popen = subprocess.Popen
 _HOST_STOPPERS = ("reboot", "poweroff", "shutdown", "halt")
