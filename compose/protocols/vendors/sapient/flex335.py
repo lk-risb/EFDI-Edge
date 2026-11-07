@@ -807,6 +807,17 @@ class SapientDecoder:
             track["sapient_track_info"] = track_info
         if object_info:
             track["sapient_object_info"] = object_info
+            # What our own encoder carried for the three fields SAPIENT has no slot for: restore them.
+            # Only from a trusted node: anyone else could mark a track friendly, take over another track's id or fake its source.
+            if node_id in _trusted_nodes():
+                if object_info.get("efdi_uid"):
+                    track["uid"] = object_info["efdi_uid"]
+                if object_info.get("efdi_source"):
+                    track["_src"] = object_info["efdi_source"]
+                if object_info.get("efdi_affiliation"):
+                    track["affiliation"] = object_info["efdi_affiliation"]
+            elif any(key.startswith("efdi_") for key in object_info):
+                track["sapient_untrusted_claims"] = sorted(key for key in object_info if key.startswith("efdi_"))
         signals = _decode_signals(_all(fields, 14, 2))
         if signals:
             track["sapient_signals"] = signals
@@ -1075,7 +1086,15 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # This pod's SAPIENT node identity. The schema requires a UUID; a deployment
 # that has not set one gets a stable per-process fallback so output is still
 # well-formed rather than empty.
-_NODE_ID = os.environ.get("SAPIENT_NODE_ID", "") or str(uuid.uuid4())
+# Stable per host, so every Core process on this gateway sends the same node id (a random one per process could not be recognised as ours).
+_NODE_ID = os.environ.get("SAPIENT_NODE_ID", "") or str(uuid.uuid5(uuid.NAMESPACE_DNS, "efdi-sapient." + socket.gethostname()))
+
+
+def _trusted_nodes() -> set[str]:
+    """SAPIENT nodes whose efdi_* object_info entries (uid, source, affiliation) the decoder believes: this gateway's own node id and the
+    ids listed in SAPIENT_TRUSTED_NODES. A node id is a label, not a credential: the real boundary is the Zenoh ACL that decides who may publish."""
+    listed = {item.strip() for item in os.environ.get("SAPIENT_TRUSTED_NODES", "").split(",") if item.strip()}
+    return listed | {_NODE_ID}
 
 # EFDI classification vocabulary -> SAPIENT classification strings. Values not
 # listed fall through unchanged: an unknown-but-present classification is more
@@ -1145,6 +1164,15 @@ def _classification_for(track: dict) -> str | None:
                     return mapped
             return raw
     return None
+
+
+# Track keys track_to_sapient puts on the wire (directly or inside the classification, state, error and velocity fields); anything else is
+# reported by dropped_fields.note so a loss is visible.
+_SAPIENT_CARRIED = frozenset({
+    "lat_deg", "lon_deg", "geo_alt_m", "baro_alt_m", "alt_m", "position_uncertainty_m", "position_accuracy_m", "height_accuracy_m",
+    "confirmed", "coasting", "detection_confidence", "confidence", "classification", "sapient_class", "target_type", "entity",
+    "speed_ms", "heading_deg", "vertical_rate_ms", "callsign", "icao24", "uid", "affiliation", "mmsi", "track_num",
+})
 
 
 def track_to_sapient(track: dict, node_id: str = "") -> SapientMessage | None:
@@ -1224,6 +1252,16 @@ def track_to_sapient(track: dict, node_id: str = "") -> SapientMessage | None:
     if identifier:
         report.id = str(identifier)[:128]
 
+    # Doctrine: position, time, track id, identity/affiliation and source are never lost in a translation. SAPIENT has no field for the
+    # last three, so they ride as object_info entries; the decoder restores them (and a consumer that ignores them loses nothing else).
+    for info_type, value in (("efdi_uid", track.get("uid")), ("efdi_source", track.get("_src")), ("efdi_affiliation", track.get("affiliation"))):
+        if isinstance(value, str) and value.strip():
+            entry = report.object_info.add()
+            entry.type = info_type
+            entry.value = value[:256]
+
+    from protocols.vendors.random.dropped_fields import note
+    note("sapient", [key for key in track if key not in _SAPIENT_CARRIED])
     return message
 
 

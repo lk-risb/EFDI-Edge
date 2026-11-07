@@ -64,3 +64,19 @@ def test_json_dispatcher_labels_only_json():
         except ValueError:
             continue
         raise AssertionError(bad)
+
+
+def test_gate_stays_shut_until_the_first_signed_command_is_accepted(tmp_path):
+    counter = tmp_path / "edge-control.counter"
+    gate = bridge.EnrollGate(required=True, path=str(counter))
+    assert not gate.is_open(now=100.0)
+    counter.write_text("0")
+    assert not gate.is_open(now=102.0)             # a zero counter is not an accepted command
+    counter.write_text("7")
+    assert gate.is_open(now=104.0)
+    counter.unlink()
+    assert gate.is_open(now=200.0)                 # once open it stays open
+
+
+def test_gate_off_never_blocks(tmp_path):
+    assert bridge.EnrollGate(required=False, path=str(tmp_path / "none")).is_open()

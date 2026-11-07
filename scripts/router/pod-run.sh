@@ -21,16 +21,30 @@ if [ "$free_mb" -lt "$MIN_FREE_MB" ]; then
     exit 1
 fi
 
-# NetBird runs on the router itself; the pod only reads its interface, so it needs the host network.
-iface="${EFDI_NETBIRD_IFACE:-wt0}"
-ip -4 addr show "$iface" 2>/dev/null | grep -q 'inet ' \
-    || echo "warning: no NetBird interface '$iface' with an address on this router; install.sh in the pod will refuse to continue" >&2
+# Default: the pod shares the host network (NetBird runs on the router itself; the pod only reads its interface).
+# EFDI_POD_ISOLATED=1: the pod gets its own bridge and can reach nothing but what scripts/router/isolate-pod.sh allows; only the sensor
+# UDP port is published, on the LAN address given in EFDI_POD_UDP_BIND. Its traffic leaves through the router, so NetBird routes it.
+ISOLATED="${EFDI_POD_ISOLATED:-0}"
+if [ "$ISOLATED" = 1 ]; then
+    NET="${EFDI_POD_NET:-efdi-pod-net}"; SUBNET="${EFDI_POD_SUBNET:-172.31.77.0/24}"
+    UDP_BIND="${EFDI_POD_UDP_BIND:-}"; UDP_PORT="${EFDI_POD_UDP_PORT:-50000}"
+    [ -n "$UDP_BIND" ] || { echo "isolated mode needs EFDI_POD_UDP_BIND (the router's LAN address the sensors send to)" >&2; exit 1; }
+    docker network inspect "$NET" >/dev/null 2>&1 || docker network create --subnet "$SUBNET" "$NET" >/dev/null
+    NETWORK_ARGS="--network $NET -p $UDP_BIND:$UDP_PORT:$UDP_PORT/udp -e EFDI_NETWORK_ISOLATED=1"
+else
+    iface="${EFDI_NETBIRD_IFACE:-wt0}"
+    ip -4 addr show "$iface" 2>/dev/null | grep -q 'inet ' \
+        || echo "warning: no NetBird interface '$iface' with an address on this router; install.sh in the pod will refuse to continue" >&2
+    NETWORK_ARGS="--network host"
+fi
 
 if docker inspect "$NAME" >/dev/null 2>&1; then
     echo "replacing the existing container $NAME (volume $VOLUME is kept)"
     docker stop -t 30 "$NAME" >/dev/null 2>&1 || true   # SIGTERM first: the entrypoint stops the services gracefully
     docker rm -f "$NAME" >/dev/null
 fi
-docker run -d --name "$NAME" --network host --restart unless-stopped -v "$VOLUME:/home/efdi" "$IMAGE" >/dev/null
+# shellcheck disable=SC2086
+docker run -d --name "$NAME" $NETWORK_ARGS --restart unless-stopped -v "$VOLUME:/home/efdi" "$IMAGE" >/dev/null
+[ "$ISOLATED" = 1 ] && echo "isolated: now run  sh isolate-pod.sh --gateway-ip <gateway NetBird address> [--quic] [--ca IP] [--dns IP] --execute  as root"
 echo "pod $NAME is running ($(docker exec "$NAME" uname -m))"
 echo "next: docker exec -it $NAME bash   then: git clone https://github.com/lk-risb/EFDI-Edge.git && cd EFDI-Edge && scripts/install.sh"

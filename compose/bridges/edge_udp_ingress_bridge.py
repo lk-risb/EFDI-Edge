@@ -41,6 +41,32 @@ MAX_DATAGRAM = 65_535
 # datagram that cannot go out is dropped.
 BUFFER_SAMPLES = int(os.environ.get("EDGE_BUFFER_SAMPLES", "5000") or 0)
 
+# EDGE_REQUIRE_ENROLLED (default on): sensor data stays on this box until the gateway has said hello. A certificate alone is not enough to send: the
+# gateway must have listed this router (it then generates the ACL and starts its signed status polling), and the first command edge-control accepts from it
+# writes edge-control.counter. Until that file holds a counter, datagrams are dropped and counted, not published. 0 turns the gate off.
+REQUIRE_ENROLLED = os.environ.get("EDGE_REQUIRE_ENROLLED", "1") != "0"
+STATE_DIR = os.environ.get("POD_STATE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "control", "state"))
+ENROLLED_FILE = os.path.join(STATE_DIR, "edge-control.counter")        # the same file edge_control.py writes on every accepted command
+
+
+class EnrollGate:
+    """Open once the gateway's first signed command has been accepted. Checks the file at most once a second; stays open for good after that."""
+
+    def __init__(self, required: bool = REQUIRE_ENROLLED, path: str = ENROLLED_FILE):
+        self.required, self.path, self.dropped, self._open, self._checked = required, path, 0, not required, 0.0
+
+    def is_open(self, now: float | None = None) -> bool:
+        if self._open:
+            return True
+        now = time.time() if now is None else now
+        if now - self._checked >= 1.0:
+            self._checked = now
+            try:
+                self._open = int(open(self.path).read().strip() or 0) > 0
+            except (OSError, ValueError):
+                pass
+        return self._open
+
 
 def split_asterix_datagram(datagram: bytes) -> list[tuple[int, bytes]]:
     """Return ``(category, complete_frame)`` entries or reject the datagram."""
@@ -248,11 +274,15 @@ def run(args) -> None:
     router_zid = _router_zid(session)
     stats_publisher = session.declare_publisher("{}/_meta/streams".format(root), congestion_control=drop)
     last_report = 0.0
+    gate = EnrollGate()
+    if gate.required:
+        print("waiting for the gateway: datagrams are dropped until the first signed command is accepted ({})".format(ENROLLED_FILE), flush=True)
 
     def report_streams():
         nonlocal last_report
         last_report = time.time()
         report = {"router_zid": router_zid, "port": args.port, "at": last_report,
+                  "waiting_for_gateway": not gate.is_open(), "dropped_unenrolled": gate.dropped,
                   "streams": [{"label": label, "source": source, "datagrams": counts[0], "bytes": counts[1]}
                               for (label, source), counts in sorted(streams.items())[:STREAMS_MAX]]}
         stats_publisher.put(json.dumps(report, separators=(",", ":")).encode(), encoding=zenoh.Encoding.APPLICATION_JSON)
@@ -270,6 +300,11 @@ def run(args) -> None:
             if not source_allowed(source_ip, allowed_sources):
                 if args.verbose:
                     print("UDP rejected source", source_ip, flush=True)
+                continue
+            if not gate.is_open():
+                gate.dropped += 1
+                if gate.dropped == 1 or gate.dropped % 1000 == 0:
+                    print("not enrolled yet: dropped {} datagram(s) (EDGE_REQUIRE_ENROLLED)".format(gate.dropped), flush=True)
                 continue
             sequence += 1
             protocol, profile, routed = "unknown", "", []
