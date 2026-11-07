@@ -311,6 +311,8 @@ _NB_IP=$(ip addr show "$_NB_IFACE" 2>/dev/null | awk '/inet / {print $2}' | cut 
 
 if [ -n "$_NB_IP" ]; then
     ok "NetBird connected ($_NB_IP)"
+elif [ "${EFDI_NETWORK_ISOLATED:-0}" = 1 ]; then
+    ok "isolated pod network: NetBird runs on the host, the pod reaches it through the router"
 elif [ "$(zenoh_mode)" = native ]; then
     # The Debian pod shares the host's network; NetBird runs on the host (the Teltonika), not in this container.
     err "No NetBird interface '$_NB_IFACE' visible. Connect NetBird on the router itself and check the pod runs with --network host (another interface name: set EFDI_NETBIRD_IFACE)."
@@ -414,7 +416,7 @@ export NAMESPACE_PREFIX
 # listen only on the router's LAN address and accept only the sensor network (a /29 holds the router and up to 5 sensors).
 _udp_bind_default="$(env_value UDP_INGRESS_BIND)"
 _udp_allow_default="$(env_value UDP_INGRESS_ALLOW_SOURCE)"
-ask UDP_INGRESS_BIND "Address the UDP dump port listens on (the router's LAN address)" "${_udp_bind_default:-$(lan_bind)}"
+ask UDP_INGRESS_BIND "Address the UDP dump port listens on (the router's LAN address)" "${_udp_bind_default:-$([ "${EFDI_NETWORK_ISOLATED:-0}" = 1 ] && echo 0.0.0.0 || lan_bind)}"
 ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send to it (CIDR; the router's LAN is offered)" "${_udp_allow_default:-$(lan_network)}"
 [[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address)."
 [[ "$UDP_INGRESS_ALLOW_SOURCE" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?(,[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?)*$ ]] \

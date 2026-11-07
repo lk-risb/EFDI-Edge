@@ -12,15 +12,21 @@ from protocols.vendors.random.data_stats import record_out
 def source_track_to_message(message_class, track: dict):
     message = message_class()
     fields = message.DESCRIPTOR.fields_by_name
+    dropped = []
     for key, value in track.items():
         name = "timestamp" if key == "_ts" else "source" if key == "_src" else key
         if name not in fields or value is None:
+            if value is not None and name not in fields:
+                dropped.append(key)
             continue
         # Decoders emit richer values than the flat contract models (nested
         # dicts, out-of-range numbers) and repeated fields need extend(), not
         # assignment — _assign skips what will not fit rather than failing the
         # whole message. The JSON view still carries everything.
         _assign(message, fields[name], name, value)
+    if dropped:
+        from protocols.vendors.random.dropped_fields import note
+        note("proto:" + message.DESCRIPTOR.name, dropped)
     return message
 
 
