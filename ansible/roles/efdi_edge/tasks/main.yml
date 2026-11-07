@@ -31,11 +31,16 @@
     EFDI_STEP_TOKEN: "{{ vault_step_tokens[inventory_hostname] }}"
   no_log: true
 
+- name: Is EFDI-Edge already installed here?
+  ansible.builtin.stat:
+    path: "{{ efdi_repo_dir }}/compose/.env"
+  register: efdi_env_file
+
 - name: Install EFDI-Edge (unattended; skipped when already installed, set efdi_reinstall=true to run it again)
   ansible.builtin.command:
     argv: ["{{ efdi_repo_dir }}/scripts/install.sh"]
     chdir: "{{ efdi_repo_dir }}"
-    creates: "{{ omit if (efdi_reinstall | default(false) | bool) else efdi_repo_dir ~ '/compose/.env' }}"
+  when: (not efdi_env_file.stat.exists) or (efdi_reinstall | default(false) | bool)
   environment:
     EFDI_INSTALL_UNATTENDED: "1"
     EFDI_INSTALL_YES: "1"
@@ -49,8 +54,6 @@
     UDP_INGRESS_BIND: "{{ efdi_udp_bind }}"
     UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source }}"
     EFDI_STEP_CA_URL: "{{ efdi_step_ca_url }}"      # so cert-renewer renews the certificate by itself
-  register: efdi_install
-  changed_when: efdi_install.rc == 0
 
 - name: Tell update.sh where the gateway is (it fetches the Forgejo read credential from there; nothing secret is stored on the router)
   ansible.builtin.lineinfile:

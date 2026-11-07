@@ -15,9 +15,9 @@
 EFDI-Edge is a stripped-down sibling of the [parent EFDI project](https://github.com/lk-risb/EFDI):
 a Zenoh router plus a small local control plane, meant to be bolted onto a
 piece of sensor hardware in the field rather than run as a full fusion pod.
-It carries **no sensor bridges or C2 output layers**, and no protocol translators unless
-you switch on the optional `edge-translate` service (`EDGE_TRANSLATE=1`, ASTERIX to SAPIENT,
-JSON and protobuf, off by default) — the rest lives in the parent EFDI repo. It carries **no local WebUI** either —
+It carries **no sensor bridges or C2 output layers**. It **can translate protocols with the same code and mechanism
+as the gateway**: the `edge-translate` service (`EDGE_TRANSLATE=1`) runs the gateway's translators unchanged (today ASTERIX to SAPIENT,
+JSON and protobuf), chosen per router because of its CPU and memory, and the raw copy is always kept. It carries **no local WebUI** —
 this router is configured, updated, and restarted remotely by a central
 zenoh-gateway/SCOUT instance, over the same control plane described below.
 
@@ -141,7 +141,8 @@ curl -fsSL https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main/scripts/inst
 5. Write `compose/.env`, start `zenoh-router`, and start the local control
    plane via `start.sh --restore`.
 
-On a Teltonika RUTC50 (RutOS) this installer cannot run directly; the router runs one
+On a Linux machine (x86_64 or arm64, for example a Protectli Vault) this installer runs directly; the base device is not decided.
+On a Teltonika RUTC50 (RutOS) it cannot run directly; the router runs one
 Debian pod container that does. See `docs/05-teltonika-router.md`, and `docs/06-standing-up-an-edge-router.md` for the whole path (and `docs/07-vpn-to-vpn-bridge.md` for the VPN-to-VPN role of a router)
 from a new router to data flowing, with every command and the traps met so far.
 
@@ -170,11 +171,10 @@ EFDI-Edge is a fork-and-trim of the parent [EFDI](https://github.com/lk-risb/EFD
 project's own infrastructure scripts (`start.sh`, `install.sh`,
 `compose/control/*.py`, `scripts/pki/*.sh`) — same conventions, same
 service-launcher pattern, same PKI/enrollment mechanism, deliberately
-minus every protocol translator, sensor bridge, and C2 output layer. If
-this router ever needs to decode a sensor's wire protocol locally instead
-of relying on the parent pod, that capability should be ported over from
-the parent repo's `compose/protocols/vendors/` the same deliberate way —
-not reinvented.
+minus every sensor bridge and C2 output layer. Protocol translators are the
+parent's own modules, copied unchanged and kept identical
+(`tools/check-shared.sh`); a further translator is ported from the parent repo's
+`compose/protocols/vendors/` the same deliberate way — not reinvented.
 
 ---
 

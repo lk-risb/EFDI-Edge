@@ -30,7 +30,7 @@ ENV_FILE="$ROOT/compose/.env"
 COMPOSE_FILE="$ROOT/compose/docker-compose.yml"
 DB_CONTAINER="efdi-pod-zenoh-admin-db"
 # Paths under POD_STATE_DIR that are worth keeping; any that does not exist on this pod is skipped.
-ITEMS=(pki zenoh zenoh-test zenoh-backbone zenoh-admin zenoh-admin-data integrations certs)
+ITEMS=(pki zenoh zenoh-test zenoh-admin zenoh-admin-data integrations certs)
 EXCLUDES=(state/zenoh/rocksdb state/zenoh-test/rocksdb state/zenoh-admin/postgres)
 
 die() { echo "backup.sh: $*" >&2; exit 1; }
