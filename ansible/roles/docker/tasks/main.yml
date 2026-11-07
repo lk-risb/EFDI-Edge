@@ -11,9 +11,9 @@
     name: docker
     types: deb
     uris: https://download.docker.com/linux/debian
-    suites: "{{ ansible_distribution_release }}"
+    suites: "{{ ansible_facts['distribution_release'] }}"
     components: stable
-    architectures: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+    architectures: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
     signed_by: /etc/apt/keyrings/docker.asc
     state: present
 
@@ -37,3 +37,7 @@
     name: "{{ ansible_user }}"
     groups: docker
     append: true
+
+# The group change only reaches a new login: drop the open SSH connection so the next task (the installer) can use Docker without sudo.
+- name: Start a fresh connection so the new Docker group applies
+  ansible.builtin.meta: reset_connection

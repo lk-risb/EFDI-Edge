@@ -7,9 +7,9 @@ One inventory file, one command. Debian machines (x86 or ARM 64-bit) with SSH an
 cd ansible
 uv tool install ansible-core            # or: pipx install ansible-core
 cp inventory/hosts.example.yml inventory/hosts.yml           # one line per router; names end in -edge
-cp group_vars/edges/vault.example.yml group_vars/edges/vault.yml
+cp inventory/group_vars/edges/vault.example.yml inventory/group_vars/edges/vault.yml
 ```
-Fill in `vault.yml` (NetBird setup key, a read-only Forgejo token), then `ansible-vault encrypt group_vars/edges/vault.yml`. Check the two lines marked "check" in `group_vars/edges/main.yml` (gateway WebUI URL, NetBird management URL).
+Fill in `vault.yml` (NetBird setup key, a read-only Forgejo token), then `ansible-vault encrypt inventory/group_vars/edges/vault.yml`. Check the two lines marked "check" in `inventory/group_vars/edges/main.yml` (gateway WebUI URL, NetBird management URL).
 
 ## For each batch of routers
 1. **Tokens (the CA holder, on `ca1`).** Put the batch's names in a file, then:
@@ -28,6 +28,9 @@ Fill in `vault.yml` (NetBird setup key, a read-only Forgejo token), then `ansibl
 
 ## What it does, per router
 System update and upgrade, base packages, hostname, clock sync (chrony), NetBird join, Docker, checkout of EFDI-Edge (the token goes in an HTTP header through the environment, never in a URL or process list), the **certificate from the step-ca with that router's own token** (the private key is made on the router and never leaves; `cert-renewer` renews it), the unattended installer, and checks (NetBird address, clock in sync, containers up).
+
+## Layout note
+Shared settings are in `inventory/group_vars/` on purpose: Ansible reads `group_vars` only from beside the inventory file or the playbook, not from the project root (found when the pack was first run on a VM, 2026-11-06).
 
 ## Rules
 - Secrets only in the vault; every task that touches one has `no_log`. The playbooks never ask for or store the provisioner password.

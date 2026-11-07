@@ -57,5 +57,19 @@ compose/generated.*
 
 # Ansible: real inventory and plain secrets never go in git
 ansible/inventory/hosts.yml
-ansible/group_vars/edges/vault.yml
+ansible/inventory/group_vars/edges/vault.yml
 ansible/.vault-pass
+
+# Agent files and folders (local only, never committed)
+CLAUDE.md
+AGENTS.md
+CODEX.md
+GEMINI.md
+.claude/
+.codex/
+.remember/
+.cursor/
+.gemini/
+.agents/
+.ai/
+.mcp.json

@@ -223,7 +223,7 @@ def _assign(message, descriptor, key: str, value) -> None:
 #
 #   {prefix}/{pod}/{domain}/{source}/{affiliation}/{entity}/{type}/{id}
 #
-# JSON is the canonical working view and sits on the bare key (the backbone admits only keys ending /tracks/v1); SAPIENT is the
+# JSON is the canonical working view and sits on the bare key (a federated network may admit only keys ending /tracks/v1); SAPIENT is the
 # exchange contract with partners. Every view hangs off the same object path and all are named, so nothing is implicit:
 #   .../{id}/sapient  SapientMessage       (BSI Flex 335 v2) — the exchange contract
 #   .../{id}/json     flat JSON (on the bare key)
