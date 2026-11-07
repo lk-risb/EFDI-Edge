@@ -52,7 +52,7 @@ def source_track_to_message(message_class, track: dict):
 #   .../aircraft/sapient/tracks    BSI Flex 335 v2, the interop standard
 #   .../aircraft/proto/tracks      EFDI's own protobuf, full per-protocol detail
 #   .../aircraft/native/tracks     original wire bytes, nothing lost
-_FORMATS = ("json", "sapient", "proto", "raw")
+_FORMATS = ("json", "sapient", "proto", "raw", "asterix")
 
 
 _VERSION_TAIL = "tracks/v1"
@@ -239,7 +239,7 @@ def _assign(message, descriptor, key: str, value) -> None:
 # `type` and `id` are per-OBJECT, so the key can only be built once the track is
 # in hand. Publishers pass the semantic prefix up to {entity}; this appends the
 # tail, in one place rather than at all 26 publish sites.
-_LEGACY_TAIL = ("json", "sapient", "proto", "raw", "native", "tracks", "status",
+_LEGACY_TAIL = ("json", "sapient", "proto", "raw", "asterix", "native", "tracks", "status",
                 "alerts", "features", "routes", "observations")
 
 # Order matters: the FIRST match becomes the object's key for its lifetime.
@@ -360,6 +360,32 @@ def publish_dual(
         return
     session.put(dual_topic(key), payload, encoding=proto_encoding(message, zenoh))
     record_out("egress-proto", len(payload))
+    publish_asterix(session, key, track, zenoh)
+
+
+# Air tracks also go out as ASTERIX CAT 062 (system track), the common format the project managers name for air tracks. It carries
+# position, altitude, time, velocity, callsign, squawk and the 12-bit track number; it has no slot for uid, affiliation or source, so it is a
+# view for partners that speak ASTERIX, not the working view (the JSON view keeps everything). EFDI_ASTERIX_VIEW=0 turns it off.
+_ASTERIX_CARRIED = frozenset({"lat_deg", "lon_deg", "geo_alt_m", "speed_ms", "heading_deg", "vertical_rate_ms", "callsign", "squawk",
+                              "track_num", "tod_s", "sac", "sic"})
+
+
+def publish_asterix(session, key: str, track: dict, zenoh) -> None:
+    import os
+    if os.environ.get("EFDI_ASTERIX_VIEW", "1") == "0" or "/air/" not in key:
+        return
+    try:
+        from protocols.vendors.asterix.cat import encode_cat062
+        payload = encode_cat062([track], int(os.environ.get("ASTERIX_OUT_SAC", "0")), int(os.environ.get("ASTERIX_OUT_SIC", "0")))
+    except Exception as exc:  # noqa: BLE001 — never break the other views
+        print("asterix view failed for {}: {}".format(key, exc), flush=True)
+        return
+    if not payload:
+        return              # no usable track number (CAT 062 holds 12 bits) or position: nothing to publish
+    from protocols.vendors.random.dropped_fields import note
+    note("asterix-cat062", [k for k in track if k not in _ASTERIX_CARRIED])
+    session.put(view_key(key, "asterix"), payload, encoding=zenoh.Encoding.APPLICATION_OCTET_STREAM)
+    record_out("egress-asterix", len(payload))
 
 
 def publish_collection(
