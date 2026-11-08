@@ -40,6 +40,9 @@ MAX_DATAGRAM = 65_535
 # cut it covers is N divided by the datagram rate (5000 at 50 datagrams/s is 100 s), and a restart of the pod empties it. 0 gives the plain publisher, where a
 # datagram that cannot go out is dropped.
 BUFFER_SAMPLES = int(os.environ.get("EDGE_BUFFER_SAMPLES", "5000") or 0)
+# EDGE_BUFFER_MAX_DATAGRAM (default 4096): the cache counts samples, not bytes, so 5000 samples of 64 KiB would be 320 MB on a small router. A sample larger
+# than this goes out on a plain publisher instead: it still reaches the gateway, it is just not kept for recovery. Worst case per topic: samples x this.
+BUFFER_MAX_DATAGRAM = int(os.environ.get("EDGE_BUFFER_MAX_DATAGRAM", "4096") or 0)
 
 # EDGE_REQUIRE_ENROLLED (default on): sensor data stays on this box until the gateway has said hello. A certificate alone is not enough to send: the
 # gateway must have listed this router (it then generates the ACL and starts its signed status polling), and the first command edge-control accepts from it
@@ -218,14 +221,40 @@ STREAMS_REPORT_S = 10                                 # seconds between stream r
 STREAMS_MAX = 32                                      # distinct (label, source) pairs kept, so a spoofed-source flood cannot grow this
 
 
-def declare_publisher(session, key: str, congestion_control):
-    """A plain publisher, or with EDGE_BUFFER_SAMPLES an advanced one with a bounded cache and missed-sample detection (memory: N samples per key)."""
-    if BUFFER_SAMPLES <= 0:
+def _declare(session, key: str, congestion_control, buffered: bool):
+    if not buffered:
         return session.declare_publisher(key, congestion_control=congestion_control)
     import zenoh.ext
     return zenoh.ext.declare_advanced_publisher(
         session, key, congestion_control=congestion_control, cache=zenoh.ext.CacheConfig(max_samples=BUFFER_SAMPLES),
         sample_miss_detection=zenoh.ext.MissDetectionConfig(heartbeat=2.0), publisher_detection=True)
+
+
+class _Publisher:
+    """Buffered (advanced, bounded cache) for samples up to BUFFER_MAX_DATAGRAM bytes, plain for larger ones (memory: N samples of at most that size per key)."""
+
+    def __init__(self, session, key: str, congestion_control):
+        self._session, self._key, self._cc, self._plain = session, key, congestion_control, None
+        self._buffered = _declare(session, key, congestion_control, True)
+
+    def put(self, payload, **kwargs):
+        if BUFFER_MAX_DATAGRAM and len(payload) > BUFFER_MAX_DATAGRAM:
+            if self._plain is None:
+                self._plain = _declare(self._session, self._key, self._cc, False)
+            return self._plain.put(payload, **kwargs)
+        return self._buffered.put(payload, **kwargs)
+
+    def undeclare(self):
+        for p in (self._buffered, self._plain):
+            if p is not None:
+                p.undeclare()
+
+
+def declare_publisher(session, key: str, congestion_control):
+    """A plain publisher, or with EDGE_BUFFER_SAMPLES a buffered one with a bounded cache and missed-sample detection (see _Publisher)."""
+    if BUFFER_SAMPLES <= 0:
+        return _declare(session, key, congestion_control, False)
+    return _Publisher(session, key, congestion_control)
 
 
 def _router_zid(session):

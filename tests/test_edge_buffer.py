@@ -81,3 +81,21 @@ def test_buffering_is_on_by_default(monkeypatch):
     assert importlib.reload(bridge).BUFFER_SAMPLES == 0
     monkeypatch.delenv("EDGE_BUFFER_SAMPLES", raising=False)
     importlib.reload(bridge)
+
+
+def test_a_sample_over_the_size_limit_goes_out_but_is_not_kept(fabric, monkeypatch):
+    monkeypatch.setattr(bridge, "BUFFER_SAMPLES", 5)
+    monkeypatch.setattr(bridge, "BUFFER_MAX_DATAGRAM", 100)
+    edge = fabric()
+    live = fabric()
+    seen = []
+    sub = live.declare_subscriber("TEST/big", lambda s: seen.append(len(bytes(s.payload))))
+    time.sleep(1.0)
+    publisher = bridge.declare_publisher(edge, "TEST/big", zenoh.CongestionControl.DROP)
+    publisher.put(b"s" * 50)
+    publisher.put(b"L" * 5000)                    # too big for the cache
+    time.sleep(0.8)
+    assert sorted(seen) == [50, 5000]            # both reached a live subscriber
+    assert _late_subscriber(fabric(), "TEST/big") == [b"s" * 50]      # only the small one was kept for recovery
+    publisher.undeclare()
+    sub.undeclare()
