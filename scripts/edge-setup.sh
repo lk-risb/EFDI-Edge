@@ -1,6 +1,6 @@
 #!/bin/sh
 # edge-setup.sh — the first step on any machine that is to become an EFDI-Edge router. Plain sh, so it runs on RutOS/OpenWrt, Alpine,
-# Debian and the rest (curl -fsSL <raw url>/scripts/edge-setup.sh | sh also works: questions are read from the terminal).
+# Debian and the rest (curl -fsSL --retry 3 --retry-delay 2 <raw url>/scripts/edge-setup.sh | sh also works: questions are read from the terminal).
 #
 # It asks four things first, offering what it detected, because the next steps differ:
 #   1. the CPU: x86 (amd64) or ARM 64-bit. The pod image and zenohd are built for the CPU they run on, so this must be what the machine is.
@@ -104,7 +104,7 @@ run_vpn_bridge() {   # the VPN-to-VPN role: the bridge script does the rest (it 
     else
         bridge_script="$(mktemp)"
         if command -v wget >/dev/null 2>&1; then wget -qO "$bridge_script" "$RAW_URL/scripts/router/vpn-bridge.sh"
-        elif command -v curl >/dev/null 2>&1; then curl -fsSL -o "$bridge_script" "$RAW_URL/scripts/router/vpn-bridge.sh"
+        elif command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 --retry-delay 2 -o "$bridge_script" "$RAW_URL/scripts/router/vpn-bridge.sh"
         else die "neither wget nor curl is available to download scripts/router/vpn-bridge.sh"; fi
     fi
     say "Handing over to scripts/router/vpn-bridge.sh"
@@ -202,7 +202,7 @@ trap 'rm -r "$ctx"' EXIT
 fetch() {   # fetch <path in the repository> <file>
     if [ -n "$REPO" ] && [ -f "$REPO/$1" ]; then cp "$REPO/$1" "$2"
     elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$RAW_URL/$1"
-    elif command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$RAW_URL/$1"
+    elif command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 --retry-delay 2 -o "$2" "$RAW_URL/$1"
     else die "neither wget nor curl is available to download $1"; fi
 }
 if [ "$DRY" = 1 ]; then

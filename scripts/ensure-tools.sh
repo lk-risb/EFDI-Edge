@@ -33,7 +33,7 @@ install_gitleaks() {
     [[ -n "$version" && -n "$sha" ]] || { echo "gitleaks: version or checksum missing in the Dockerfile" >&2; return 1; }
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' RETURN
-    curl -fsSL -o "$tmp/gitleaks.tgz" \
+    curl -fsSL --retry 3 --retry-delay 2 -o "$tmp/gitleaks.tgz" \
         "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_${garch}.tar.gz" \
         || { echo "gitleaks: download failed (internet needed)" >&2; return 1; }
     echo "${sha}  $tmp/gitleaks.tgz" | sha256sum -c - >/dev/null 2>&1 \

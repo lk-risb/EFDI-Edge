@@ -289,7 +289,7 @@ trap 'rm -r "$ctx"' EXIT
 fetch() {
     if [ -n "$REPO" ] && [ -f "$REPO/$1" ]; then cp "$REPO/$1" "$2"
     elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$RAW_URL/$1"
-    elif command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$RAW_URL/$1"
+    elif command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 --retry-delay 2 -o "$2" "$RAW_URL/$1"
     else die "neither wget nor curl is available to download $1"; fi
 }
 if [ "$DRY" = 1 ]; then
