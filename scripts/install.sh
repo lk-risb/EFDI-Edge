@@ -244,7 +244,7 @@ if ! command -v docker &>/dev/null; then
             _docker_apt_distro="debian"
             [ "$DISTRO_ID" = "ubuntu" ] && _docker_apt_distro="ubuntu"
             sudo install -m 0755 -d /etc/apt/keyrings
-            sudo curl -fsSL "https://download.docker.com/linux/${_docker_apt_distro}/gpg" -o /etc/apt/keyrings/docker.asc
+            sudo curl -fsSL --retry 3 --retry-delay 2 "https://download.docker.com/linux/${_docker_apt_distro}/gpg" -o /etc/apt/keyrings/docker.asc
             sudo chmod a+r /etc/apt/keyrings/docker.asc
             echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${_docker_apt_distro} $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
                 | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
@@ -337,7 +337,7 @@ else
                     sudo rm -rf /etc/netbird /var/lib/netbird
                 fi
                 info "Installing NetBird…"
-                curl -fsSL https://pkgs.netbird.io/install.sh | sh
+                curl -fsSL --retry 3 --retry-delay 2 https://pkgs.netbird.io/install.sh | sh
                 info "Connecting to NetBird…"
                 _NB_UP_ARGS=(up --setup-key="$NETBIRD_SETUP_KEY")
                 [ -n "$NETBIRD_MGMT_URL" ] && _NB_UP_ARGS+=(--management-url="$NETBIRD_MGMT_URL")

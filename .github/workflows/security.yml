@@ -6,8 +6,7 @@ name: security
 #                 on demand, and is not a required check: a red run is a ticket, not a reason to stop shipping.
 
 on:
-  push:
-    branches: [main]
+  push:                       # every branch: a secret pushed to a feature branch is leaked before any pull request exists
   pull_request:
     branches: [main]
   schedule:
