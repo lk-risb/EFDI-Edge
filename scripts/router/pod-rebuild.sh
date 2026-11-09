@@ -17,7 +17,7 @@ die() { echo "pod-rebuild: $*" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || die "docker not found"
 [ -f "$HERE/pod-run.sh" ] || die "pod-run.sh must be in the same directory as this script ($HERE)"
 [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo false)" = true ] \
-    || die "the pod $NAME is not running: the build context is read out of it (or build by hand: docs/05-teltonika-router.md)"
+    || die "the pod $NAME is not running: the build context is read out of it (or build by hand: docs/05-edge-hardware.md)"
 docker exec "$NAME" test -f "$CONTEXT_DIR/Dockerfile" || die "no Dockerfile in $CONTEXT_DIR inside the pod: git pull there first"
 
 old_id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"

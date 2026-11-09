@@ -239,7 +239,7 @@ if [ "$old_head" != "$(git rev-parse HEAD)" ]; then
     cleanup_stale_pycache "$old_head" HEAD
     cleanup_stale_service_state "$old_head" HEAD "$POD_STATE_DIR"
     if ! git diff --quiet "$old_head" HEAD -- docker/pod; then
-        warn "docker/pod/ changed: the pod image is built outside the pod, so this update cannot apply it. On the router's shell run: sh pod-rebuild.sh (docs/05-teltonika-router.md, 'Rebuilding the image later')"
+        warn "docker/pod/ changed: the pod image is built outside the pod, so this update cannot apply it. On the router's shell run: sh pod-rebuild.sh (docs/05-edge-hardware.md, 'Rebuilding the image later')"
     fi
     if ! git diff --quiet "$old_head" HEAD -- update.sh; then
         info "update.sh changed — restarting from the updated version"
