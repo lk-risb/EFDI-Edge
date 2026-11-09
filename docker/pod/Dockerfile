@@ -1,6 +1,6 @@
 # EFDI-Edge "pod" image: a Debian 13 userland (amd64 or arm64) that runs the unchanged Edge scripts with the Zenoh router as the
 # native zenohd binary (no Docker inside). Built for a Teltonika RUTC50, where the one container runs with --network host and
-# the repo and its state live on a volume mounted at /home/efdi. See docs/05-teltonika-router.md.
+# the repo and its state live on a volume mounted at /home/efdi. See docs/05-edge-hardware.md.
 #
 # The architecture comes from dpkg, so the classic `docker build` (no BuildKit, as on RutOS) works too:
 #   docker build -t efdi-edge-pod:1.9.0 docker/pod

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Create (or recreate) the EFDI-Edge pod container on a Teltonika RUTC50. Plain sh: RutOS has no bash.
-#   sh pod-run.sh [image]          default image: efdi-edge-pod:1.9.0 (build or load it first, see docs/05-teltonika-router.md)
+#   sh pod-run.sh [image]          default image: efdi-edge-pod:1.9.0 (build or load it first, see docs/05-edge-hardware.md)
 # Safe to re-run: the container is replaced, the /home/efdi volume (repo, certificates, state) is kept.
 set -eu
 IMAGE="${1:-efdi-edge-pod:1.9.0}"

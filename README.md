@@ -141,9 +141,9 @@ curl -fsSL https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main/scripts/inst
 5. Write `compose/.env`, start `zenoh-router`, and start the local control
    plane via `start.sh --restore`.
 
-On a Linux machine (x86_64 or arm64, for example a Protectli Vault) this installer runs directly; the base device is not decided.
-On a Teltonika RUTC50 (RutOS) it cannot run directly; the router runs one
-Debian pod container that does. See `docs/05-teltonika-router.md`, and `docs/06-standing-up-an-edge-router.md` for the whole path (and `docs/07-vpn-to-vpn-bridge.md` for the VPN-to-VPN role of a router)
+On a general Linux machine (x86_64 or arm64: a Raspberry Pi on a 64-bit OS, a Zima board, a small laptop, a Protectli Vault, a VM) this installer runs directly; the base device is not decided.
+On a router OS without `apt`/`bash` (for example Teltonika RutOS on a RUTC50) it cannot run directly; the router runs one
+Debian pod container that does. See `docs/05-edge-hardware.md`, and `docs/06-standing-up-an-edge-router.md` for the whole path (and `docs/07-vpn-to-vpn-bridge.md` for the VPN-to-VPN role of a router)
 from a new router to data flowing, with every command and the traps met so far.
 
 See `docs/03-bootstrap-and-install.md` for the full walkthrough (every
