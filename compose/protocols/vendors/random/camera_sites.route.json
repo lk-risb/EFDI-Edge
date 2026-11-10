@@ -1,0 +1,8 @@
+{
+  "name": "camera_sites",
+  "protocol": "protocols.vendors.random.camera_sites",
+  "input": "{root}/raw/ingest/**",
+  "origin": "key",
+  "output": "{root}/land/ingest/neutral/sensor",
+  "message": "protocols.vendors.random.proto.normalized_track_pb2:NormalizedTrack"
+}

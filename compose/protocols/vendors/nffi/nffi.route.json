@@ -1,0 +1,12 @@
+{
+  "name": "nffi",
+  "protocol": "protocols.vendors.nffi.nffi",
+  "input": "{root}/raw/nffi/*",
+  "input_env": "NFFI_INPUT_TOPIC",
+  "origin": "key",
+  "output": "{root}/{domain}/nato/c2/friendly/unit",
+  "stages": [
+    "own_force"
+  ],
+  "message": "protocols.vendors.random.proto.nffi_pb2:NffiTrack"
+}

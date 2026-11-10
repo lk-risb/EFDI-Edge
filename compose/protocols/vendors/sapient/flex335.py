@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SAPIENT FLEX 335 v2 TCP bridge and map-ready message decoder.
+"""SAPIENT FLEX 335 v2 decoder and encoders (pure: no socket, no Zenoh, no keys; the I/O is translator/sapient_io.py).
 
 The official SAPIENT protobuf schema contains many tasking and management
 messages.  EFDI only needs the common envelope, registration/status metadata,
@@ -12,26 +12,16 @@ Reference schema: https://github.com/dstl/SAPIENT-Proto-Files
 
 from __future__ import annotations
 
-import argparse
 from collections import OrderedDict
 from dataclasses import dataclass, field
-import ipaddress
-import json
 import math
 import os
-import socket
+import platform
 import struct
 import time
 from typing import Iterator
 import uuid
 
-from namespace_prefix import topic_root
-from protocols.vendors.random.gateway import ZError, open_session, publish_dual, publish_native, subscribe
-from protocols.vendors.random.track_views import (
-    native_topic,
-    semantic_topic,
-)
-from protocols.vendors.random.proto.flex335_pb2 import SapientFlex335Track
 
 # Outbound (EFDI -> SAPIENT) encoders live in this same file, alongside the
 # inbound decoder above — one file per protocol, both directions. Encoding
@@ -39,19 +29,12 @@ from protocols.vendors.random.proto.flex335_pb2 import SapientFlex335Track
 # (Apache-2.0, see docs/08-integrations.md "Vendored third-party schemas"), not a
 # local approximation, so the output is interoperable with real SAPIENT
 # systems.
-from sapient_msg.bsi_flex_335_v2_0.alert_ack_pb2 import AlertAck
-from sapient_msg.bsi_flex_335_v2_0.alert_pb2 import Alert
-from sapient_msg.bsi_flex_335_v2_0.detection_report_pb2 import DetectionReport
 from sapient_msg.bsi_flex_335_v2_0.location_pb2 import (
     LocationCoordinateSystem,
     LocationDatum,
 )
-from sapient_msg.bsi_flex_335_v2_0.registration_ack_pb2 import RegistrationAck
-from sapient_msg.bsi_flex_335_v2_0.registration_pb2 import Registration
 from sapient_msg.bsi_flex_335_v2_0.sapient_message_pb2 import SapientMessage
 from sapient_msg.bsi_flex_335_v2_0.status_report_pb2 import StatusReport
-from sapient_msg.bsi_flex_335_v2_0.task_ack_pb2 import TaskAck
-from sapient_msg.bsi_flex_335_v2_0.task_pb2 import Task
 
 
 MAX_FRAME_BYTES = 1_048_576
@@ -480,9 +463,10 @@ def _modality(track: dict) -> str:
     return str(types[0]) if types else "unknown"
 
 
-def topic_for_track(topic_root: str, track: dict) -> str:
+def hints_for_track(track: dict) -> dict:
+    """What a decoded track says about where it belongs (domain, modality, affiliation, entity). The translator route turns it into a key."""
     if track.get("sapient_message_type") == "status_report":
-        return "{}/land/sapient/{}/neutral/sensor".format(topic_root, _modality(track))
+        return {"domain": "land", "modality": _modality(track), "affiliation": "neutral", "entity": "sensor"}
 
     object_class = _clean_class(str(track.get("sapient_class") or "unknown"))
     if any(token in object_class for token in ("drone", "uas", "uav", "quadcopter")):
@@ -499,18 +483,8 @@ def topic_for_track(topic_root: str, track: dict) -> str:
         domain, entity = "land", "sensor"
     else:
         domain, entity = "air", "aircraft"
-    return "{}/{}/sapient/{}/unknown/{}".format(
-        topic_root, domain, _modality(track), entity)
+    return {"domain": domain, "modality": _modality(track), "affiliation": "unknown", "entity": entity}
 
-
-def topic_for_frame(track_topic: str) -> str:
-    """Deprecated alias for native_topic().
-
-    Kept so existing callers keep working after the egress topics were renamed
-    from numbered versions to named formats (.../json, /sapient, /proto,
-    /native). The verbatim SapientMessage now rides the /native sibling.
-    """
-    return native_topic(track_topic)
 
 class SapientDecoder:
     def __init__(self):
@@ -1087,7 +1061,7 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # that has not set one gets a stable per-process fallback so output is still
 # well-formed rather than empty.
 # Stable per host, so every Core process on this gateway sends the same node id (a random one per process could not be recognised as ours).
-_NODE_ID = os.environ.get("SAPIENT_NODE_ID", "") or str(uuid.uuid5(uuid.NAMESPACE_DNS, "efdi-sapient." + socket.gethostname()))
+_NODE_ID = os.environ.get("SAPIENT_NODE_ID", "") or str(uuid.uuid5(uuid.NAMESPACE_DNS, "efdi-sapient." + platform.node()))
 
 
 def _trusted_nodes() -> set[str]:
@@ -1263,34 +1237,6 @@ def track_to_sapient(track: dict, node_id: str = "") -> SapientMessage | None:
     from protocols.vendors.random.dropped_fields import note
     note("sapient", [key for key in track if key not in _SAPIENT_CARRIED])
     return message
-
-
-def sapient_topic(topic: str) -> str:
-    """SAPIENT view of an object key (.../{id} -> .../{id}/sapient/tracks/v1).
-
-    Named like every other view so no format is implicit — a consumer reading
-    the key always knows what the bytes are — and versioned like every other
-    view so the goat boundary admits it.
-    """
-    from protocols.vendors.random.track_views import view_key
-    return view_key(topic, "sapient")
-
-
-def publish_sapient(session, topic: str, track: dict, zenoh, node_id: str = "") -> None:
-    """Publish the SAPIENT view of a track. Best-effort, like the other tiers:
-    a conversion failure must never take down the JSON or protobuf legs."""
-    try:
-        message = track_to_sapient(track, node_id=node_id)
-        if message is None:
-            return
-        payload = message.SerializeToString()
-    except Exception as exc:  # noqa: BLE001 — never break the other tiers
-        print("sapient encode failed for {}: {}".format(topic, exc), flush=True)
-        return
-    from protocols.vendors.random.data_stats import record_out
-    from protocols.vendors.random.track_views import proto_encoding
-    session.put(sapient_topic(topic), payload, encoding=proto_encoding(message, zenoh))
-    record_out("egress-sapient", len(payload))
 
 
 def _envelope(node_id: str = "") -> SapientMessage:
@@ -1486,23 +1432,20 @@ def task_to_sapient(
     return message
 
 
-def recv_exact(sock, size: int) -> bytes:
-    chunks = bytearray()
-    while len(chunks) < size:
-        chunk = sock.recv(size - len(chunks))
-        if not chunk:
-            raise EOFError("SAPIENT connection closed")
-        chunks.extend(chunk)
-    return bytes(chunks)
-
-
-def iter_frames(sock, max_frame_bytes: int = MAX_FRAME_BYTES):
-    """Yield FLEX 335 protobuf frames (32-bit little-endian byte length)."""
-    while True:
-        length = struct.unpack("<I", recv_exact(sock, 4))[0]
+def split_frames(buffer: bytearray, max_frame_bytes: int = MAX_FRAME_BYTES) -> list[bytes]:
+    """Take every complete FLEX 335 frame (32-bit little-endian byte length, then the SapientMessage) off the front of `buffer` and return them;
+    an incomplete tail stays in the buffer. A length of 0 or over the limit is skipped one byte at a time (resynchronise)."""
+    frames = []
+    while len(buffer) >= 4:
+        length = struct.unpack_from("<I", buffer, 0)[0]
         if length == 0 or length > max_frame_bytes:
-            raise ValueError("invalid SAPIENT frame length: {}".format(length))
-        yield recv_exact(sock, length)
+            del buffer[0]
+            continue
+        if len(buffer) < length + 4:
+            break
+        frames.append(bytes(buffer[4:4 + length]))
+        del buffer[:4 + length]
+    return frames
 
 
 def _encode_varint(value: int) -> bytes:
@@ -1538,219 +1481,30 @@ def registration_ack(bridge_node_id: str, destination_id: str, accepted: bool = 
     return struct.pack("<I", len(envelope)) + envelope
 
 
-# ---------------------------------------------------------------------------
-# TCP / Zenoh bridge runtime
-# ---------------------------------------------------------------------------
+class _RouteDecoder:
+    """The decoder the translator uses (one per connection, or one for a Zenoh raw stream). A Registration is answered: the reply bytes come back
+    as a `reply` event, and the translator sends them on the connection the frame came from, if there is one."""
 
-TOPIC_ROOT = topic_root()
-RECONNECT_S = 5
+    def __init__(self, options: dict) -> None:
+        self.inner = SapientDecoder()
+        self.node_id = options.get("node_id") or str(uuid.uuid5(uuid.NAMESPACE_URL, "efdi:sapient:" + options.get("namespace", "")))
+        uuid.UUID(self.node_id)                 # a node id is a UUID
 
-
-def _allowed(peer: str, rules: list[str]) -> bool:
-    if not rules:
-        return peer in {"127.0.0.1", "::1"}
-    address = ipaddress.ip_address(peer)
-    for rule in rules:
-        try:
-            if address in ipaddress.ip_network(rule, strict=False):
-                return True
-        except ValueError:
-            continue
-    return False
-
-
-def _publish(session, decoder: SapientDecoder, frame: bytes, verbose: bool, sock=None, bridge_id=""):
-    event = decoder.decode(frame)
-    if event.kind == "registration" and sock is not None:
-        sock.sendall(registration_ack(bridge_id, event.node_id))
-        print("SAPIENT registered node {}".format(event.node_id), flush=True)
-    if event.warning:
-        print("SAPIENT ignored {} from {}: {}".format(event.kind, event.node_id, event.warning), flush=True)
-        return
-    if event.track is None:
-        return
-    topic = topic_for_track(TOPIC_ROOT, event.track)
-    # /sapient, /json and /proto views on this object's key.
-    publish_dual(session, topic, event.track, SapientFlex335Track)
-    # /raw carries the original BSI Flex 335 v2 SapientMessage. `frame` is the
-    # bare message — both ingress paths strip the 32-bit little-endian length
-    # prefix before this point (iter_frames, and the --zenoh-raw reassembler) —
-    # so it is republished verbatim: no re-encode, no field loss, and no
-    # dependency on the locally-modelled subset above. Built from the SAME
-    # object key publish_dual uses, so all four views sit together.
-    publish_native(session, native_topic(semantic_topic(topic, event.track)),
-                   frame, "sapient",
-                   profile="bsi-flex-335-v2", content_type="application/protobuf")
-    if verbose:
-        print(
-            "SAPIENT {} {} -> {} lat={} lon={}".format(
-                event.kind,
-                event.track.get("callsign", event.node_id),
-                topic,
-                event.track.get("lat_deg"),
-                event.track.get("lon_deg"),
-            ),
-            flush=True,
-        )
+    def decode(self, frame: bytes, origin: str = "") -> list[tuple[dict, dict]]:
+        event = self.inner.decode(frame)
+        out: list[tuple[dict, dict]] = []
+        if event.kind == "registration":
+            out.append(({"bytes": registration_ack(self.node_id, event.node_id)}, {"event": "reply"}))
+        if event.warning:
+            print("SAPIENT ignored {} from {}: {}".format(event.kind, event.node_id, event.warning), flush=True)
+            return out
+        if event.track is not None:
+            out.append((event.track, dict(hints_for_track(event.track), event="track")))
+        return out
 
 
-def _consume(sock, session, decoder, args, acknowledge=False):
-    for frame in iter_frames(sock):
-        _publish(
-            session,
-            decoder,
-            frame,
-            args.verbose,
-            sock=sock if acknowledge else None,
-            bridge_id=args.node_id,
-        )
+def new_decoder(options: dict | None = None) -> _RouteDecoder:
+    return _RouteDecoder(options or {})
 
 
-def _connect_loop(session, args):
-    decoder = SapientDecoder()
-    while True:
-        sock = None
-        try:
-            print("Connecting to SAPIENT {}:{}...".format(args.host, args.port), flush=True)
-            sock = socket.create_connection((args.host, args.port), timeout=10)
-            sock.settimeout(args.timeout)
-            print("SAPIENT connected", flush=True)
-            _consume(sock, session, decoder, args)
-        except (EOFError, OSError, TimeoutError, ValueError) as exc:
-            print("SAPIENT connection error: {} - retry in {}s".format(exc, RECONNECT_S), flush=True)
-            time.sleep(RECONNECT_S)
-        finally:
-            if sock is not None:
-                sock.close()
-
-
-def _listen_loop(session, args):
-    rules = []
-    for value in args.allow_peer:
-        rules.extend(item.strip() for item in value.split(",") if item.strip())
-    server = socket.socket(socket.AF_INET6 if ":" in args.bind else socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind((args.bind, args.listen))
-    server.listen(16)
-    print("SAPIENT listener on {}:{}".format(args.bind, args.listen), flush=True)
-    while True:
-        conn, address = server.accept()
-        peer = address[0]
-        if not _allowed(peer, rules):
-            print("SAPIENT rejected unapproved peer {}".format(peer), flush=True)
-            conn.close()
-            continue
-        print("SAPIENT connected from {}".format(peer), flush=True)
-        conn.settimeout(args.timeout)
-        try:
-            _consume(conn, session, SapientDecoder(), args, acknowledge=not args.no_ack)
-        except (EOFError, OSError, TimeoutError, ValueError) as exc:
-            if args.verbose:
-                print("SAPIENT peer {} disconnected: {}".format(peer, exc), flush=True)
-        finally:
-            conn.close()
-
-
-def run(args):
-    if args.zenoh_raw:
-        return run_zenoh_raw(args)
-    while True:
-        try:
-            session = open_session()
-            break
-        except ZError as exc:
-            print("SAPIENT Zenoh connect failed: {} — retry in {}s".format(exc, ZENOH_RETRY_S), flush=True)
-            time.sleep(ZENOH_RETRY_S)
-    print("SAPIENT FLEX 335 -> Zenoh root: {}".format(TOPIC_ROOT), flush=True)
-    try:
-        if args.listen:
-            _listen_loop(session, args)
-        else:
-            _connect_loop(session, args)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        session.close()
-
-
-def run_zenoh_raw(args):
-    """Decode FLEX 335 length-prefixed bytes received by a raw Zenoh bridge."""
-    while True:
-        try:
-            session = open_session()
-            break
-        except ZError as exc:
-            print("SAPIENT raw Zenoh connect failed: {} — retry in {}s".format(exc, ZENOH_RETRY_S), flush=True)
-            time.sleep(ZENOH_RETRY_S)
-    topic = args.raw_topic or TOPIC_ROOT + "/raw/sapient/flex335/**"
-    decoder = SapientDecoder()
-    buffer = bytearray()
-
-    def on_sample(sample):
-        try:
-            data = sample.payload.to_bytes() if hasattr(sample.payload, "to_bytes") else bytes(sample.payload)
-            buffer.extend(data)
-            while len(buffer) >= 4:
-                length = struct.unpack_from("<I", buffer, 0)[0]
-                if length == 0 or length > MAX_FRAME_BYTES:
-                    del buffer[0]
-                    continue
-                if len(buffer) < length + 4:
-                    break
-                frame = bytes(buffer[4:4 + length])
-                del buffer[:4 + length]
-                _publish(session, decoder, frame, args.verbose)
-        except Exception as exc:
-            print("SAPIENT raw decode error:", exc, flush=True)
-
-    subscriber = subscribe(session, topic, on_sample)
-    print("SAPIENT FLEX 335 Zenoh raw translator subscribed to {}".format(topic), flush=True)
-    try:
-        while True:
-            time.sleep(60)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        subscriber.undeclare()
-        session.close()
-
-
-def main():
-    org = os.environ.get("PARTNER_NAMESPACE", "")
-    default_bridge_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "efdi:sapient:" + org))
-    parser = argparse.ArgumentParser(description="BSI Flex 335 v2 SAPIENT -> Zenoh bridge")
-    parser.add_argument("--host", default=os.environ.get("SAPIENT_HOST", "127.0.0.1"))
-    parser.add_argument(
-        "--port", type=int, default=int(os.environ.get("SAPIENT_PORT", "7001")),
-        help="connector-mode TCP port",
-    )
-    parser.add_argument(
-        "--listen", type=int, default=int(os.environ.get("SAPIENT_LISTEN_PORT", "0") or 0),
-        help="listen for SAPIENT edge nodes instead of connecting",
-    )
-    parser.add_argument("--bind", default=os.environ.get("SAPIENT_BIND", "127.0.0.1"))
-    parser.add_argument(
-        "--allow-peer", action="append", default=[os.environ.get("SAPIENT_ALLOW_PEER", "")],
-        help="allowed source IP or CIDR in listener mode; repeatable",
-    )
-    parser.add_argument("--no-ack", action="store_true", help="do not send RegistrationAck")
-    parser.add_argument("--node-id", default=os.environ.get("SAPIENT_NODE_ID", default_bridge_id))
-    parser.add_argument(
-        "--timeout", type=float, default=float(os.environ.get("SAPIENT_TIMEOUT_S", "60"))
-    )
-    parser.add_argument("--verbose", "-v", action="store_true")
-    parser.add_argument("--zenoh-raw", action="store_true",
-                        help="decode bytes from .../raw/sapient/flex335/**")
-    parser.add_argument("--raw-topic", default=os.environ.get("SAPIENT_RAW_TOPIC", ""))
-    args = parser.parse_args()
-    if not 1 <= (args.listen or args.port) <= 65535:
-        parser.error("TCP port must be between 1 and 65535")
-    try:
-        uuid.UUID(args.node_id)
-    except ValueError:
-        parser.error("--node-id must be a UUID")
-    run(args)
-
-
-if __name__ == "__main__":
-    main()
+encode = track_to_sapient   # the encoder of this protocol sits in the same file

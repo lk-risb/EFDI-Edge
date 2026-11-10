@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import socket
 import struct
 import sys
 import unittest
@@ -20,18 +19,31 @@ import json  # noqa: E402
 
 import zenoh  # noqa: E402
 
-from protocols.vendors.random.track_views import dual_topic  # noqa: E402
+from translator.fabric import dual_topic  # noqa: E402
 from protocols.vendors.random.proto.raw_envelope_pb2 import RawEnvelope  # noqa: E402
 from protocols.vendors.random.proto.flex335_pb2 import SapientFlex335Track  # noqa: E402
 
 from protocols.vendors.sapient.flex335 import (  # noqa: E402
     SapientDecoder,
-    _publish,
-    iter_frames,
     registration_ack,
-    topic_for_frame,
-    topic_for_track,
+    split_frames,
 )
+from translator import engine  # noqa: E402
+
+ROUTE = engine.load_routes()["sapient"]
+
+
+def topic_for_track(root, track):
+    """The key the translator gives a decoded track: the route's template filled with what the protocol says about it."""
+    from protocols.vendors.sapient.flex335 import hints_for_track
+    return ROUTE["outputs"]["track"]["key"].format(root=root, **hints_for_track(track))
+
+
+def _publish(session, frame, reply=None):
+    """What the translator does with one frame of the sapient route."""
+    from translator.fabric import publish_dual
+    for topic, record, spec in engine.process(ROUTE, "peer", frame, "root/pod", {}, engine.new_decoder(ROUTE), specs=True):
+        engine.publish(session, topic, record, spec, engine.message_class(ROUTE), publish_dual, frame=frame, reply=reply)
 
 
 NODE_ID = "11111111-2222-3333-4444-555555555555"
@@ -236,14 +248,16 @@ class SapientDecoderTests(unittest.TestCase):
 
 class SapientFramingTests(unittest.TestCase):
     def test_flex_335_uses_little_endian_frame_length(self):
-        left, right = socket.socketpair()
-        try:
-            payload = envelope(4, registration())
-            left.sendall(struct.pack("<I", len(payload)) + payload)
-            self.assertEqual(next(iter_frames(right)), payload)
-        finally:
-            left.close()
-            right.close()
+        payload = envelope(4, registration())
+        buffer = bytearray()
+        self.assertEqual(engine.frames_of(ROUTE, __import__("protocols.vendors.sapient.flex335", fromlist=["x"]), buffer,
+                                          struct.pack("<I", len(payload)) + payload), [payload])
+
+    def test_a_registration_is_answered_on_the_connection_it_came_from(self):
+        sent = []
+        _publish(RecordingSession(), envelope(4, registration()), reply=sent.append)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(struct.unpack("<I", sent[0][:4])[0], len(sent[0]) - 4)
 
     def test_registration_ack_is_a_decodable_framed_message(self):
         framed = registration_ack(BRIDGE_ID, NODE_ID)
@@ -272,10 +286,10 @@ class NativeProtobufEgressTests(unittest.TestCase):
     """Fabric egress must carry the original BSI Flex 335 v2 bytes, with the
     flattened JSON view published alongside during the transition."""
 
-    def test_topic_for_frame_delegates_to_native(self):
-        self.assertEqual(topic_for_frame("root/air/x/id/json"), "root/air/x/id/raw/tracks/v1")
-        # Even a bare object key gains the raw view and the /tracks/v1 tail.
-        self.assertEqual(topic_for_frame("root/other"), "root/other/raw/tracks/v1")
+    def test_split_frames_takes_complete_frames_and_keeps_the_tail(self):
+        buffer = bytearray(b"\x03\x00\x00\x00abc" + b"\x02\x00\x00\x00de" + b"\x05\x00\x00\x00xy")
+        self.assertEqual(split_frames(buffer), [b"abc", b"de"])
+        self.assertEqual(bytes(buffer), b"\x05\x00\x00\x00xy")
 
     def test_publish_emits_all_three_tiers(self):
         """SAPIENT follows the same tier contract as every other protocol:
@@ -291,7 +305,7 @@ class NativeProtobufEgressTests(unittest.TestCase):
         )
         frame = envelope(7, detection)
         session = RecordingSession()
-        _publish(session, SapientDecoder(), frame, verbose=False)
+        _publish(session, frame)
 
         # /v1 JSON, /v2 typed, /native verbatim, plus the SAPIENT interop
         # tier that every protocol now emits.
@@ -334,3 +348,30 @@ class NativeProtobufEgressTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClassificationConfidenceTest(unittest.TestCase):
+    def test_classification_is_as_sure_as_the_detection(self):
+        from protocols.vendors.sapient.flex335 import track_to_sapient
+        base = {"lat_deg": 54.0, "lon_deg": 25.0, "uid": "u1", "classification": "drone", "_ts": 1.0}
+        sure = track_to_sapient({**base, "confidence": 0.8}).detection_report
+        self.assertAlmostEqual(sure.classification[0].confidence, 0.8, places=5)
+        self.assertFalse(track_to_sapient(base).detection_report.classification[0].HasField("confidence"))
+
+
+class PositionErrorAndStateTest(unittest.TestCase):
+    def test_error_comes_from_the_sources_accuracy_and_is_never_invented(self):
+        from protocols.vendors.sapient.flex335 import track_to_sapient
+        base = {"lat_deg": 60.0, "lon_deg": 25.0, "uid": "u1", "_ts": 1.0}
+        loc = track_to_sapient({**base, "position_uncertainty_m": 111.32, "height_accuracy_m": 15.0}).detection_report.location
+        self.assertAlmostEqual(loc.y_error, 0.001, places=6)
+        self.assertAlmostEqual(loc.x_error, 0.002, places=5)             # a degree of longitude is half as long at 60 degrees north
+        self.assertEqual(loc.z_error, 15.0)
+        none = track_to_sapient(base).detection_report.location
+        self.assertFalse(none.HasField("x_error") or none.HasField("y_error") or none.HasField("z_error"))
+
+    def test_special_cases_go_into_the_state_field(self):
+        from protocols.vendors.sapient.flex335 import track_to_sapient
+        base = {"lat_deg": 60.0, "lon_deg": 25.0, "uid": "u1", "_ts": 1.0}
+        self.assertEqual(track_to_sapient({**base, "confirmed": False, "coasting": True, "_delete": True}).detection_report.state, "tentative,coasting,final-update")
+        self.assertFalse(track_to_sapient(base).detection_report.HasField("state"))

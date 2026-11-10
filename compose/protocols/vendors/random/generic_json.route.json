@@ -1,0 +1,14 @@
+{
+  "name": "generic_json",
+  "protocol": "protocols.vendors.random.generic_json",
+  "input": "{root}/raw/ingest/**",
+  "origin": "segment",
+  "origin_after": "{root}/raw/ingest/",
+  "output": "{root}/{dimension}/ingest/{slot}/{entity}",
+  "stages": [
+    "twin",
+    "echo",
+    "ghost"
+  ],
+  "message": "protocols.vendors.random.proto.normalized_track_pb2:NormalizedTrack"
+}

@@ -1,0 +1,9 @@
+{
+  "name": "geojson",
+  "protocol": "protocols.vendors.random.geojson",
+  "input": "{root}/raw/ingest/**",
+  "origin": "segment",
+  "origin_after": "{root}/raw/ingest/",
+  "output": "{root}/land/ingest/unknown/unit",
+  "message": "protocols.vendors.random.proto.normalized_track_pb2:NormalizedTrack"
+}
