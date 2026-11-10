@@ -1,0 +1,10 @@
+{
+  "name": "mqtt",
+  "protocol": "protocols.vendors.random.mqtt_json",
+  "input": "{root}/raw/mqtt/**",
+  "input_env": "MQTT_INPUT_TOPIC",
+  "origin": "rest",
+  "origin_after": "{root}/raw/mqtt/",
+  "output": "{root}/land/mqtt/iot/unknown/sensor",
+  "message": "protocols.vendors.random.proto.mqtt_json_pb2:MqttSensorRecord"
+}

@@ -1,0 +1,276 @@
+"""engine.py: the Zenoh side of a protocol. A route (a `<protocol>.route.json` file beside the protocol: data, not code) says which key to read, which protocol module decodes it, where the
+result goes and which checks run in between. The protocol module never sees a key, a root or a session.
+
+Protocol blueprint (a folder under protocols/vendors/): the protocol file has `decode(data: bytes, origin: str) -> list[(record, hints)]`
+(hints: what the record says about itself, e.g. domain, affiliation, entity, event) and, where it has an encoder, `encode(...)` in the same file;
+a stream protocol also has `split_frames(buffer)` and may keep per-stream state in `new_decoder(options)`. Its `<protocol>.route.json` names the
+input key, optional TCP sources, the output key template(s), the checks and the protobuf message. Nothing here is edited to add a protocol. `process()` is pure (no Zenoh) so it can be tested; `run()` is the I/O. Everything this file needs from the fabric (session, publish, key helpers,
+checks) comes from `translator/fabric.py`, the one file that differs between repos.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import time
+
+PROTOCOLS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "protocols")
+
+
+def load_routes(protocols_dir: str = PROTOCOLS_DIR) -> dict:
+    """Every route found beside a protocol file: `protocols/vendors/<vendor>/<protocol>.route.json`. Adding a protocol is adding its folder (the
+    protocol file with decode/encode, and its route file); nothing in translator/ is edited."""
+    routes = {}
+    for folder, _dirs, files in sorted(os.walk(protocols_dir)):
+        for name in sorted(files):
+            if name.endswith(".route.json"):
+                with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                    route = json.load(handle)
+                if route["name"] in routes:
+                    raise ValueError("two routes are named {}".format(route["name"]))
+                routes[route["name"]] = route
+    return routes
+
+
+def origin_of(route: dict, key: str, root: str) -> str:
+    """What the protocol is told about where a sample came from: the whole key, the first segment after a prefix, or everything after it."""
+    mode, after = route.get("origin", "key"), route.get("origin_after", "").format(root=root)
+    if mode == "key" or not after:
+        return key
+    if not key.startswith(after):
+        return key if mode == "segment" else ""
+    rest = key[len(after):]
+    return rest.split("/", 1)[0] if mode == "segment" else rest
+
+
+def process(route: dict, key: str, data: bytes, root: str, stages: dict, protocol=None, specs: bool = False) -> list:
+    """(output topic without view suffix, record) for every record the protocol decodes from one sample, after the route's stages. With specs=True
+    each item also carries its output spec (how to publish it): a route has one `output`, or `outputs` chosen by the record's hints["event"]."""
+    protocol = protocol or importlib.import_module(route["protocol"])
+    origin = origin_of(route, key, root)
+    out = []
+    for record, hints in protocol.decode(data, origin):
+        if any(stages[name](record) for name in route.get("stages", [])):
+            continue                                         # a stage said drop
+        hints = dict(hints)
+        hints.setdefault("entity", record.pop("_entity", "unit"))
+        spec = route["outputs"][hints["event"]] if "outputs" in route else {"key": route["output"], "publish": "dual"}
+        topic = spec.get("key", "").format(root=root, **hints)
+        out.append((topic, record, spec) if specs else (topic, record))
+    return out
+
+
+def make_stages(names, root: str, session, subscribe) -> tuple[dict, list]:
+    """The checks a route names (only those are built), and the subscriptions they hold open. Which checks exist is the repo's own (fabric.py)."""
+    from translator import fabric
+    return fabric.make_stages(names, root, session, subscribe)
+
+
+def publish(session, topic: str, record: dict, spec: dict, message, publish_dual, frame: bytes = b"", reply=None) -> None:
+    """One record out, the way its output spec says: every view (dual, optionally with the source bytes verbatim on the raw view), bare JSON on
+    the key / on the full taxonomy key, or bytes back to the connection the data came from (reply)."""
+    mode = spec.get("publish", "dual")
+    if mode == "reply":
+        if reply is not None:
+            reply(record["bytes"])
+        return
+    if mode == "dual":
+        publish_dual(session, topic, record, message)
+        native = spec.get("native")
+        if native and frame:                                 # the original message, untouched, beside the views of the same object
+            from translator.fabric import native_topic, publish_native, semantic_topic
+            publish_native(session, native_topic(semantic_topic(topic, record)), frame, native["protocol"],
+                           profile=native.get("profile", ""), content_type=native.get("content_type", ""))
+        return
+    if mode == "json_semantic":                              # .../{type}/{id}/tracks/v1, JSON only (a sensor-site marker)
+        from translator.fabric import add_version, semantic_topic
+        topic = add_version(semantic_topic(topic, record))
+    session.put(topic, json.dumps(record).encode(), encoding=spec.get("encoding", "application/json"))
+
+
+def options_of(route: dict) -> dict:
+    """What the translator hands a protocol's decoder: the pod's namespace and the route's own options, read from the environment here so a
+    protocol file never reads it."""
+    out = {"namespace": os.environ.get("PARTNER_NAMESPACE", "")}
+    for name, spec in route.get("options", {}).items():
+        value = os.environ.get(spec.get("env", ""), "") or spec.get("default", "")
+        if value:
+            out[name] = value
+    return out
+
+
+def new_decoder(route: dict, protocol=None):
+    """The thing with `.decode(data, origin)`: the protocol's own decoder object when it keeps state per stream (`new_decoder(options)`), else the module."""
+    protocol = protocol or importlib.import_module(route["protocol"])
+    return protocol.new_decoder(options_of(route)) if hasattr(protocol, "new_decoder") else protocol
+
+
+def frames_of(route: dict, protocol, buffer: bytearray, data: bytes) -> list[bytes]:
+    """`message` framing (the default): one sample or datagram is one message. `stream` framing: bytes are appended to the buffer and the protocol's
+    `split_frames(buffer)` takes the complete messages off it."""
+    if route.get("framing") != "stream":
+        return [data]
+    buffer.extend(data)
+    return protocol.split_frames(buffer)
+
+
+def message_class(route: dict):
+    module, name = route["message"].split(":")
+    return getattr(importlib.import_module(module), name)
+
+
+class RouteRunner:
+    """One route on a session, fed from its Zenoh key. Loaded at start and kept running; a crash is the supervisor's to restart. The checks keep
+    their memory (ids already seen) for as long as the process lives."""
+
+    def __init__(self, session, name: str, route: dict, root: str, io: dict) -> None:
+        import threading
+        self.session, self.name, self.route, self.root, self.io = session, name, route, root, io
+        self.lock = threading.Lock()
+        self.protocol = importlib.import_module(route["protocol"])
+        self.decoder = new_decoder(route, self.protocol)
+        self.message = message_class(route) if "message" in route else None
+        self.buffer = bytearray()
+        self.stages, self.stage_subs = make_stages(route.get("stages", []), root, session, io["subscribe"])
+        self.topic_in = os.environ.get(route.get("input_env", "")) or route["input"].format(root=root)
+        self.subscriber = io["subscribe"](session, self.topic_in, self.on_sample)
+        print("{}: {}".format(name, self.topic_in), flush=True)
+
+    def on_sample(self, sample) -> None:
+        try:
+            with self.lock:
+                for frame in frames_of(self.route, self.protocol, self.buffer, self.io["payload_bytes"](sample)):
+                    for topic, record, spec in process(self.route, str(sample.key_expr), frame, self.root, self.stages, self.decoder, specs=True):
+                        publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame)
+        except Exception as exc:  # noqa: BLE001 — one bad message must not stop the stream
+            print("{} error on {}: {}".format(self.name, sample.key_expr, exc), flush=True)
+
+    def close(self) -> None:
+        self.subscriber.undeclare()
+        for sub in self.stage_subs:
+            sub.undeclare()
+
+
+def peer_allowed(peer: str, rules: list[str]) -> bool:
+    """A listener accepts loopback only, unless rules (addresses or CIDR networks) are given."""
+    import ipaddress
+    if not rules:
+        return peer in {"127.0.0.1", "::1"}
+    address = ipaddress.ip_address(peer)
+    for rule in rules:
+        try:
+            if address in ipaddress.ip_network(rule, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+class TcpSource:
+    """A route fed from TCP instead of a Zenoh key: `tcp_connect` dials a source and reconnects, `tcp_listen` accepts sources that dial in (allowed
+    peers only) and may answer them (`reply` outputs). Bytes go through the same framing, decoder, stages and outputs as the Zenoh source."""
+
+    RECONNECT_S = 5
+
+    def __init__(self, session, name: str, route: dict, root: str, io: dict, kind: str) -> None:
+        self.session, self.name, self.route, self.root, self.io, self.kind = session, name, route, root, io, kind
+        self.spec = route["sources"][kind]
+        self.protocol = importlib.import_module(route["protocol"])
+        self.message = message_class(route) if "message" in route else None
+        self.stages, self.stage_subs = make_stages(route.get("stages", []), root, session, io["subscribe"])
+        self.timeout = float(os.environ.get(self.spec.get("timeout_env", ""), "") or 60)
+
+    def port(self) -> int:
+        return int(os.environ.get(self.spec.get("port_env", ""), "") or self.spec.get("port", 0))
+
+    def feed(self, sock, origin: str, reply) -> None:
+        decoder, buffer = new_decoder(self.route, self.protocol), bytearray()
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                raise EOFError("connection closed")
+            for frame in frames_of(self.route, self.protocol, buffer, data):
+                for topic, record, spec in process(self.route, origin, frame, self.root, self.stages, decoder, specs=True):
+                    publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame, reply=reply)
+
+    def run(self) -> None:
+        import socket
+        if self.kind == "tcp_connect":
+            host = os.environ[self.spec["host_env"]]
+            while True:
+                sock = None
+                try:
+                    print("{}: connecting to {}:{}".format(self.name, host, self.port()), flush=True)
+                    sock = socket.create_connection((host, self.port()), timeout=10)
+                    sock.settimeout(self.timeout)
+                    print("{}: connected".format(self.name), flush=True)
+                    self.feed(sock, host, None)
+                except (EOFError, OSError, TimeoutError, ValueError) as exc:
+                    print("{}: connection error: {} - retry in {}s".format(self.name, exc, self.RECONNECT_S), flush=True)
+                    time.sleep(self.RECONNECT_S)
+                finally:
+                    if sock is not None:
+                        sock.close()
+        bind = os.environ.get(self.spec.get("bind_env", ""), "") or "127.0.0.1"
+        rules = [item.strip() for item in os.environ.get(self.spec.get("allow_env", ""), "").split(",") if item.strip()]
+        server = socket.socket(socket.AF_INET6 if ":" in bind else socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((bind, self.port()))
+        server.listen(16)
+        print("{}: listening on {}:{}".format(self.name, bind, self.port()), flush=True)
+        while True:
+            conn, address = server.accept()
+            peer = address[0]
+            if not peer_allowed(peer, rules):
+                print("{}: rejected unapproved peer {}".format(self.name, peer), flush=True)
+                conn.close()
+                continue
+            print("{}: connected from {}".format(self.name, peer), flush=True)
+            conn.settimeout(self.timeout)
+            try:
+                self.feed(conn, peer, conn.sendall if self.spec.get("reply") else None)
+            except (EOFError, OSError, TimeoutError, ValueError) as exc:
+                print("{}: peer {} disconnected: {}".format(self.name, peer, exc), flush=True)
+            finally:
+                conn.close()
+
+
+def source_kind(route: dict) -> str:
+    """Which source a route uses on this pod: the first TCP source whose address or port is set in the environment, else its Zenoh key."""
+    for kind, spec in route.get("sources", {}).items():
+        if os.environ.get(spec.get("host_env" if kind == "tcp_connect" else "port_env", "")):
+            return kind
+    return "zenoh"
+
+
+def zenoh_io() -> dict:
+    from translator.fabric import payload_bytes, publish_dual, subscribe
+    return {"subscribe": subscribe, "publish_dual": publish_dual, "payload_bytes": payload_bytes}
+
+
+def run(names: list[str]) -> None:
+    """Run the named routes (every route found under protocols/ when none is named) on one session."""
+    from translator.fabric import TOPIC_ROOT, connect
+
+    routes = load_routes()
+    names = names or sorted(routes)
+    session = connect("translator" if len(names) > 1 else names[0])
+    io = zenoh_io()
+    import threading
+    runners = []
+    for name in names:
+        kind = source_kind(routes[name])
+        if kind == "zenoh":
+            runners.append(RouteRunner(session, name, routes[name], TOPIC_ROOT, io))
+        else:
+            threading.Thread(target=TcpSource(session, name, routes[name], TOPIC_ROOT, io, kind).run, name=name, daemon=True).start()
+    try:
+        while True:
+            time.sleep(60)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for runner in runners:
+            runner.close()
+        session.close()

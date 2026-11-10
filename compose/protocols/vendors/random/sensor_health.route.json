@@ -1,0 +1,9 @@
+{
+  "name": "sensor-health",
+  "protocol": "protocols.vendors.random.sensor_health",
+  "input": "{root}/raw/health/**",
+  "input_env": "SENSOR_HEALTH_INPUT_TOPIC",
+  "origin": "key",
+  "output": "{root}/land/health/unknown/neutral/station",
+  "message": "protocols.vendors.random.proto.sensor_health_pb2:SensorHealth"
+}

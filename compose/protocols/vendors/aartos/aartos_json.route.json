@@ -1,0 +1,25 @@
+{
+  "name": "aartos",
+  "protocol": "protocols.vendors.aartos.aartos_json",
+  "input": "{root}/raw/aartos/**",
+  "input_env": "AARTOS_INPUT_TOPIC",
+  "origin": "rest",
+  "origin_after": "{root}/raw/aartos/",
+  "outputs": {
+    "track": {
+      "key": "{root}/{domain}/aartos/passive_rf/{affiliation}/{entity}",
+      "publish": "dual"
+    },
+    "delete": {
+      "key": "{root}/{domain}/aartos/passive_rf/{affiliation}/{entity}",
+      "publish": "json",
+      "encoding": "application/json;efdi:aartos_tombstone"
+    },
+    "site": {
+      "key": "{root}/land/{sensor_id}/radar/friendly/radar",
+      "publish": "json_semantic",
+      "encoding": "application/json;efdi:radar_sensor_site"
+    }
+  },
+  "message": "protocols.vendors.random.proto.aartos_json_pb2:AartosTrack"
+}

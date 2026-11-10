@@ -1,0 +1,12 @@
+{
+  "name": "cap",
+  "protocol": "protocols.vendors.random.cap",
+  "input": "{root}/raw/cap/**",
+  "input_env": "CAP_INPUT_TOPIC",
+  "origin": "key",
+  "output": "{root}/land/cap/c2/neutral/sensor",
+  "stages": [
+    "cap_inactive"
+  ],
+  "message": "protocols.vendors.random.proto.cap_pb2:CapAlert"
+}

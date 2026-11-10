@@ -322,7 +322,6 @@ def publish_dual(
     # delay it. Every view is explicitly named; none is implicit.
     try:
         if not json_only:
-            from protocols.vendors.sapient.flex335 import publish_sapient
             publish_sapient(session, key, track, zenoh)
     except Exception as exc:  # noqa: BLE001 — never break the remaining views
         print("sapient view failed for {}: {}".format(key, exc), flush=True)
@@ -409,7 +408,6 @@ def publish_collection(
         key = key.rsplit("/", 1)[0]
 
     try:
-        from protocols.vendors.sapient.flex335 import publish_sapient
         publish_sapient(session, key, track, zenoh)
     except Exception as exc:  # noqa: BLE001
         print("sapient collection view failed for {}: {}".format(key, exc), flush=True)
@@ -495,3 +493,30 @@ def normalized_track_message(message_class, track: dict, affiliation: str):
         if value not in (None, ""):
             message.source_metadata[key] = str(value)[:256]
     return message
+
+
+def sapient_topic(topic: str) -> str:
+    """SAPIENT view of an object key (.../{id} -> .../{id}/sapient/tracks/v1).
+
+    Named like every other view so no format is implicit — a consumer reading
+    the key always knows what the bytes are — and versioned like every other
+    view so the goat boundary admits it.
+    """
+    return view_key(topic, "sapient")
+
+
+def publish_sapient(session, topic: str, track: dict, zenoh, node_id: str = "") -> None:
+    """Publish the SAPIENT view of a track. Best-effort, like the other tiers:
+    a conversion failure must never take down the JSON or protobuf legs."""
+    try:
+        from protocols.vendors.sapient.flex335 import track_to_sapient
+        message = track_to_sapient(track, node_id=node_id)
+        if message is None:
+            return
+        payload = message.SerializeToString()
+    except Exception as exc:  # noqa: BLE001 — never break the other tiers
+        print("sapient encode failed for {}: {}".format(topic, exc), flush=True)
+        return
+    from protocols.vendors.random.data_stats import record_out
+    session.put(sapient_topic(topic), payload, encoding=proto_encoding(message, zenoh))
+    record_out("egress-sapient", len(payload))

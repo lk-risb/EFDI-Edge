@@ -1,0 +1,9 @@
+{
+  "name": "mission-route",
+  "protocol": "protocols.vendors.random.mission_route",
+  "input": "{root}/raw/routes/**",
+  "input_env": "MISSION_ROUTE_INPUT_TOPIC",
+  "origin": "key",
+  "output": "{root}/air/mission/c2/unknown/aircraft",
+  "message": "protocols.vendors.random.proto.mission_route_pb2:MissionRoute"
+}

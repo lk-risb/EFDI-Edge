@@ -1,0 +1,42 @@
+{
+  "name": "sapient",
+  "protocol": "protocols.vendors.sapient.flex335",
+  "framing": "stream",
+  "input": "{root}/raw/sapient/flex335/**",
+  "input_env": "SAPIENT_RAW_TOPIC",
+  "sources": {
+    "tcp_listen": {
+      "port_env": "SAPIENT_LISTEN_PORT",
+      "bind_env": "SAPIENT_BIND",
+      "allow_env": "SAPIENT_ALLOW_PEER",
+      "timeout_env": "SAPIENT_TIMEOUT_S",
+      "reply": true
+    },
+    "tcp_connect": {
+      "host_env": "SAPIENT_HOST",
+      "port_env": "SAPIENT_PORT",
+      "port": 7001,
+      "timeout_env": "SAPIENT_TIMEOUT_S"
+    }
+  },
+  "options": {
+    "node_id": {
+      "env": "SAPIENT_NODE_ID"
+    }
+  },
+  "outputs": {
+    "track": {
+      "key": "{root}/{domain}/sapient/{modality}/{affiliation}/{entity}",
+      "publish": "dual",
+      "native": {
+        "protocol": "sapient",
+        "profile": "bsi-flex-335-v2",
+        "content_type": "application/protobuf"
+      }
+    },
+    "reply": {
+      "publish": "reply"
+    }
+  },
+  "message": "protocols.vendors.random.proto.flex335_pb2:SapientFlex335Track"
+}
