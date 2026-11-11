@@ -76,3 +76,19 @@ def test_intent_applies_the_mesh_once_per_change_and_a_failure_does_not_block_th
     table["apply_mesh"] = lambda m: {"ok": False, "error": "boom"}
     failed = ip.apply_payload({**payload, "counter": 8}, {}, table, 400.0)
     assert failed["error"].startswith("mesh:") and failed.get("update_requested") == "v2" and "mesh" not in failed
+
+
+KEY_LINE = 'me@x namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+
+
+def test_signers_from_the_intent_are_written_once_and_a_bad_list_changes_nothing(tmp_path):
+    target = tmp_path / "allowed_signers"
+    assert ec.apply_signers(KEY_LINE + "\n", str(target)) == {"ok": True, "keys": 1} and target.read_text() == KEY_LINE + "\n"
+    assert not ec.apply_signers("rm -rf /\n", str(target))["ok"] and target.read_text() == KEY_LINE + "\n"
+    calls = []
+    table = {"apply_settings": lambda s: {"ok": True, "restart": []}, "restart": lambda s: None, "update": lambda a: None, "version": lambda: "v1",
+             "update_busy": lambda: False, "last_update": lambda: {}, "apply_signers": lambda t: calls.append(t) or {"ok": True}}
+    payload = {"version": 1, "release": None, "settings": {}, "counter": 5, "signers": KEY_LINE + "\n"}
+    state = ip.apply_payload(payload, {}, table, 1.0)
+    ip.apply_payload({**payload, "counter": 6}, state, table, 2.0)
+    assert calls == [KEY_LINE + "\n"]                                   # the same list is not rewritten every round
