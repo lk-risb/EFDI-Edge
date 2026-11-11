@@ -23,3 +23,9 @@ description = "made-up deploy-credential test values in the commit that added th
 condition = "AND"
 commits = ["8040472548d7523bd8093175f77d934b4c47a2ab"]
 paths = ['''tests/test_fetch_deploy_credentials\.py''']
+
+# "key_source_env" in a translator route file is the NAME of an environment variable that holds a Zenoh key, not a value.
+[[allowlists]]
+description = "route files name environment variables, they do not hold keys"
+paths = ['''.*\.route\.json$''']
+regexes = ['''"key_source_env":\s*"[A-Z0-9_]+"''']
