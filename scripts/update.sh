@@ -5,7 +5,10 @@
 #   update.sh --to <tag>      move to a release tag (for example v0.9.0, or stable); checked with git verify-tag against a signers file
 #                             (EFDI_ALLOWED_SIGNERS, or $POD_STATE_DIR/allowed_signers); refused without one unless EFDI_ALLOW_UNSIGNED=1
 #   update.sh --rollback      go back to the version this checkout was on before the last update
+#   --os                      also patch the host OS (apt upgrade) AFTER the code update; a failure there only warns
+#   --os-only                 patch the host OS and nothing else (no fetch); the fleet command os_update runs this
 #   --yes (or EFDI_UPDATE_YES=1) skips the question
+# The OS has its own track (unattended security upgrades, fleet os_update); by default this script moves the code only.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,13 +17,15 @@ COMPOSE_FILE="$ROOT/compose/docker-compose.yml"
 PYTHON="$ROOT/compose/venv/bin/python3"
 
 ORIG_ARGS=("$@")          # kept for the restart below, when update.sh itself changed
-TARGET_TAG="" ROLLBACK=0 ASSUME_YES="${EFDI_UPDATE_YES:-0}"
+TARGET_TAG="" ROLLBACK=0 ASSUME_YES="${EFDI_UPDATE_YES:-0}" OS_PATCH=0 OS_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --to) [ $# -ge 2 ] || { echo "update.sh: --to needs a tag" >&2; exit 2; }; TARGET_TAG="$2"; shift 2 ;;
         --rollback) ROLLBACK=1; shift ;;
         --yes|-y) ASSUME_YES=1; shift ;;
-        *) echo "usage: update.sh [--to <tag> | --rollback] [--yes]" >&2; exit 2 ;;
+        --os) OS_PATCH=1; shift ;;
+        --os-only) OS_ONLY=1; shift ;;
+        *) echo "usage: update.sh [--to <tag> | --rollback] [--yes] [--os | --os-only]" >&2; exit 2 ;;
     esac
 done
 [ -z "$TARGET_TAG" ] || [ "$ROLLBACK" = 0 ] || { echo "update.sh: use --to or --rollback, not both" >&2; exit 2; }
@@ -29,6 +34,8 @@ done
 . "$ROOT/scripts/_spinner.sh"
 # shellcheck source=scripts/_release.sh
 . "$ROOT/scripts/_release.sh"
+# shellcheck source=scripts/_os.sh
+. "$ROOT/scripts/_os.sh"
 # shellcheck source=scripts/_deps.sh
 . "$ROOT/scripts/_deps.sh"
 # shellcheck source=scripts/cleanup_stale_pycache.sh
@@ -95,38 +102,16 @@ section_done
 # versions below. Only apt-based hosts are supported (Debian is this
 # project's actual target); anything else is skipped with a warning rather
 # than failing the whole update over it.
-section "Host OS packages"
-if command -v apt-get >/dev/null 2>&1; then
-    _apt=(apt-get)
-    if [ "$(id -u)" -ne 0 ]; then
-        command -v sudo >/dev/null 2>&1 || fail "Host OS update needs root or sudo — install.sh normally runs as root"
-        _apt=(sudo apt-get)
-    fi
-    apt_log="$(mktemp)"
-    spin_start "Updating host OS packages (apt)"
-    if ! DEBIAN_FRONTEND=noninteractive "${_apt[@]}" update >"$apt_log" 2>&1; then
-        spin_stop ""
-        cat "$apt_log"; rm -f "$apt_log"
-        fail "apt-get update failed — check network and configured repos"
-    fi
-    if ! DEBIAN_FRONTEND=noninteractive "${_apt[@]}" upgrade -y >>"$apt_log" 2>&1; then
-        spin_stop ""
-        cat "$apt_log"; rm -f "$apt_log"
-        fail "apt-get upgrade failed — see output above"
-    fi
-    if grep -qE "^0 upgraded, 0 newly installed" "$apt_log"; then
-        spin_stop "Host OS packages already up to date"
-    else
-        spin_stop "Host OS packages updated"
-    fi
-    rm -f "$apt_log"
-    if [ -f /var/run/reboot-required ]; then
-        warn "A host package update requires a reboot (see /var/run/reboot-required) — reboot when convenient, this update continues without one."
-    fi
-else
-    warn "apt-get not found — skipping host OS package update (unsupported host OS)"
-fi
+section "System packages"
+# Only what is MISSING is installed (one list in _os.sh); nothing is upgraded here. OS patching is --os / --os-only.
+os_ensure_packages
 section_done
+if [ "$OS_ONLY" = 1 ]; then
+    section "Host OS patching"
+    os_patch || true
+    section_done
+    exit 0
+fi
 
 section "Pulling latest changes"
 branch="$(git symbolic-ref --quiet --short HEAD)" \
@@ -390,6 +375,12 @@ if ! EFDI_NONINTERACTIVE=1 bash "$ROOT/scripts/health.sh"; then
     fail "Health check failed after update — see output above"
 fi
 section_done
+
+if [ "$OS_PATCH" = 1 ]; then
+    section "Host OS patching"
+    os_patch || true
+    section_done
+fi
 
 echo -e "\n${G}${_SECTION_RULE}${NC}"
 echo -e "${G}${BOLD}  EFDI-EDGE UPDATE COMPLETED SUCCESSFULLY${NC}"

@@ -210,3 +210,22 @@ def test_local_traffic_reads_the_feed_counters_and_survives_bad_files(tmp_path):
     assert out["edge-udp-ingress-asterix"] == {"frames_in": 10, "bytes_in": 900, "frames_out": 9, "bytes_out": 800, "since": 1700000000}
     assert set(out) == {"edge-udp-ingress-asterix", "bool"} and out["bool"] == {}      # nothing invented from a bad value, nothing from a broken file
     assert ec.local_traffic(str(tmp_path / "missing")) == {}
+
+
+def test_os_update_runs_only_the_os_part_detached_and_answers_at_once(monkeypatch, tmp_path):
+    started = []
+    monkeypatch.setattr(ec, "STATE", str(tmp_path))
+    monkeypatch.setattr(ec, "OS_RESULT", str(tmp_path / "last-os-update.json"))
+    monkeypatch.setattr(ec, "UPDATE_LOG", str(tmp_path / "logs" / "update.log"))
+    monkeypatch.setattr(ec, "LEDGER", str(tmp_path / "ledger.jsonl"))
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, *a, **k: started.append(argv))
+    answer = ec.execute({"action": "os_update", "args": {}})
+    assert answer["ok"] and answer["started"]
+    assert started and "--os-only" in started[0] and started[0][-3].endswith("update.sh")
+    assert '"running"' in (tmp_path / "last-os-update.json").read_text()
+
+
+def test_status_carries_the_os_facts(monkeypatch):
+    monkeypatch.setattr(ec, "os_facts", lambda: {"pending": 3, "reboot_required": True})
+    facts = ec.facts()
+    assert facts["os"] == {"pending": 3, "reboot_required": True} and "last_os_update" in facts
