@@ -1,0 +1,646 @@
+{
+  "defaults": {
+    "protocol": "protocols.vendors.asterix.cat",
+    "input": "{root}/raw/asterix/cat<N>",
+    "input_env": "CAT<N>_INPUT_TOPIC",
+    "key_source_env": "CAT<N>_ZENOH_RAW",
+    "framing": "blocks",
+    "sources": {
+      "udp_listen": {
+        "port_env": "CAT<N>_PORT",
+        "bind_env": "CAT<N>_BIND",
+        "bind": "0.0.0.0",
+        "allow_env": "CAT<N>_ALLOW",
+        "open": true,
+        "port": "<PORT>"
+      },
+      "tcp_listen": {
+        "port_env": "CAT<N>_PORT",
+        "bind_env": "CAT<N>_BIND",
+        "bind": "0.0.0.0",
+        "allow_env": "CAT<N>_ALLOW",
+        "open": true,
+        "port": "<PORT>"
+      }
+    },
+    "options": {
+      "category": {
+        "default": "<N>"
+      }
+    }
+  },
+  "routes": [
+    {
+      "vars": {
+        "N": "1",
+        "PORT": "50001"
+      },
+      "name": "cat1",
+      "options": {
+        "site_lat": {
+          "env": "CAT1_RADAR_LAT"
+        },
+        "site_lon": {
+          "env": "CAT1_RADAR_LON"
+        }
+      },
+      "transforms": [
+        "radar_privacy"
+      ],
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/radar/unknown/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat1Track"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "2",
+        "PORT": "50002"
+      },
+      "name": "cat2",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat2Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "4",
+        "PORT": "50004"
+      },
+      "name": "cat4",
+      "outputs": {
+        "alert": {
+          "key": "{root}/air/{source}/radar/unknown/alert",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat4Alert",
+          "wrapper": "alert"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "7",
+        "PORT": "50007"
+      },
+      "name": "cat7",
+      "options": {
+        "site_lat": {
+          "env": "CAT7_RADAR_LAT"
+        },
+        "site_lon": {
+          "env": "CAT7_RADAR_LON"
+        }
+      },
+      "transforms": [
+        "radar_privacy"
+      ],
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/radar/unknown/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat7Track"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "8",
+        "PORT": "50008"
+      },
+      "name": "cat8",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat8Weather",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "9",
+        "PORT": "50009"
+      },
+      "name": "cat9",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat9Weather",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "10",
+        "PORT": "50010"
+      },
+      "name": "cat10",
+      "options": {
+        "site_lat": {
+          "env": "CAT10_SITE_LAT"
+        },
+        "site_lon": {
+          "env": "CAT10_SITE_LON"
+        },
+        "site_name": {
+          "env": "CAT10_SITE_NAME"
+        },
+        "civil_radars": {
+          "env": "ASTERIX_CIVIL_RADARS"
+        }
+      },
+      "transforms": [
+        "radar_privacy"
+      ],
+      "outputs": {
+        "air": {
+          "key": "{root}/air/{source}/radar/civ/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat10Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat010"
+          }
+        },
+        "ground": {
+          "key": "{root}/land/{source}/radar/unknown/vehicle",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat10Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat010"
+          }
+        },
+        "site": {
+          "key": "{root}/land/{source}/radar/{affil}/radar",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat10SensorStatus",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "11",
+        "PORT": "50011"
+      },
+      "name": "cat11",
+      "options": {
+        "site_lat": {
+          "env": "CAT11_SITE_LAT"
+        },
+        "site_lon": {
+          "env": "CAT11_SITE_LON"
+        }
+      },
+      "transforms": [
+        "radar_privacy"
+      ],
+      "outputs": {
+        "air": {
+          "key": "{root}/air/{source}/radar/civ/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat11Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat011"
+          }
+        },
+        "ground": {
+          "key": "{root}/land/{source}/radar/unknown/vehicle",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat11Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat011"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "15",
+        "PORT": "50015"
+      },
+      "name": "cat15",
+      "options": {
+        "site_lat": {
+          "env": "CAT15_SITE_LAT"
+        },
+        "site_lon": {
+          "env": "CAT15_SITE_LON"
+        }
+      },
+      "transforms": [
+        "radar_privacy"
+      ],
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/radar/unknown/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat15Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat015"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "16",
+        "PORT": "50016"
+      },
+      "name": "cat16",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat16Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "17",
+        "PORT": "50017"
+      },
+      "name": "cat17",
+      "outputs": {
+        "air": {
+          "key": "{root}/air/{source}/radar/civ/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat17Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat017"
+          }
+        },
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat17Track",
+          "wrapper": "sensor",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat017"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "18",
+        "PORT": "50018"
+      },
+      "name": "cat18",
+      "options": {
+        "site_lat": {
+          "env": "CAT18_SITE_LAT"
+        },
+        "site_lon": {
+          "env": "CAT18_SITE_LON"
+        }
+      },
+      "transforms": [
+        "radar_privacy"
+      ],
+      "outputs": {
+        "air": {
+          "key": "{root}/air/{source}/radar/civ/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat18Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat018"
+          }
+        },
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat18Track",
+          "wrapper": "sensor",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat018"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "19",
+        "PORT": "50019"
+      },
+      "name": "cat19",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/mlat/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat19Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "20",
+        "PORT": "50020"
+      },
+      "name": "cat20",
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/mlat/civ/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat20Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat020"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "21",
+        "PORT": "50021"
+      },
+      "name": "cat21",
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/adsb/civ/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat21Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat021"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "23",
+        "PORT": "50023"
+      },
+      "name": "cat23",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/cns_atm/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat23Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "25",
+        "PORT": "50025"
+      },
+      "name": "cat25",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat25Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "32",
+        "PORT": "50032"
+      },
+      "name": "cat32",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/air/{source}/fpps/civ/miniplan",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat32Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "34",
+        "PORT": "50034"
+      },
+      "name": "cat34",
+      "options": {
+        "site_lat": {
+          "env": "CAT34_RADAR_LAT"
+        },
+        "site_lon": {
+          "env": "CAT34_RADAR_LON"
+        },
+        "site_name": {
+          "env": "CAT34_RADAR_NAME"
+        },
+        "range_m": {
+          "env": "CAT34_RADAR_RANGE_M"
+        },
+        "passive": {
+          "env": "CAT34_RADAR_PASSIVE"
+        },
+        "sector_crossings": {
+          "env": "CAT34_SECTOR_CROSSINGS"
+        },
+        "civil_radars": {
+          "env": "ASTERIX_CIVIL_RADARS"
+        }
+      },
+      "transforms": [
+        "radar_site",
+        "radar_privacy"
+      ],
+      "outputs": {
+        "site": {
+          "key": "{root}/land/{source}/radar/{affil}/radar",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat34Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "48",
+        "PORT": "50048"
+      },
+      "name": "cat48",
+      "options": {
+        "site_lat": {
+          "env": "CAT48_RADAR_LAT"
+        },
+        "site_lon": {
+          "env": "CAT48_RADAR_LON"
+        }
+      },
+      "transforms": [
+        "radar_site",
+        "radar_privacy"
+      ],
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/radar/unknown/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat48Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat048"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "62",
+        "PORT": "50062"
+      },
+      "name": "cat62",
+      "sources": {
+        "tcp_connect": {
+          "host_env": "CAT62_HOST",
+          "port_env": "CAT62_PORT",
+          "port": 50062
+        },
+        "udp_listen": {
+          "port_env": "CAT62_PORT",
+          "bind_env": "CAT62_BIND",
+          "bind": "0.0.0.0",
+          "allow_env": "CAT62_ALLOW",
+          "open": true,
+          "port": 50062
+        }
+      },
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/fused/unknown/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:Cat62Track",
+          "wrapper": "normalized",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat062"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "63",
+        "PORT": "50063"
+      },
+      "name": "cat63",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat63Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "65",
+        "PORT": "50065"
+      },
+      "name": "cat65",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat65Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "150",
+        "PORT": "50150"
+      },
+      "name": "cat150",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/air/{source}/madap/civ/flightplan",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat150Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "205",
+        "PORT": "50205"
+      },
+      "name": "cat205",
+      "options": {
+        "site_lat": {
+          "env": "CAT205_SITE_LAT"
+        },
+        "site_lon": {
+          "env": "CAT205_SITE_LON"
+        }
+      },
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/rdf/unknown/aircraft",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat205Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat205"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "240",
+        "PORT": "50240"
+      },
+      "name": "cat240",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/video",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat240Status",
+          "wrapper": "sensor"
+        }
+      }
+    },
+    {
+      "vars": {
+        "N": "247",
+        "PORT": "50247"
+      },
+      "name": "cat247",
+      "outputs": {
+        "sensor": {
+          "key": "{root}/land/{source}/radar/neutral/sensor",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat247Status",
+          "wrapper": "sensor"
+        }
+      }
+    }
+  ]
+}

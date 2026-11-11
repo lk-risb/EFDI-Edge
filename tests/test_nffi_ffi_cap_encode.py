@@ -12,14 +12,14 @@ from protocols.vendors.nffi import ffi, nffi  # noqa: E402
 from protocols.vendors.random import cap  # noqa: E402
 
 TRACK = {"lat_deg": 54.687157, "lon_deg": 25.279652, "geo_alt_m": 123.4, "heading_deg": 271.5, "speed_ms": 12.5, "unit_type": "SFGPUCI----A---",
-         "callsign": "ALPHA-1", "source_system": "EFDI-LTU", "source_subsystem": "TAK", "transponder_id": "ANDROID-abc", "emergency": True, "nffi_strength": 4,
+         "callsign": "ALPHA-1", "source_system": "EFDI-NAT", "source_subsystem": "TAK", "transponder_id": "ANDROID-abc", "emergency": True, "nffi_strength": 4,
          "nffi_status": "OPERATIONAL", "nffi_date_time": "20261103171500", "classification": "NATO RESTRICTED", "nffi_sec_policy": "0", "nffi_sec_category": "0"}
 
 
 def test_nffi_roundtrip_both_versions():
     for version in ("1.3", "1.4"):
-        [out] = nffi.parse_nffi(nffi.build_nffi([TRACK], version=version, country="LTU"))
-        assert out["uid"] == "NFFI-EFDI-LTU-TAK-ANDROID-abc" and out["callsign"] == "ALPHA-1" and out["unit_type"] == "SFGPUCI----A---"
+        [out] = nffi.parse_nffi(nffi.build_nffi([TRACK], version=version, country="XXA"))
+        assert out["uid"] == "NFFI-EFDI-NAT-TAK-ANDROID-abc" and out["callsign"] == "ALPHA-1" and out["unit_type"] == "SFGPUCI----A---"
         assert abs(out["lat_deg"] - 54.687157) < 1e-6 and abs(out["lon_deg"] - 25.279652) < 1e-6 and out["geo_alt_m"] == 123.4
         assert out["heading_deg"] == 271.5 and abs(out["speed_ms"] - 12.5) < 0.01 and out["emergency"] is True and out["nffi_strength"] == 4
         assert out["nffi_status"] == "OPERATIONAL" and out["nffi_date_time"] == "20261103171500" and out["classification"] == "NATO RESTRICTED"
@@ -34,10 +34,10 @@ def test_nffi_several_tracks_and_refusals():
 
 def test_ffi_roundtrip_including_the_southern_western_hemisphere():
     tracks = ffi.parse_ffi(ffi.build_ffi([{**TRACK, "symbol_standard": "APP-6(B)", "ffi_time_epoch_s": 1793718900.0},
-                                          {"lat_deg": -33.85, "lon_deg": -70.25, "callsign": "B", "unit_type": "10031000001211000000"}], originator="LTU"))
+                                          {"lat_deg": -33.85, "lon_deg": -70.25, "callsign": "B", "unit_type": "10031000001211000000"}], originator="XXA"))
     assert len(tracks) == 2
     first, second = tracks
-    assert first["uid"] == "FFI-EFDI-LTU-TAK-ANDROID-abc" and first["callsign"] == "ALPHA-1" and first["unit_type"] == "SFGPUCI----A---" and first["symbol_standard"] == "APP-6(B)"
+    assert first["uid"] == "FFI-EFDI-NAT-TAK-ANDROID-abc" and first["callsign"] == "ALPHA-1" and first["unit_type"] == "SFGPUCI----A---" and first["symbol_standard"] == "APP-6(B)"
     assert abs(first["lat_deg"] - 54.687157) < 2e-5 and abs(first["lon_deg"] - 25.279652) < 2e-5 and first["ffi_time_epoch_s"] == 1793718900.0
     assert first["classification"] == "NATO RESTRICTED"
     assert abs(second["lat_deg"] + 33.85) < 2e-5 and abs(second["lon_deg"] + 70.25) < 2e-5

@@ -124,3 +124,50 @@ def make_stages(names, root: str, session, subscribe) -> tuple[dict, list]:
             raise ValueError("this repo has no check named {}".format(name))
     return stages, []
 
+
+def _radar_site(record: dict, hints: dict):
+    """Keep a radar's position on this host and use it: a status that reports a site is remembered (hint `site`), a polar plot is placed from
+    the remembered site or the route's fallback (hints `locate`, `default_site`), and a plot nobody can place is dropped (`position_required`).
+    The store is protocols/vendors/random/radar_privacy.py: a file on this host, never a key."""
+    from protocols.vendors.random import radar_privacy
+    site = hints.pop("site", None)
+    if site:
+        radar_privacy.record_site(*site)
+    locate, default = hints.pop("locate", None), hints.pop("default_site", None)
+    if locate and ("lat_deg" not in record or "lon_deg" not in record):
+        known = radar_privacy.site_for(record.get("sac", 0), record.get("sic", 0))
+        if known is None and default and None not in default:
+            known = default
+        if known is not None:
+            locate(record, known)
+    if hints.pop("position_required", False) and ("lat_deg" not in record or "lon_deg" not in record):
+        return None
+    return record, hints
+
+
+def _radar_privacy(record: dict, hints: dict):
+    """Withhold what gives a radar's position away, unless the operator lists that radar as shown on C2 (radar_privacy's visibility file; a
+    missing file means hidden). A track loses its range/azimuth fields and its raw view; a status loses its position and goes out as JSON
+    only (the typed views need a position)."""
+    from protocols.vendors.random import radar_privacy
+    kind = hints.pop("privacy", None)
+    if not kind:
+        return record, hints
+    shown = radar_privacy.show_on_c2(record.get("sac"), record.get("sic"))
+    if kind == "status":
+        if not shown:
+            hints["json_only"] = True
+        return radar_privacy.public_status(record, shown), hints
+    if not shown and "native" in hints:
+        hints["native"] = None
+    return radar_privacy.public_track(record, shown), hints
+
+
+def make_transforms(names, root: str, session) -> dict:
+    """The transforms a route can name: `radar_site` and `radar_privacy` (above). The same code in every repo: whether a radar is shown is
+    the operator's list on that host, and the default is hidden. A name nobody knows is refused."""
+    known = {"radar_site": _radar_site, "radar_privacy": _radar_privacy}
+    for name in names:
+        if name not in known:
+            raise ValueError("this repo has no transform named {}".format(name))
+    return {name: known[name] for name in names}

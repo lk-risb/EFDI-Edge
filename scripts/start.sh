@@ -487,7 +487,7 @@ launch() {
             EFDI_PROTOC_PYTHON="$PYTHON" "$SCRIPT_DIR/scripts/generate-protobuf.sh" >/dev/null
             for category in $(printf '%s' "${EDGE_TRANSLATE_CATEGORIES:-34,48}" | tr ',' ' '); do
                 [[ "$category" =~ ^[0-9]+$ ]] || continue
-                _start "edge-translate-cat${category}" protocols/vendors/asterix/cat.py --category "$category" --zenoh-raw
+                _start "edge-translate-cat${category}" translator/main.py "cat${category}@zenoh"
             done
             ;;
 

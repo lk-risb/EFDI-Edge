@@ -81,7 +81,7 @@ class Session:
 
 
 class Sample:
-    key_expr = "LTU/CISB/partner/raw/nffi/c2-source"
+    key_expr = "NAT/ORG/partner/raw/nffi/c2-source"
 
     def __init__(self, payload):
         self.payload = payload

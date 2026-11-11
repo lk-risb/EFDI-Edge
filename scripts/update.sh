@@ -38,7 +38,7 @@ done
 # shellcheck source=scripts/_banner.sh
 [[ -f "$ROOT/scripts/_banner.sh" ]] && { . "$ROOT/scripts/_banner.sh"; os_banner; }
 
-# ── Startup banner (ported from the INTCORE installer's ASCII splash) ──────
+# ── Startup banner ──────
 echo -e "${C}"
 cat <<'BANNER'
 =================================================
@@ -53,7 +53,7 @@ echo -e "${NC}"
 
 banner "Update"
 
-# Numbered, framed step banners (ported from the INTCORE installer's
+# Numbered, framed step banners (
 # "====\n[N/TOTAL] Title...\n====" style), overriding _spinner.sh's plain
 # underlined section() for this script only.
 TOTAL_STEPS=10
