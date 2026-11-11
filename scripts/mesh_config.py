@@ -27,7 +27,7 @@ KEY = re.compile(r"^[A-Za-z0-9._\-/*$]+$")
 MESSAGES = '"put", "delete", "declare_subscriber", "query", "declare_queryable", "reply", "liveliness_token", "declare_liveliness_subscriber", "liveliness_query"'
 
 
-def parse(peers: str, keys: str, upstream: str = "") -> tuple[list, list, list, list]:
+def parse(peers: str, keys: str, upstream: str = "", gateways: str = "") -> tuple[list, list, list, list]:
     names, endpoints = [], []
     for item in (p.strip() for p in peers.split(",") if p.strip()):
         name, _, endpoint = item.partition("=")
@@ -43,12 +43,17 @@ def parse(peers: str, keys: str, upstream: str = "") -> tuple[list, list, list, 
     for key in shared:
         if not KEY.match(key) or key.startswith(("@", "/")) or key in ("**", "*") or "//" in key:
             raise ValueError("mesh key %r is not allowed" % key)
+    for endpoint in (g.strip() for g in gateways.split(",") if g.strip()):      # the other gateways: dialled too, so no single gateway is a single point
+        if not ENDPOINT.match(endpoint):
+            raise ValueError("gateway endpoint %r must look like tls/host:7447" % endpoint)
+        if endpoint not in endpoints:
+            endpoints.append(endpoint)
     ups = []
     for name in (u.strip() for u in upstream.split(",") if u.strip()):
         if not re.match(r"^[A-Za-z0-9._-]+$", name):
             raise ValueError("upstream certificate name %r is not allowed" % name)
         ups.append(name)
-    if (names or ups) and not shared:
+    if (names or ups or endpoints) and not shared:
         raise ValueError("mesh peers need at least one key to share (--keys)")
     return sorted(set(names)), endpoints, shared, sorted(set(ups))
 
@@ -71,6 +76,7 @@ def patch(text: str, names: list, endpoints: list, keys: list, upstream: list | 
     if not found:
         raise ValueError("config layout not recognised (no connect endpoints)")
     base = re.sub(r"\s*/\*mesh-begin\*/.*?/\*mesh-end\*/", "", found.group(2), flags=re.S).strip().rstrip(",").strip()
+    endpoints = [e for e in endpoints if '"%s"' % e not in base]          # the gateway this router already dials is not listed twice
     if endpoints:
         mesh = "/*mesh-begin*/ " + ", ".join('"%s"' % e for e in endpoints) + ", /*mesh-end*/"
         inner = (base + ", " if base else "") + mesh
@@ -106,6 +112,7 @@ def main() -> int:
     parser.add_argument("--peers", default=os.environ.get("EDGE_MESH_PEERS", ""))
     parser.add_argument("--keys", default=os.environ.get("EDGE_MESH_KEYS", ""))
     parser.add_argument("--upstream", default=os.environ.get("EDGE_MESH_UPSTREAM", ""))
+    parser.add_argument("--gateways", default=os.environ.get("EDGE_MESH_GATEWAYS", ""), help="Zenoh endpoints of every gateway, comma separated")
     parser.add_argument("--state", default="", help="mesh.json written by the router's fleet-intent pull; used when no --peers is given")
     args = parser.parse_args()
     if not os.path.isfile(args.config):
@@ -116,12 +123,12 @@ def main() -> int:
         try:
             with open(args.state, encoding="utf-8") as handle:
                 saved = json.load(handle)
-            args.peers, args.keys, args.upstream = str(saved["peers"]), str(saved["keys"]), str(saved["upstream"])
+            args.peers, args.keys, args.upstream, args.gateways = str(saved["peers"]), str(saved["keys"]), str(saved["upstream"]), str(saved.get("gateways", ""))
         except (OSError, ValueError, KeyError):
             print("unreadable %s" % args.state, file=sys.stderr)
             return 2
     try:
-        names, endpoints, keys, upstream = parse(args.peers, args.keys, args.upstream)
+        names, endpoints, keys, upstream = parse(args.peers, args.keys, args.upstream, args.gateways)
         original = open(args.config, encoding="utf-8").read()
         patched = patch(original, names, endpoints, keys, upstream)
     except ValueError as err:

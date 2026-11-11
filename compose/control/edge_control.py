@@ -31,7 +31,67 @@ PID_DIR = os.path.join(STATE, ".pids")
 COUNTER_FILE = os.path.join(STATE, "edge-control.counter")
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts")
 ROOT_PATH = os.environ.get("EDGE_CONTROL_ROOT") or os.path.join(os.environ.get("EFDI_CERT_DIR", ""), "efdi-ca-root.pem")
-SIGNERS = {s.strip() for s in (os.environ.get("EDGE_CONTROL_SIGNERS") or os.environ.get("EFDI_PARENT_NAMESPACE") or "gateway1").split(",") if s.strip()}
+BASE_SIGNERS = frozenset(s.strip() for s in (os.environ.get("EDGE_CONTROL_SIGNERS") or os.environ.get("EFDI_PARENT_NAMESPACE") or "gateway1").split(",") if s.strip())
+GATEWAYS_FILE = os.path.join(STATE, "gateways.json")       # the gateways an already trusted gateway told this router about (name, console URL)
+_GATEWAY_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_GATEWAY_URL = re.compile(r"^https://[A-Za-z0-9.\-\[\]:]{1,253}(:[0-9]{1,5})?$")
+
+
+def known_gateways(path: str | None = None) -> list[dict]:
+    try:
+        with open(path or GATEWAYS_FILE, encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return [g for g in value if isinstance(g, dict) and isinstance(g.get("name"), str) and _GATEWAY_NAME.match(g["name"])
+            and isinstance(g.get("url"), str) and _GATEWAY_URL.match(g["url"])][:16] if isinstance(value, list) else []
+
+
+# The names this router obeys: the ones it was installed with, plus every gateway a trusted gateway vouched for. Kept as ONE set object that is
+# updated in place, because the command handler and the intent pull both hold it.
+SIGNERS = set(BASE_SIGNERS) | {g["name"] for g in known_gateways()}
+
+
+GATEWAY_SUFFIX = "-gateway"      # layer naming of certificate names; only the CA can issue one
+
+
+def signers_for(envelope) -> set[str]:
+    """Who this router obeys for this message: the installed names, the gateways it was told about, and ANY certificate whose name ends in
+    -gateway. The last rule is what keeps a router from being locked out when every old gateway is lost and a new one is stood up: the new one
+    needs only a -gateway certificate from the same CA, not a name this router has seen before. The chain to the CA root, the signature, the
+    target and the freshness are still checked by verify()."""
+    names = set(SIGNERS)
+    try:
+        if isinstance(envelope, (bytes, bytearray)):
+            envelope = json.loads(envelope)
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        leaf = x509.load_pem_x509_certificates(envelope["chain"].encode())[0]
+        names |= {str(a.value) for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if str(a.value).lower().endswith(GATEWAY_SUFFIX)}
+    except Exception:  # noqa: BLE001 - an unreadable message is refused by verify() with its own reason
+        pass
+    return names
+
+
+def apply_gateways(gateways: list, path: str | None = None) -> dict:
+    """Remember every gateway of the group (from an intent a trusted gateway signed): this router then obeys each of them and may ask any of them
+    for its intent, so it belongs to no single gateway. One bad entry refuses the whole list. An empty list goes back to the installed names.
+    A gateway taken off the list is no longer obeyed (unless it is one of the installed names)."""
+    path = path or GATEWAYS_FILE
+    if not isinstance(gateways, list) or len(gateways) > 16 or not all(
+            isinstance(g, dict) and isinstance(g.get("name"), str) and _GATEWAY_NAME.match(g["name"]) and isinstance(g.get("url"), str)
+            and _GATEWAY_URL.match(g["url"].rstrip("/")) for g in gateways):
+        return {"ok": False, "error": "not a valid list of gateways"}
+    clean = [{"name": g["name"], "url": g["url"].rstrip("/")} for g in gateways]
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump(clean, handle)
+        os.replace(path + ".tmp", path)
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
+    SIGNERS.clear()
+    SIGNERS.update(BASE_SIGNERS | {g["name"] for g in clean})
+    return {"ok": True, "gateways": len(clean)}
 # zenoh is the link the command arrived on; edge-control is this process.
 RESTARTABLE = {"admin-control", "cert-renewer", "presence", "supervisor", "router-watchdog", "edge-udp-ingress", "edge-translate"}
 
@@ -477,7 +537,7 @@ def execute(payload: dict) -> dict:
 def handle(raw: bytes, root_pem: bytes, now: float | None = None) -> dict:
     """Verify and execute one command; returns the status record to publish."""
     try:
-        payload = verify(raw, root_pem=root_pem, signers=SIGNERS, target=SLOT, last_counter=read_counter(), now=now)
+        payload = verify(raw, root_pem=root_pem, signers=signers_for(raw), target=SLOT, last_counter=read_counter(), now=now)
     except CommandError as exc:
         return {"ok": False, "refused": str(exc)}
     write_counter(payload["counter"])    # before running, so a crash mid-command cannot replay it
@@ -550,17 +610,18 @@ def apply_mesh(mesh: dict | None, config_path: str | None = None, state_path: st
             others = [p for p in mesh["peers"] if str(p["name"]).lower() != me]
             peers = ",".join("{}={}".format(p["name"], p["endpoint"]) if p.get("endpoint") else str(p["name"]) for p in others)
             keys, upstream = ",".join(mesh["keys"]), ",".join(mesh.get("upstream") or [])
+            gateways = ",".join(mesh.get("gateways") or [])
         else:
-            peers = keys = upstream = ""
-        parsed = mesh_config.parse(peers, keys, upstream)
+            peers = keys = upstream = gateways = ""
+        parsed = mesh_config.parse(peers, keys, upstream, gateways)
         with open(config_path, encoding="utf-8") as handle:
             original = handle.read()
         patched = mesh_config.patch(original, *parsed)
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
-    if peers or upstream:
+    if peers or upstream or gateways:
         with open(state_path + ".tmp", "w", encoding="utf-8") as handle:
-            json.dump({"peers": peers, "keys": keys, "upstream": upstream}, handle)
+            json.dump({"peers": peers, "keys": keys, "upstream": upstream, "gateways": gateways}, handle)
         os.replace(state_path + ".tmp", state_path)
     elif os.path.exists(state_path):
         os.remove(state_path)
@@ -595,7 +656,8 @@ def start_intent_pull(root_pem: bytes) -> None:
     if os.environ.get("EDGE_INTENT_PULL", "1") == "0" or not env["GATEWAY_WEBUI_URL"] or not env["EFDI_CERT_DIR"]:
         print("edge-control: intent pull is off (EDGE_INTENT_PULL=0 or GATEWAY_WEBUI_URL / EFDI_CERT_DIR not set)", flush=True)
         return
-    hooks = {"apply_settings": apply_settings, "apply_mesh": apply_mesh, "apply_signers": apply_signers, "restart": _restart_service, "update": update, "version": git_version,
+    hooks = {"apply_settings": apply_settings, "apply_mesh": apply_mesh, "apply_signers": apply_signers, "apply_gateways": apply_gateways,
+             "gateway_urls": lambda: [g["url"] for g in known_gateways()], "signers_for": signers_for, "restart": _restart_service, "update": update, "version": git_version,
              "update_busy": lambda: _update_state().get("state") == "running", "last_update": _update_state}
     threading.Thread(target=intent_pull.loop, args=(env, root_pem, INTENT_STATE, hooks, SIGNERS), name="intent-pull", daemon=True).start()
     print("edge-control: pulling fleet intent from {}".format(env["GATEWAY_WEBUI_URL"]), flush=True)
