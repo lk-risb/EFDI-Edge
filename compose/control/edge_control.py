@@ -205,6 +205,7 @@ def service_log(args: dict) -> dict:
 UPDATE_LOG = os.path.join(STATE, "logs", "update.log")          # `logs` with service "update" reads it
 LEDGER = os.path.join(STATE, "deploy-history.jsonl")           # append-only: one row when an update starts (pending), one when it ends (done / failed)
 INTENT_STATE = os.path.join(STATE, "intent-applied.json")        # what fleet intent this router has applied (intent_pull.py)
+OS_RESULT = os.path.join(STATE, "last-os-update.json")        # same shape, for os_update
 UPDATE_RESULT = os.path.join(STATE, "last-update.json")         # {"state": "running"} while it runs, then {"state": "done", "rc": n, ...}
 
 
@@ -331,6 +332,37 @@ def local_traffic(directory: str | None = None) -> dict:
     return out
 
 
+def os_update(args: dict) -> dict:
+    """Patch the host OS (update.sh --os-only: apt update + upgrade; the code is not touched) and answer at once. Detached like `update`, because
+    apt may restart services; the outcome is in `status` (last_os_update, os). A reboot is NOT done here: the fleet command `reboot` is separate."""
+    try:
+        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
+        with open(OS_RESULT, "w", encoding="utf-8") as handle:
+            json.dump({"state": "running", "at": int(time.time())}, handle)
+        ledger_row(LEDGER, {"action": "os_update", "state": "pending"})
+        script = ('"$@" >"$EFDI_UPD_LOG" 2>&1 </dev/null; rc=$?; '
+                  'printf \'{"state": "done", "rc": %s, "at": %s}\\n\' "$rc" "$(date +%s)" >"$EFDI_OS_RESULT"; '
+                  'if [ "$rc" = 0 ]; then st=done; else st=failed; fi; '
+                  'printf \'{"action": "os_update", "operator": "gateway", "rc": %s, "state": "%s", "ts": %s}\\n\' "$rc" "$st" "$(date +%s)" >>"$EFDI_UPD_LEDGER"')
+        subprocess.Popen(["sh", "-c", script, "os_update", os.path.join(SCRIPTS, "update.sh"), "--os-only", "--yes"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         env={**os.environ, "EFDI_NONINTERACTIVE": "1", "EFDI_UPD_LOG": UPDATE_LOG, "EFDI_OS_RESULT": OS_RESULT, "EFDI_UPD_LEDGER": LEDGER})
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[-300:]}
+    return {"ok": True, "started": True, "note": "OS patching runs detached; see status (last_os_update, os) and logs (service update)"}
+
+
+def os_facts() -> dict | None:
+    """pending=<packages to upgrade> reboot=<0|1> from scripts/_os.sh; None when it cannot be read (not an apt host)."""
+    try:
+        line = subprocess.run(["bash", "-c", '. "$1/_os.sh"; os_state', "x", SCRIPTS], capture_output=True, text=True, timeout=20,
+                              stdin=subprocess.DEVNULL).stdout.strip()
+        found = dict(part.split("=", 1) for part in line.split() if "=" in part)
+        return {"pending": int(found["pending"]), "reboot_required": found.get("reboot") == "1"}
+    except (subprocess.TimeoutExpired, OSError, KeyError, ValueError):
+        return None
+
+
 def facts() -> dict:
     """What the gateway needs to know about this router besides which services run; any item that cannot be read is None."""
     out: dict = {"now": int(time.time()), "edge_translate": os.environ.get("EDGE_TRANSLATE") == "1"}
@@ -365,6 +397,12 @@ def facts() -> dict:
             out["last_update"] = json.load(handle)
     except (OSError, ValueError):
         out["last_update"] = None
+    try:
+        with open(OS_RESULT, encoding="utf-8") as handle:
+            out["last_os_update"] = json.load(handle)
+    except (OSError, ValueError):
+        out["last_os_update"] = None
+    out["os"] = os_facts()
     try:
         from cryptography import x509
         name = os.environ.get("PARTNER_NAMESPACE", "")
@@ -402,6 +440,8 @@ def execute(payload: dict) -> dict:
         return service_log(args if isinstance(args, dict) else {})
     if action == "update":
         return update(args if isinstance(args, dict) else {})
+    if action == "os_update":
+        return os_update(args if isinstance(args, dict) else {})
     return {"ok": False, "error": "unknown action: {!r}".format(action)}
 
 

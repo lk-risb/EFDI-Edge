@@ -181,6 +181,13 @@ case "$PKG_MGR" in
     *) warn "No supported package manager (apt/dnf) found — skipping OS update." ;;
 esac
 
+# The OS has its own track from here on: unattended SECURITY upgrades, no automatic reboot (scripts/_os.sh). EFDI_OS_AUTO_SECURITY=0 leaves the host alone.
+if [ "${EFDI_OS_AUTO_SECURITY:-1}" = 1 ] && [ "$PKG_MGR" = apt ]; then
+    # shellcheck source=scripts/_os.sh
+    . "$SCRIPT_DIR/scripts/_os.sh"
+    os_auto_security || warn "Unattended security upgrades were not enabled; patch the OS yourself (update.sh --os)."
+fi
+
 REBOOT_NEEDED=0
 [ -f /var/run/reboot-required ] && REBOOT_NEEDED=1
 if [ "$PKG_MGR" = "dnf" ] && command -v needs-restarting &>/dev/null; then
