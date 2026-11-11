@@ -19,7 +19,17 @@ def git(cwd, *args):
 
 
 @pytest.fixture
-def repos(tmp_path):
+def signers(tmp_path):
+    """An SSH key, an allowed-signers file naming it, and git set up to sign with it (the way a release manager signs a tag)."""
+    key = tmp_path / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "t@t", "-f", str(key)], check=True)
+    allowed = tmp_path / "allowed_signers"
+    allowed.write_text('t@t namespaces="git" ' + (tmp_path / "key.pub").read_text())
+    return key, allowed
+
+
+@pytest.fixture
+def repos(tmp_path, signers):
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     git(tmp_path, "clone", "-q", str(origin), str(work))
@@ -28,24 +38,30 @@ def repos(tmp_path):
         git(work, "add", "f")
         git(work, "commit", "-q", "-m", f"c{n}")
         if n == 2:
-            git(work, "tag", "-a", "v0.2.0", "-m", "v0.2.0")
+            git(work, "-c", "gpg.format=ssh", "-c", f"user.signingkey={signers[0]}.pub", "-c", "gpg.ssh.program=ssh-keygen", "tag", "-s", "v0.2.0", "-m", "v0.2.0")
     git(work, "push", "-q", "origin", "main", "--tags")
     return work
 
 
-def test_default_target_is_the_upstream_tip_and_a_tag_and_describe(repos):
+def test_default_target_is_the_upstream_tip_and_a_tag_and_describe(repos, signers):
     git(repos, "reset", "-q", "--hard", "v0.2.0")
     tip = git(repos, "rev-parse", "origin/main")
     assert sh(repos, 'release_target origin/main "" 0 /nope').stdout.strip() == tip
-    assert sh(repos, 'EFDI_ALLOW_UNSIGNED=1 release_target origin/main v0.2.0 0 /nope').stdout.strip() == git(repos, "rev-parse", "v0.2.0^{commit}")
+    assert sh(repos, f'release_target origin/main v0.2.0 0 /nope {signers[1]}').stdout.strip() == git(repos, "rev-parse", "v0.2.0^{commit}")
     assert sh(repos, "release_describe").stdout.strip() == "v0.2.0"
     assert "no tag 'v9'" in sh(repos, 'release_target origin/main v9 0 /nope').stderr
 
 
-def test_a_tag_is_refused_without_a_signers_file_unless_unsigned_is_allowed(repos):
+def test_a_tag_is_refused_without_a_signers_file_and_there_is_no_way_around_it(repos, signers, tmp_path):
     refused = sh(repos, 'release_target origin/main v0.2.0 0 /nope')
-    assert refused.returncode == 1 and "cannot be verified" in refused.stderr and "EFDI_ALLOW_UNSIGNED=1" in refused.stderr
-    assert sh(repos, 'EFDI_ALLOW_UNSIGNED=1 release_target origin/main v0.2.0 0 /nope').returncode == 0
+    assert refused.returncode == 1 and "cannot be verified" in refused.stderr
+    assert sh(repos, 'EFDI_ALLOW_UNSIGNED=1 release_target origin/main v0.2.0 0 /nope').returncode == 1     # the old switch is gone
+    assert sh(repos, f'release_target origin/main v0.2.0 0 /nope {signers[1]}').returncode == 0
+    other = tmp_path / "other"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "x@x", "-f", str(other)], check=True)
+    stranger = tmp_path / "stranger"
+    stranger.write_text('x@x namespaces="git" ' + (tmp_path / "other.pub").read_text())
+    assert "not signed by an allowed signer" in sh(repos, f'release_target origin/main v0.2.0 0 /nope {stranger}').stderr
     assert sh(repos, 'release_target origin/main "" 0 /nope').returncode == 0          # the branch tip is not a tag; rollback is not either
 
 

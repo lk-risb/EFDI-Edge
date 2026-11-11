@@ -3,7 +3,7 @@
 #
 #   update.sh                 move to the tip of this branch's upstream (shows the changes and asks first when run from a terminal)
 #   update.sh --to <tag>      move to a release tag (for example v0.9.0, or stable); checked with git verify-tag against a signers file
-#                             (EFDI_ALLOWED_SIGNERS, or $POD_STATE_DIR/allowed_signers); refused without one unless EFDI_ALLOW_UNSIGNED=1
+#                             (EFDI_ALLOWED_SIGNERS, or $POD_STATE_DIR/allowed_signers); refused without one
 #   update.sh --rollback      go back to the version this checkout was on before the last update
 #   --os                      also patch the host OS (apt upgrade) AFTER the code update; a failure there only warns
 #   --os-only                 patch the host OS and nothing else (no fetch); the fleet command os_update runs this

@@ -10,7 +10,7 @@
 #   release_remember <old-commit> <file>   records where we came from, for --rollback
 #
 # Tags are checked with `git verify-tag` against a signers file (SSH signatures: git config gpg.format ssh, allowed signers file). Without a
-# signers file a tag is REFUSED, unless EFDI_ALLOW_UNSIGNED=1 (a check that ships off is the same as no check). Moving to the branch tip is not a tag.
+# signers file a tag is REFUSED, with no way around it (a check that can be switched off is the same as no check). Moving to the branch tip is not a tag.
 
 release_describe() {
     git describe --tags --always 2>/dev/null || git rev-parse --short HEAD
@@ -30,8 +30,8 @@ release_target() {
         if [ -n "$signers" ]; then
             git -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$tag" >/dev/null 2>&1 \
                 || { echo "tag '$tag' is not signed by an allowed signer ($signers)" >&2; return 1; }
-        elif [ "${EFDI_ALLOW_UNSIGNED:-0}" != 1 ]; then
-            echo "no signers file, so tag '$tag' cannot be verified: put the allowed signers file at \${POD_STATE_DIR}/allowed_signers (or set EFDI_ALLOWED_SIGNERS), or set EFDI_ALLOW_UNSIGNED=1 to accept an unsigned tag" >&2
+        else
+            echo "no signers file, so tag '$tag' cannot be verified: put the allowed signers file at \${POD_STATE_DIR}/allowed_signers (or set EFDI_ALLOWED_SIGNERS)" >&2
             return 1
         fi
         printf '%s\n' "$commit"
