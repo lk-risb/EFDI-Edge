@@ -20,6 +20,7 @@ tables of the milstd package). A track this pod itself sent to SitaWare (this po
 published) and SitaWare sends back is dropped (fusion.is_own_force_track); a partner pod's tracks are kept.
 """
 
+import re
 import time
 from datetime import datetime, timezone
 from xml.sax.saxutils import escape as xml_escape
@@ -192,3 +193,9 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
 
 
 encode = build_ffi         # the encoder of this protocol sits in the same file
+
+
+def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
+    """The bytes as this protocol's route reads them when `data` is an APP-11 FFI document (root FriendlyForceInformation), else None."""
+    match = nffi._ROOT_ELEMENT.match(data[:2048])
+    return data if match and match.group(1) == b"FriendlyForceInformation" else None
