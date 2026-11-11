@@ -172,6 +172,23 @@ def reboot() -> dict:
     return {"ok": True, "note": "rebooting the device in about 5 seconds"}
 
 
+def self_destruct(args: dict) -> dict:
+    """Wipe everything EFDI from this router (scripts/self-destruct.sh --execute), for a lost or compromised device. The order must carry
+    `confirm` equal to "WIPE <this machine's hostname>": a wrong name is refused and the answer names the right one, so a wipe cannot land on
+    a router the operator did not mean. Runs detached a few seconds later so the answer goes out first. It cannot be undone; inside a container
+    it wipes the pod, not the host around it (scripts/router/self-destruct-host.sh is run on the host by hand)."""
+    import socket
+    expected = "WIPE " + socket.gethostname()
+    if not isinstance(args, dict) or args.get("confirm") != expected:
+        return {"ok": False, "error": "confirm must be exactly 'WIPE <hostname>' of this router", "hostname": socket.gethostname()}
+    try:
+        subprocess.Popen(["sh", "-c", 'sleep 5; exec "$@" >/dev/null 2>&1 </dev/null', "wipe", os.path.join(SCRIPTS, "self-destruct.sh"), "--execute",
+                          "--confirm", expected], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
+    return {"ok": True, "started": True, "note": "wiping this router in about 5 seconds; revoke its certificate name and its NetBird peer now"}
+
+
 def restart_pod() -> dict:
     """Restart the CONTAINER this router runs in: stop its first process, which stops the router cleanly (the entrypoint traps TERM) and exits;
     Docker's restart policy then starts the container again and the entrypoint brings the router back. Not possible outside a container."""
@@ -442,6 +459,8 @@ def execute(payload: dict) -> dict:
         return update(args if isinstance(args, dict) else {})
     if action == "os_update":
         return os_update(args if isinstance(args, dict) else {})
+    if action == "self_destruct":
+        return self_destruct(args if isinstance(args, dict) else {})
     return {"ok": False, "error": "unknown action: {!r}".format(action)}
 
 
