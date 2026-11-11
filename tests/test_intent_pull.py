@@ -135,3 +135,24 @@ def test_plain_http_is_refused_and_failures_back_off():
         ip.fetch("http://gw.example.test", "/x", b"k", b"c", NOW)
     assert ip.next_wait(0, rng=lambda: 0.5) == pytest.approx(300) and ip.next_wait(3, rng=lambda: 0.5) == pytest.approx(2400)
     assert ip.next_wait(10, rng=lambda: 0.5) == pytest.approx(ip.MAX_BACKOFF_S)
+
+
+def test_a_new_gateway_with_a_gateway_certificate_is_obeyed_without_being_known_by_name(monkeypatch):
+    """Every old gateway lost, a new one stood up: the router must not be locked out. Role (a -gateway name from our CA), not a remembered name."""
+    import edge_control as edge
+    from signed_command import sign
+    ca_key, ca_cert = _ca()
+    root = ca_cert.public_bytes(serialization.Encoding.PEM)
+    monkeypatch.setattr(edge, "read_counter", lambda: 0)
+    monkeypatch.setattr(edge, "write_counter", lambda n: None)
+    monkeypatch.setattr(edge, "execute", lambda payload: {"ok": True})
+    order = {"action": "status", "target": edge.SLOT, "issued_at": NOW, "counter": 7}
+
+    def answer(cn, signing_ca=(ca_key, ca_cert)):
+        key, chain = _leaf(signing_ca[0], signing_ca[1], cn)
+        return edge.handle(json.dumps(sign(order, key, chain)).encode(), root, now=NOW)
+
+    assert "never-seen-before-gateway" not in edge.SIGNERS
+    assert answer("never-seen-before-gateway")["ok"] is True
+    assert "refused" in answer("some-other-edge") and "refused" in answer("gatewayish")
+    assert "refused" in answer("evil-gateway", _ca())                    # the right name from another CA is not ours

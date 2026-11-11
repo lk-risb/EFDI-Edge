@@ -92,3 +92,45 @@ def test_signers_from_the_intent_are_written_once_and_a_bad_list_changes_nothing
     state = ip.apply_payload(payload, {}, table, 1.0)
     ip.apply_payload({**payload, "counter": 6}, state, table, 2.0)
     assert calls == [KEY_LINE + "\n"]                                   # the same list is not rewritten every round
+
+
+def test_every_gateway_is_dialled_and_the_one_already_dialled_is_not_listed_twice(tmp_path, monkeypatch):
+    config, state = setup(tmp_path, monkeypatch)
+    mesh = {**MESH, "gateways": ["tls/gw:7447", "tls/gw-b:7447"], "upstream": ["gw-a", "gw-b"]}
+    assert ec.apply_mesh(mesh, str(config), str(state), restart=lambda: None, listening=lambda: True)["ok"]
+    text = config.read_text()
+    import re
+    connect = re.search(r"connect:.*?\]", text, re.S).group(0)
+    assert connect.count('"tls/gw:7447"') == 1 and '"tls/gw-b:7447"' in connect and 'cert_common_names: ["gw-a", "gw-b"]' in text
+    assert "tls/gw-b:7447" in state.read_text()                     # update.sh keeps it
+    lone = {"peers": [{"name": "A-EDGE", "endpoint": ""}], "keys": ["x/A-EDGE/**"], "upstream": ["gw-a", "gw-b"], "gateways": ["tls/gw-b:7447"]}
+    config.write_text(TEMPLATE)
+    assert ec.apply_mesh(lone, str(config), str(state), restart=lambda: None, listening=lambda: True)["ok"] and '"tls/gw-b:7447"' in config.read_text()
+
+
+def test_a_router_obeys_every_gateway_it_was_told_about_and_forgets_a_removed_one(tmp_path, monkeypatch):
+    path = str(tmp_path / "gateways.json")
+    before = set(ec.SIGNERS)
+    same_object = ec.SIGNERS
+    try:
+        assert ec.apply_gateways([{"name": "gw-a", "url": "https://gw-a.example/"}, {"name": "gw-b", "url": "https://10.0.0.2:1414"}], path) == {"ok": True, "gateways": 2}
+        assert {"gw-a", "gw-b"} <= ec.SIGNERS and ec.SIGNERS is same_object and set(ec.BASE_SIGNERS) <= ec.SIGNERS
+        assert [g["url"] for g in ec.known_gateways(path)] == ["https://gw-a.example", "https://10.0.0.2:1414"]
+        assert ec.apply_gateways([{"name": "gw-a", "url": "https://gw-a.example"}], path)["ok"] and "gw-b" not in ec.SIGNERS
+        for bad in ([{"name": "gw a", "url": "https://x"}], [{"name": "gw", "url": "http://x"}], "x", [{"name": "g", "url": "https://x"}] * 17):
+            assert not ec.apply_gateways(bad, path)["ok"]
+        assert "gw-a" in ec.SIGNERS                                  # a refused list changes nothing
+    finally:
+        ec.SIGNERS.clear()
+        ec.SIGNERS.update(before)
+
+
+def test_intent_hands_the_gateway_list_over_once():
+    calls = []
+    table = {"apply_settings": lambda s: {"ok": True, "restart": []}, "restart": lambda s: None, "update": lambda a: None, "version": lambda: "v1",
+             "update_busy": lambda: False, "last_update": lambda: {}, "apply_gateways": lambda g: calls.append(g) or {"ok": True}}
+    gateways = [{"name": "gw-a", "url": "https://gw-a.example"}]
+    payload = {"version": 1, "release": None, "settings": {}, "counter": 5, "gateways": gateways}
+    state = ip.apply_payload(payload, {}, table, 1.0)
+    ip.apply_payload({**payload, "counter": 6}, state, table, 2.0)
+    assert calls == [gateways]

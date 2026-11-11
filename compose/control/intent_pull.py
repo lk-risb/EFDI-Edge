@@ -75,6 +75,14 @@ def apply_payload(payload: dict, state: dict, hooks: dict, now: float) -> dict:
             new["mesh"] = mesh_digest
         else:
             new["error"] = ("mesh: " + str(result.get("error", "refused")))[:200]      # tried again next round; settings and release are not held up by it
+    gateways = payload.get("gateways") if isinstance(payload.get("gateways"), list) else []
+    gateways_digest = hashlib.sha256(json.dumps(gateways, sort_keys=True).encode()).hexdigest()[:16] if gateways else ""
+    if "apply_gateways" in hooks and gateways_digest != state.get("gateways", ""):
+        result = hooks["apply_gateways"](gateways)               # every gateway this router obeys and may ask; [] = back to the one it was installed with
+        if result.get("ok"):
+            new["gateways"] = gateways_digest
+        else:
+            new["error"] = ("gateways: " + str(result.get("error", "refused")))[:200]
     signers = payload.get("signers") if isinstance(payload.get("signers"), str) else ""
     if signers and "apply_signers" in hooks and hashlib.sha256(signers.encode()).hexdigest()[:16] != state.get("signers", ""):
         result = hooks["apply_signers"](signers)                 # who may sign a release: the gateway's list becomes this router's allowed_signers
@@ -99,10 +107,23 @@ def run_once(env: dict, root_pem: bytes, state_path: str, hooks: dict, signers: 
     name, cert_dir = env["PARTNER_NAMESPACE"], env["EFDI_CERT_DIR"]
     state = read_state(state_path)
     with open(os.path.join(cert_dir, name + "-key.pem"), "rb") as key, open(os.path.join(cert_dir, name + "-cert.pem"), "rb") as cert:
-        envelope = fetch(env["GATEWAY_WEBUI_URL"], os.path.join(cert_dir, "efdi-ca-root.pem"), key.read(), cert.read(), now, urlopen)
-    payload = verify(envelope, root_pem=root_pem, signers=signers, target=name, last_counter=int(state.get("counter", 0)), now=now)
-    if payload["action"] != "intent":
-        raise CommandError("not an intent")
+        key_pem, chain_pem = key.read(), cert.read()
+    # Any gateway will do: the one this router was installed with first, then the others it has been told about. The first that answers with a
+    # valid intent is used; the error of the last one is raised when none does.
+    urls = [env["GATEWAY_WEBUI_URL"]] + [u for u in (hooks.get("gateway_urls") or (lambda: []))() if u != env["GATEWAY_WEBUI_URL"]]
+    payload, failure = None, None
+    for url in [u for u in urls if u]:
+        try:
+            envelope = fetch(url, os.path.join(cert_dir, "efdi-ca-root.pem"), key_pem, chain_pem, now, urlopen)
+            payload = verify(envelope, root_pem=root_pem, signers=(hooks["signers_for"](envelope) if "signers_for" in hooks else signers), target=name,
+                             last_counter=int(state.get("counter", 0)), now=now)
+            if payload["action"] != "intent":
+                raise CommandError("not an intent")
+            break
+        except Exception as exc:  # noqa: BLE001 - try the next gateway
+            payload, failure = None, exc
+    if payload is None:
+        raise failure if failure is not None else CommandError("no gateway address is known")
     new = apply_payload(payload, state, hooks, now)
     write_state(state_path, new)
     return new
