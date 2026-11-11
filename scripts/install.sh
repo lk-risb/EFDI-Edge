@@ -532,6 +532,10 @@ if [ -d "${POD_STATE_DIR}/zenoh/config.json5" ]; then
     rmdir "${POD_STATE_DIR}/zenoh/config.json5" 2>/dev/null || true
 fi
 envsubst < "$SCRIPT_DIR/examples/zenoh-router.json5.tmpl" > "${POD_STATE_DIR}/zenoh/config.json5"
+# Optional edge-to-edge mesh (EDGE_MESH_PEERS / EDGE_MESH_KEYS in compose/.env; dormant when empty): scripts/mesh_config.py.
+python3 "$SCRIPT_DIR/scripts/mesh_config.py" "${POD_STATE_DIR}/zenoh/config.json5" \
+    --peers "$(env_value EDGE_MESH_PEERS)" --keys "$(env_value EDGE_MESH_KEYS)" --state "${POD_STATE_DIR}/mesh.json" --upstream "$(env_value EDGE_MESH_UPSTREAM)" >/dev/null \
+    || [ $? -eq 10 ] || warn "Edge mesh settings were not applied (see scripts/mesh_config.py)"
 ok "Zenoh config written: ${POD_STATE_DIR}/zenoh/config.json5 (mTLS, connects to ${ZENOH_FABRIC_ENDPOINT})"
 section_done
 

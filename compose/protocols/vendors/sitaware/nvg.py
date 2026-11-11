@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""NVG 2.0 XML -> normalized tracks. Pure: no Zenoh, sockets, keys, roots, env or state paths.
+
+`decode(data, origin)` is the translator contract: one NVG document in, `[(record, hints)]` out (hints: domain, affiliation, entity, which the route turns
+into the object key). Points (a unit or marker with an APP-6 symbol) become tracks; polygons and polylines become `nvg_overlay` tracks with the partner's own
+geometry and colours. Objects whose uri starts with `urn:efdi:` are what this system itself pushed to that SitaWare and are dropped (the echo guard), and every
+track carries `_ingress: sitaware_nvg`. The XML is parsed with defusedxml, so a DOCTYPE or entity declaration is refused and a hostile document cannot expand
+into memory. `parse_nvg` is also what the SitaWare NVG import bridge uses for its HTTP export; speed in NVG is knots, course is degrees.
+
+`sniff(data, key, route)` says whether a payload is an NVG document (root element nvg), so the relay can start the route for a peer that sends NVG.
+"""
+from __future__ import annotations
+
+import math
+import re
+import time
+
+from defusedxml import ElementTree as SafeET
+from defusedxml.common import DefusedXmlException
+
+KNOTS_TO_MS = 0.514444
+SOURCE_PREFIX = "sitaware-nvg-"
+INGRESS_TAG = "sitaware_nvg"
+SKIP_URI_PREFIXES = ("urn:efdi:",)
+_NVG_ROOT = re.compile(rb"\s*(<\?xml[^>]*\?>\s*)?<([A-Za-z_][\w.-]*:)?nvg[\s>]")
+_AFF_SLUG = {"F": "friendly", "A": "friendly", "H": "hostile", "S": "hostile", "J": "hostile", "K": "hostile",
+             "N": "neutral", "L": "neutral", "U": "unknown", "P": "unknown", "O": "unknown"}
+_DIM_TOPIC = {"A": ("air", "aircraft"), "G": ("land", "unit"), "S": ("sea", "vessel"), "U": ("sea", "vessel"),
+              "P": ("space", "satellite"), "F": ("land", "unit")}
+
+_AFFILIATION_LETTER = {"2": "F", "3": "F", "4": "N", "5": "H", "6": "H"}
+# symbol set -> battle dimension letter (01/02 air, 05/06 space, 30/36 sea surface, 35 subsurface, the rest land)
+_DIMENSION_LETTER = {"01": "A", "02": "A", "05": "P", "06": "P", "30": "S", "36": "S", "35": "U"}
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _topic_sidc(code: str) -> str:
+    """A 15-character letter-style SIDC for the topic builder, from a letter code (kept) or an APP-6(D) number."""
+    code = (code or "").strip()
+    if len(code) >= 20 and code.isdigit():
+        return "S{}{}-----------".format(
+            _AFFILIATION_LETTER.get(code[3], "U"), _DIMENSION_LETTER.get(code[4:6], "G"))
+    return code
+
+
+MAX_SHAPE_VERTICES = 400
+SHAPE_STALE_S = 180
+_COLOR_NAMES = {
+    "red": "#FF0000", "green": "#00A000", "blue": "#0000FF", "yellow": "#FFFF00", "orange": "#FFA500", "white": "#FFFFFF",
+    "black": "#000000", "gray": "#808080", "grey": "#808080", "cyan": "#00FFFF", "magenta": "#FF00FF",
+}
+
+
+def _hex_color(value: str | None) -> str | None:
+    """Return #RRGGBB for NVG CSS colors, including alpha-bearing RGB and hex forms."""
+    value = (value or "").strip().lower()
+    if value in _COLOR_NAMES:
+        return _COLOR_NAMES[value]
+    if value.startswith(("rgb(", "rgba(")) and value.endswith(")"):
+        start = 5 if value.startswith("rgba(") else 4
+        try:
+            parts = [part.strip() for part in value[start:-1].split(",")]
+            channels = [round(float(part[:-1]) * 2.55) if part.endswith("%") else int(part) for part in parts[:3]]
+        except (ValueError, IndexError):
+            return None
+        if len(channels) == 3 and all(0 <= channel <= 255 for channel in channels):
+            return "#{:02X}{:02X}{:02X}".format(*channels)
+    if len(value) in (4, 5) and value[0] == "#" and all(c in "0123456789abcdef" for c in value[1:]):
+        value = "#" + "".join(c * 2 for c in value[1:])
+    if len(value) == 9 and value[0] == "#" and all(c in "0123456789abcdef" for c in value[1:]):
+        value = value[:7]                  # CSS #RRGGBBAA; opacity has its own NVG style field
+    if len(value) == 7 and value[0] == "#" and all(c in "0123456789abcdef" for c in value[1:]):
+        return value.upper()
+    return None
+
+
+def _css(style: str) -> dict:
+    """The `stroke:#f00;fill:none;...` declarations of an NVG style attribute."""
+    out = {}
+    for part in (style or "").split(";"):
+        key, _, val = part.partition(":")
+        if key.strip() and val.strip():
+            out[key.strip().lower()] = val.strip()
+    return out
+
+
+def _points(attr: str) -> list:
+    """[lon, lat] pairs from an NVG `points` attribute ("lon,lat lon,lat ..."), invalid pairs dropped, thinned to
+    MAX_SHAPE_VERTICES with the first and last kept."""
+    pairs = []
+    for item in (attr or "").split():
+        lon, _, lat = item.partition(",")
+        x, y = _finite(lon), _finite(lat)
+        if x is not None and y is not None and -180 <= x <= 180 and -90 <= y <= 90:
+            pairs.append([round(x, 6), round(y, 6)])
+    if len(pairs) > MAX_SHAPE_VERTICES:
+        step = (len(pairs) - 1) / (MAX_SHAPE_VERTICES - 1)
+        pairs = [pairs[round(i * step)] for i in range(MAX_SHAPE_VERTICES)]
+    return pairs
+
+
+def _shape_track(element, kind: str, source: str, namespace: str, now: float) -> dict | None:
+    """A track for an NVG polygon or polyline: geometry and the partner's own style, no marker symbol."""
+    raw_id = element.get("uri", "") or element.get("label", "")
+    points = _points(element.get("points", ""))
+    if not raw_id or len(points) < (3 if kind == "polygon" else 2):
+        return None
+    css = _css(element.get("style", ""))
+    if kind == "polygon":
+        ring = points + [points[0]] if points[0] != points[-1] else points
+        geometry = {"type": "Polygon", "coordinates": [ring]}
+        centre = [sum(p[0] for p in ring[:-1]) / (len(ring) - 1), sum(p[1] for p in ring[:-1]) / (len(ring) - 1)]
+        fill, fill_opacity = _hex_color(css.get("fill")), _finite(css.get("fill-opacity"))
+    else:
+        geometry = {"type": "LineString", "coordinates": points}
+        centre = points[len(points) // 2]
+        fill, fill_opacity = None, None
+    track = {
+        "_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": "{}:{}".format(namespace, raw_id),
+        "callsign": element.get("label", "").strip() or raw_id, "type": "nvg_overlay", "sidc": "",
+        "lon_deg": round(centre[0], 6), "lat_deg": round(centre[1], 6), "geometry": geometry,
+        "shape_style": "overlay", "stale_s": SHAPE_STALE_S,
+    }
+    stroke = _hex_color(css.get("stroke"))
+    if stroke:
+        track["shape_stroke"] = stroke
+    for key, value in (("shape_stroke_opacity", _finite(css.get("stroke-opacity"))),
+                       ("shape_stroke_width", _finite(css.get("stroke-width"))),
+                       ("shape_fill", fill), ("shape_fill_opacity", fill_opacity)):
+        if value is not None:
+            track[key] = value
+    return track
+
+
+def _finite(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def parse_nvg(body: bytes, source: str, now: float | None = None,
+              skip_prefixes: tuple = SKIP_URI_PREFIXES, shapes: bool = False) -> tuple[list[dict], dict]:
+    """Tracks from the points of an NVG document, and counts of what was seen and left out.
+
+    defusedxml refuses a DOCTYPE or entity declaration, so a hostile export cannot expand into memory."""
+    now = time.time() if now is None else now
+    namespace = source[len(SOURCE_PREFIX):] if source.startswith(SOURCE_PREFIX) else source
+    root = SafeET.fromstring(body)
+    counts = {"objects": 0, "points": 0, "shapes": 0, "echo": 0, "other_shapes": 0, "bad": 0}
+    tracks: list[dict] = []
+    for element in root:
+        kind = _local(element.tag)
+        if kind == "metadata":
+            continue
+        counts["objects"] += 1
+        if kind in ("polygon", "polyline") and shapes:
+            if element.get("uri", "").startswith(skip_prefixes):
+                counts["echo"] += 1
+                continue
+            shape = _shape_track(element, kind, source, namespace, now)
+            if shape is None:
+                counts["bad"] += 1
+            else:
+                counts["shapes"] += 1
+                tracks.append(shape)
+            continue
+        if kind != "point":
+            counts["other_shapes"] += 1
+            continue
+        counts["points"] += 1
+        uri = element.get("uri", "")
+        if uri.startswith(skip_prefixes):
+            counts["echo"] += 1
+            continue
+        lat, lon = _finite(element.get("y")), _finite(element.get("x"))
+        if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            counts["bad"] += 1
+            continue
+        symbol = element.get("symbol", "")
+        code = symbol.split(":", 1)[1] if ":" in symbol else symbol
+        label = element.get("label", "").strip()
+        raw_id = uri or label
+        if not raw_id:
+            counts["bad"] += 1
+            continue
+        uid = "{}:{}".format(namespace, raw_id)
+        track = {
+            "_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": uid, "callsign": label or raw_id,
+            "lat_deg": round(lat, 6), "lon_deg": round(lon, 6), "sidc": code,
+        }
+        course = _finite(element.get("course"))
+        if course is not None:
+            track["heading_deg"] = round(course % 360.0, 1)
+        speed = _finite(element.get("speed"))
+        if speed is not None and speed >= 0:
+            track["speed_ms"] = round(speed * KNOTS_TO_MS, 2)
+        tracks.append(track)
+    return tracks, counts
+
+def hints_for(track: dict) -> dict:
+    """What a track says about itself for the object key: domain, affiliation and entity from its symbol (an overlay is a land `overlay`)."""
+    if track.get("type") == "nvg_overlay":
+        return {"domain": "land", "affiliation": "unknown", "entity": "overlay"}
+    sidc = _topic_sidc(track.get("sidc", "")).upper().replace("*", "-").replace("-", "")
+    if len(sidc) < 3:
+        return {"domain": "land", "affiliation": "unknown", "entity": "unit"}
+    domain, entity = _DIM_TOPIC.get(sidc[2], ("land", "unit"))
+    return {"domain": domain, "affiliation": _AFF_SLUG.get(sidc[1], "unknown"), "entity": entity}
+
+
+def decode(data: bytes, origin: str = "") -> list:
+    """[(record, hints)] for one NVG document, shapes included; [] when it is not readable NVG."""
+    try:
+        tracks, _ = parse_nvg(data, SOURCE_PREFIX + (origin or "nvg"), shapes=True)
+    except (DefusedXmlException, ValueError, SyntaxError):
+        return []
+    return [(track, hints_for(track)) for track in tracks]
+
+
+def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
+    """The bytes as this protocol's route reads them when `data` is an NVG document (root element nvg), else None."""
+    return data if _NVG_ROOT.match(data[:512]) else None
+

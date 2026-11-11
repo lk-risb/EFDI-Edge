@@ -10,6 +10,7 @@ is how the gateway knows the router converged. Nothing here decides or orders an
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -66,6 +67,14 @@ def apply_payload(payload: dict, state: dict, hooks: dict, now: float) -> dict:
             for service in result.get("restart", []):
                 hooks["restart"](service)
         new["version"] = version
+    mesh = payload.get("mesh") if isinstance(payload.get("mesh"), dict) else None
+    mesh_digest = hashlib.sha256(json.dumps(mesh, sort_keys=True).encode()).hexdigest()[:16] if mesh else ""
+    if "apply_mesh" in hooks and mesh_digest != state.get("mesh", ""):
+        result = hooks["apply_mesh"](mesh)                       # None = the gateway no longer declares a mesh: take ours out
+        if result.get("ok"):
+            new["mesh"] = mesh_digest
+        else:
+            new["error"] = ("mesh: " + str(result.get("error", "refused")))[:200]      # tried again next round; settings and release are not held up by it
     release, last = payload.get("release"), hooks["last_update"]() or {}
     if payload.get("rollback"):
         if state.get("rollback_for") != version and not hooks["update_busy"]():
