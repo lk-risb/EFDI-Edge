@@ -39,3 +39,19 @@ def test_only_missing_packages_are_installed_and_nothing_is_upgraded(tmp_path):
 def test_update_sh_does_not_patch_the_os_unless_asked():
     text = (ROOT / "scripts/update.sh").read_text()
     assert "os_ensure_packages" in text and 'if [ "$OS_PATCH" = 1 ]' in text and 'apt-get" upgrade' not in text
+
+
+def test_update_sh_runs_new_steps_only_after_it_has_restarted_from_its_own_new_version():
+    """A step before the pull would run from the OLD update.sh on the update that brings a new one (the unattended-upgrades step did)."""
+    text = (ROOT / "scripts/update.sh").read_text()
+    assert text.index('section "Pulling latest changes"') < text.index("exec bash") < text.index('section "System packages"')
+
+
+def test_update_sh_restarts_when_a_file_it_sources_changes():
+    """The restart check once named `update.sh` (not a path at the repository root) and never fired; it must name scripts/update.sh and what it sources."""
+    text = (ROOT / "scripts/update.sh").read_text()
+    assert "-- update.sh" not in text and '-- "${_self_files[@]}"' in text
+    listed = subprocess.run(["bash", "-c", 'ROOT="{}"; {{ echo scripts/update.sh; sed -n \'s|^\\. "\\$ROOT/\\(scripts/[A-Za-z0-9_]*\\.sh\\)".*|\\1|p\' "$ROOT/scripts/update.sh"; }}'.format(ROOT)],
+                            capture_output=True, text=True).stdout.split()
+    assert "scripts/update.sh" in listed and "scripts/_os.sh" in listed and "scripts/_release.sh" in listed
+    assert all((ROOT / name).is_file() for name in listed)
