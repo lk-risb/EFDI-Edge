@@ -1,6 +1,6 @@
 """The Zenoh backend: the only module that imports zenoh directly.
 
-Every protocol translator (ASTERIX, SAPIENT, STANAG, Sparkplug, MQTT-JSON,
+Every protocol translator (ASTERIX, SAPIENT, STANAG, MQTT-JSON,
 the `random/` bridges) and every fabric-facing bridge produces and consumes
 plain dicts/bytes; opening a Zenoh session, publishing the JSON/SAPIENT/
 protobuf views, and subscribing to a topic all go through here instead. That
@@ -85,6 +85,12 @@ def subscribe(session, topic: str, callback, *, history=None, recovery=None):
     restart (see layers/vendors/tak/tak_layer.py). Not made the default for every caller
     here: replaying stale samples after reconnect is wrong for a command
     subscriber, where an old command must never fire again just because the process restarted."""
+    if history is None and recovery is None and "/raw/" in topic and os.environ.get("EFDI_RECOVER_RAW", "1") != "0":
+        # Raw data from edge routers that buffer (EDGE_BUFFER_SAMPLES on the edge): after a gap in the link, ask the publisher's cache for what
+        # was missed. On by default (EFDI_RECOVER_RAW=0 turns it off); only raw topics; a start also replays up to EFDI_RECOVER_RAW_MAX_AGE_S seconds of cached samples.
+        import zenoh.ext
+        history = zenoh.ext.HistoryConfig(detect_late_publishers=True, max_age=float(os.environ.get("EFDI_RECOVER_RAW_MAX_AGE_S", "120")))
+        recovery = zenoh.ext.RecoveryConfig(heartbeat=True)
     if history is not None or recovery is not None:
         import zenoh.ext
         return zenoh.ext.declare_advanced_subscriber(

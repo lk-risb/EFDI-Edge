@@ -78,20 +78,20 @@ if __name__ == "__main__":
     importlib.reload(np)
     assert np.prefix() == "EFDI", np.prefix()
     # env override
-    os.environ["NAMESPACE_PREFIX"] = "LTU/GVB"
+    os.environ["NAMESPACE_PREFIX"] = "NAT/GVB"
     importlib.reload(np)
-    assert np.prefix() == "LTU/GVB", np.prefix()
+    assert np.prefix() == "NAT/GVB", np.prefix()
     # file wins over env
     with tempfile.NamedTemporaryFile("w", suffix=".prefix", delete=False) as tf:
-        tf.write("  LTU/CISB/LTK/LTTB  \n")
+        tf.write("  NAT/ORG/UNIT/SUB  \n")
         path = tf.name
     os.environ["NAMESPACE_PREFIX_FILE"] = path
     importlib.reload(np)
-    assert np.prefix() == "LTU/CISB/LTK/LTTB", np.prefix()
+    assert np.prefix() == "NAT/ORG/UNIT/SUB", np.prefix()
     # empty file falls through to env
     open(path, "w").close()
     importlib.reload(np)
-    assert np.prefix() == "LTU/GVB", np.prefix()
+    assert np.prefix() == "NAT/GVB", np.prefix()
     # an existing data-topic-prefix file wins outright, empty content included:
     # empty selects the slot-root namespace and must not fall through.
     with tempfile.NamedTemporaryFile("w", suffix=".data", delete=False) as tf:
@@ -106,10 +106,10 @@ if __name__ == "__main__":
     del os.environ["DATA_NAMESPACE_PREFIX_FILE"]
     state = tempfile.mkdtemp()
     with open(os.path.join(state, "data-topic-prefix"), "w") as f:
-        f.write("LTU/CISB/LTK\n")
+        f.write("NAT/ORG/UNIT\n")
     os.environ["POD_STATE_DIR"] = state
     importlib.reload(np)
-    assert np.prefix() == "LTU/CISB/LTK", np.prefix()
+    assert np.prefix() == "NAT/ORG/UNIT", np.prefix()
     del os.environ["POD_STATE_DIR"]
     os.unlink(path)
     print("namespace_prefix self-check OK")

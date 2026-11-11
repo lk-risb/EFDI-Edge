@@ -64,6 +64,15 @@ def _backoff(failures: int) -> float:
     return min(BACKOFF_BASE_S * (2 ** max(0, failures - 1)), BACKOFF_MAX_S)
 
 
+def _has_direction(argv: list[str], wanted: str) -> bool:
+    for i, arg in enumerate(argv):
+        if arg == "--direction" and i + 1 < len(argv):
+            return argv[i + 1] == wanted
+        if arg.startswith("--direction="):
+            return arg.split("=", 1)[1] == wanted
+    return False
+
+
 def orphan_pids(name: str) -> list[int]:
     """PIDs running this service's script that its pidfile does not account for.
 
@@ -104,8 +113,12 @@ def orphan_pids(name: str) -> list[int]:
             continue
         if not Path(argv[0]).name.startswith("python"):
             continue
-        if any(arg == source or arg.endswith("/" + source) for arg in argv[1:]):
-            found.append(pid)
+        if not any(arg == source or arg.endswith("/" + source) for arg in argv[1:]):
+            continue
+        wanted = getattr(ac, "SERVICE_DIRECTION", {}).get(name)
+        if wanted and not _has_direction(argv, wanted):
+            continue                        # the other direction of the same script is its own service
+        found.append(pid)
     return found
 
 

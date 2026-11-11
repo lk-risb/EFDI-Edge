@@ -128,7 +128,7 @@ backup_install_state() {
 # shellcheck source=scripts/_banner.sh
 [[ -f "$SCRIPT_DIR/scripts/_banner.sh" ]] && { . "$SCRIPT_DIR/scripts/_banner.sh"; os_banner; }
 
-# ── Banner (ported from the INTCORE installer's ASCII splash) ──────────────
+# ── Banner ──────────────
 echo -e "${NATO_BLUE}"
 cat <<'BANNER'
 =================================================
@@ -144,7 +144,7 @@ echo "  Zenoh router + remote control plane. No local WebUI — configured"
 echo "  and restarted remotely by a parent zenoh-gateway/SCOUT instance."
 echo ""
 
-# Numbered, framed step banners (ported from the INTCORE installer's
+# Numbered, framed step banners (
 # "====\n[N/TOTAL] Title...\n====" style), overriding the plain underlined
 # section() defined above for the rest of this script.
 TOTAL_STEPS=10

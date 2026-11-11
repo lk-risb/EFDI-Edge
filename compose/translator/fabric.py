@@ -8,7 +8,7 @@ import time
 
 from protocols.vendors.random.gateway import TOPIC_ROOT, open_session, payload_bytes, publish_dual, publish_native, subscribe  # noqa: F401
 from protocols.vendors.random.track_views import add_version, dual_topic, native_topic, publish_sapient, semantic_topic  # noqa: F401
-from translator.checks import is_own_force_track, make_stages  # noqa: F401
+from translator.checks import is_own_force_track, make_stages, make_transforms  # noqa: F401
 
 
 def connect(name: str):

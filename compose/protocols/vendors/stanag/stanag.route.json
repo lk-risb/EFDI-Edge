@@ -1,0 +1,90 @@
+{
+  "defaults": {
+    "protocol": "protocols.vendors.stanag.stanag",
+    "input": "{root}/raw/stanag_<N>/**",
+    "input_env": "STANAG<N>_RAW_TOPIC",
+    "options": {
+      "variant": {
+        "default": "<N>"
+      }
+    }
+  },
+  "routes": [
+    {
+      "vars": {
+        "N": "4586"
+      },
+      "name": "stanag4586",
+      "key_source_env": "STANAG4586_ZENOH_RAW",
+      "framing": "stream",
+      "sources": {
+        "tcp_connect": {
+          "host_env": "STANAG4586_HOST",
+          "port_env": "STANAG4586_PORT",
+          "port": 4586,
+          "keepalive_s": 5
+        }
+      },
+      "options": {
+        "profile": {
+          "env": "STANAG4586_PROFILE"
+        }
+      },
+      "output": "{root}/air/stanag_4586/telemetry/civ/aircraft",
+      "message": "protocols.vendors.random.proto.stanag_pb2:Stanag4586Track"
+    },
+    {
+      "vars": {
+        "N": "4607"
+      },
+      "name": "stanag4607",
+      "output": "{root}/land/stanag_4607/gmti/neutral/vehicle",
+      "message": "protocols.vendors.random.proto.stanag_pb2:Stanag4607Track"
+    },
+    {
+      "vars": {
+        "N": "4609"
+      },
+      "name": "stanag4609",
+      "origin": "segment",
+      "origin_after": "{root}/raw/stanag_4609/",
+      "options": {
+        "source": {
+          "env": "STANAG4609_SOURCE",
+          "default": "stanag_4609"
+        }
+      },
+      "outputs": {
+        "track": {
+          "key": "{root}/air/stanag_4609/camera/unknown/uav",
+          "publish": "dual",
+          "native": {
+            "protocol": "stanag_4609",
+            "profile": "misb-st0601"
+          }
+        }
+      },
+      "message": "protocols.vendors.random.proto.stanag_pb2:Stanag4609Track"
+    },
+    {
+      "vars": {
+        "N": "5516"
+      },
+      "name": "stanag5516",
+      "key_source_env": "STANAG5516_ZENOH_RAW",
+      "sources": {
+        "udp_listen": {
+          "port_env": "STANAG5516_PORT",
+          "port": 3010,
+          "bind_env": "STANAG5516_BIND",
+          "bind": "0.0.0.0",
+          "allow_env": "STANAG5516_ALLOW",
+          "open": true,
+          "default": true
+        }
+      },
+      "output": "{root}/{domain}/stanag_5516/c2/{tail}",
+      "message": "protocols.vendors.random.proto.stanag_pb2:Stanag5516Track"
+    }
+  ]
+}

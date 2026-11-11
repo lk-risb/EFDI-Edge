@@ -155,8 +155,8 @@ class SapientDecoderTests(unittest.TestCase):
         )
         self.assertNotIn("centre_frequency_hz", event.track["sapient_signals"][0])
         self.assertEqual(
-            topic_for_track("LTU/CISB/partner", event.track),
-            "LTU/CISB/partner/air/sapient/acoustic/unknown/uav",
+            topic_for_track("NAT/ORG/partner", event.track),
+            "NAT/ORG/partner/air/sapient/acoustic/unknown/uav",
         )
 
     def test_velocity_without_registered_units_is_not_mislabeled_as_metres_per_second(self):

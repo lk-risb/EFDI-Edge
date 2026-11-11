@@ -35,12 +35,12 @@ def test_raw_json_becomes_a_track_through_a_route():
         other = _session(connect=endpoint)
     except Exception as exc:  # noqa: BLE001
         pytest.skip("no local Zenoh link: {}".format(exc))
-    root, seen = "T/partner-pl", []
+    root, seen = "T/partner-ally", []
     try:
         watcher = other.declare_subscriber(root + "/**/tracks/v1", lambda s: seen.append(str(s.key_expr)))
         runner = engine.RouteRunner(translator_session, "generic_json", engine.load_routes()["generic_json"], root, engine.zenoh_io())
         time.sleep(1.0)
-        other.put(root + "/raw/ingest/pl/x/json", json.dumps({"id": "a1", "lat": 54.7, "lon": 25.3, "type": "drone"}).encode())
+        other.put(root + "/raw/ingest/ally/x/json", json.dumps({"id": "a1", "lat": 54.7, "lon": 25.3, "type": "drone"}).encode())
         deadline = time.time() + 10
         while not seen and time.time() < deadline:
             time.sleep(0.1)
