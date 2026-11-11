@@ -75,6 +75,13 @@ def apply_payload(payload: dict, state: dict, hooks: dict, now: float) -> dict:
             new["mesh"] = mesh_digest
         else:
             new["error"] = ("mesh: " + str(result.get("error", "refused")))[:200]      # tried again next round; settings and release are not held up by it
+    signers = payload.get("signers") if isinstance(payload.get("signers"), str) else ""
+    if signers and "apply_signers" in hooks and hashlib.sha256(signers.encode()).hexdigest()[:16] != state.get("signers", ""):
+        result = hooks["apply_signers"](signers)                 # who may sign a release: the gateway's list becomes this router's allowed_signers
+        if result.get("ok"):
+            new["signers"] = hashlib.sha256(signers.encode()).hexdigest()[:16]
+        else:
+            new["error"] = ("signers: " + str(result.get("error", "refused")))[:200]
     release, last = payload.get("release"), hooks["last_update"]() or {}
     if payload.get("rollback"):
         if state.get("rollback_for") != version and not hooks["update_busy"]():

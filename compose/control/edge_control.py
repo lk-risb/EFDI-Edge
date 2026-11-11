@@ -468,6 +468,28 @@ def _update_state() -> dict:
         return {}
 
 
+SIGNERS_FILE = os.path.join(STATE, "allowed_signers")           # read by update.sh for `--to <tag>` (git verify-tag); written from the gateway's intent
+_SIGNER_LINE = re.compile(r'^[A-Za-z0-9._@+-]{1,128} namespaces="git" (ssh-ed25519|sk-ssh-ed25519@openssh\.com|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]{20,2048}( [^\n]{0,128})?$')
+
+
+def apply_signers(text: str, path: str | None = None) -> dict:
+    """Write the gateway's allowed-signers list as this router's own. Every line is checked first (SSH signature format, namespace git); one bad line
+    refuses the whole list and leaves the old file. Atomic, world-readable (a public key list), at most 20 keys."""
+    path = path or SIGNERS_FILE
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines or len(lines) > 20 or not all(_SIGNER_LINE.match(ln) for ln in lines):
+        return {"ok": False, "error": "not a valid allowed-signers list"}
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
+    return {"ok": True, "keys": len(lines)}
+
+
 MESH_STATE = os.path.join(STATE, "mesh.json")                 # the mesh the gateway declared, as mesh_config.py reads it (survives update.sh)
 ZENOH_CONFIG = os.path.join(STATE, "zenoh", "config.json5")
 
@@ -544,7 +566,7 @@ def start_intent_pull(root_pem: bytes) -> None:
     if os.environ.get("EDGE_INTENT_PULL", "1") == "0" or not env["GATEWAY_WEBUI_URL"] or not env["EFDI_CERT_DIR"]:
         print("edge-control: intent pull is off (EDGE_INTENT_PULL=0 or GATEWAY_WEBUI_URL / EFDI_CERT_DIR not set)", flush=True)
         return
-    hooks = {"apply_settings": apply_settings, "apply_mesh": apply_mesh, "restart": _restart_service, "update": update, "version": git_version,
+    hooks = {"apply_settings": apply_settings, "apply_mesh": apply_mesh, "apply_signers": apply_signers, "restart": _restart_service, "update": update, "version": git_version,
              "update_busy": lambda: _update_state().get("state") == "running", "last_update": _update_state}
     threading.Thread(target=intent_pull.loop, args=(env, root_pem, INTENT_STATE, hooks, SIGNERS), name="intent-pull", daemon=True).start()
     print("edge-control: pulling fleet intent from {}".format(env["GATEWAY_WEBUI_URL"]), flush=True)

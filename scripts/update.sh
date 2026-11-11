@@ -3,7 +3,7 @@
 #
 #   update.sh                 move to the tip of this branch's upstream (shows the changes and asks first when run from a terminal)
 #   update.sh --to <tag>      move to a release tag (for example v0.9.0, or stable); checked with git verify-tag against a signers file
-#                             (EFDI_ALLOWED_SIGNERS, or $POD_STATE_DIR/allowed_signers); refused without one
+#                             (EFDI_ALLOWED_SIGNERS, $POD_STATE_DIR/allowed_signers or $POD_STATE_DIR/zenoh/allowed_signers); refused without one
 #   update.sh --rollback      go back to the version this checkout was on before the last update
 #   --os                      also patch the host OS (apt upgrade) AFTER the code update; a failure there only warns
 #   --os-only                 patch the host OS and nothing else (no fetch); the fleet command os_update runs this
@@ -180,6 +180,8 @@ if ! git "${_git_cred[@]}" fetch --prune --tags --force >"$pull_log" 2>&1; then
 fi
 _signers="${EFDI_ALLOWED_SIGNERS:-}"
 [ -n "$_signers" ] || { [ -r "${POD_STATE_DIR}/allowed_signers" ] && _signers="${POD_STATE_DIR}/allowed_signers"; } || true
+# The gateway's console writes the signers it was given next to the router config; an edge gets its own copy from the fleet intent.
+[ -n "$_signers" ] || { [ -r "${POD_STATE_DIR}/zenoh/allowed_signers" ] && _signers="${POD_STATE_DIR}/zenoh/allowed_signers"; } || true
 _previous_file="${POD_STATE_DIR}/previous-version"
 if ! target="$(release_target "$upstream" "$TARGET_TAG" "$ROLLBACK" "$_previous_file" "$_signers" 2>>"$pull_log")"; then
     spin_stop ""
