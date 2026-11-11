@@ -240,3 +240,19 @@ def test_self_destruct_needs_this_hosts_name_and_never_runs_the_real_script(monk
     assert not ec.execute({"action": "self_destruct", "args": {}})["ok"] and started == []
     right = ec.execute({"action": "self_destruct", "args": {"confirm": "WIPE " + socket.gethostname()}})
     assert right["ok"] and started[0][-3:] == ["--execute", "--confirm", "WIPE " + socket.gethostname()] and started[0][-4].endswith("self-destruct.sh")
+
+
+def test_self_destruct_in_a_container_runs_the_host_wipe_first_or_says_netbird_stays(monkeypatch):
+    import socket
+    started = []
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+    monkeypatch.setattr(ec, "in_container", lambda: True)
+    monkeypatch.delenv("EFDI_HOST_WIPE_CMD", raising=False)
+    order = {"action": "self_destruct", "args": {"confirm": "WIPE " + socket.gethostname()}}
+    pod_only = ec.execute(order)
+    assert pod_only["ok"] and pod_only["scope"] == "pod only" and pod_only["netbird_wiped"] is False and "NOT wiped" in pod_only["note"]
+    monkeypatch.setenv("EFDI_HOST_WIPE_CMD", "ssh root@192.168.1.1 sh /root/self-destruct-host.sh --execute --confirm 'WIPE rutc50'")
+    both = ec.execute(order)
+    assert both["netbird_wiped"] is True and "self-destruct-host.sh" in started[-1][2] and started[-1][2].index("self-destruct-host.sh") < started[-1][2].index('exec "$@"')
+    monkeypatch.setattr(ec, "in_container", lambda: False)
+    assert ec.execute(order)["scope"] == "host"
