@@ -105,6 +105,8 @@ section_done
 section "System packages"
 # Only what is MISSING is installed (one list in _os.sh); nothing is upgraded here. OS patching is --os / --os-only.
 os_ensure_packages
+# A host installed before the OS track existed gets the unattended security upgrades once (EFDI_OS_AUTO_SECURITY=0 leaves it alone).
+[ "${EFDI_OS_AUTO_SECURITY:-1}" != 1 ] || [ -f /etc/apt/apt.conf.d/52efdi-unattended ] || os_auto_security || true
 section_done
 if [ "$OS_ONLY" = 1 ]; then
     section "Host OS patching"
