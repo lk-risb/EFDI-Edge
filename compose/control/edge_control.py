@@ -181,12 +181,22 @@ def self_destruct(args: dict) -> dict:
     expected = "WIPE " + socket.gethostname()
     if not isinstance(args, dict) or args.get("confirm") != expected:
         return {"ok": False, "error": "confirm must be exactly 'WIPE <hostname>' of this router", "hostname": socket.gethostname()}
+    # On a plain host self-destruct.sh also removes the NetBird identity. In a container NetBird lives on the device around it, out of reach:
+    # EFDI_HOST_WIPE_CMD (compose/.env, like EFDI_HOST_REBOOT_CMD: for example an ssh command that runs self-destruct-host.sh --execute
+    # --confirm "WIPE <device hostname>" on the RutOS host) is run first; it removes the container, NetBird and the host directories. The
+    # pod wipe follows in case the host command failed or left the container alive.
+    host_cmd = os.environ.get("EFDI_HOST_WIPE_CMD", "").strip() if in_container() else ""
+    shell = 'sleep 5; ' + ('( {} ) >/dev/null 2>&1 </dev/null; '.format(host_cmd) if host_cmd else '') + 'exec "$@" >/dev/null 2>&1 </dev/null'
     try:
-        subprocess.Popen(["sh", "-c", 'sleep 5; exec "$@" >/dev/null 2>&1 </dev/null', "wipe", os.path.join(SCRIPTS, "self-destruct.sh"), "--execute",
+        subprocess.Popen(["sh", "-c", shell, "wipe", os.path.join(SCRIPTS, "self-destruct.sh"), "--execute",
                           "--confirm", expected], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
         return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
-    return {"ok": True, "started": True, "note": "wiping this router in about 5 seconds; revoke its certificate name and its NetBird peer now"}
+    host = "host" if not in_container() else ("host command configured" if host_cmd else "pod only")
+    note = "wiping this router in about 5 seconds; remove its certificate name and its NetBird peer on the server side now"
+    if host == "pod only":
+        note += ". This router runs in a container and EFDI_HOST_WIPE_CMD is not set: the NetBird identity and the host files of the device are NOT wiped"
+    return {"ok": True, "started": True, "scope": host, "netbird_wiped": host != "pod only", "note": note}
 
 
 def restart_pod() -> dict:
