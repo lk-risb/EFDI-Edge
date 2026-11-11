@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Make a signed release tag and push it. Run on YOUR machine: the signing key stays here (never in CI, never on the git server).
+#
+#   tools/release.sh [major|minor|patch] [--yes] [--dry-run]
+#
+# Checks first: clean tree, on main, up to date with the remote, a signing key is configured, the tests pass (RELEASE_TEST_CMD overrides the
+# default), tools/check-shared.sh passes when it exists. Then: next version from the last v* tag (patch by default; v0.1.0 when there is none),
+# a signed tag (git tag -s), the tag verified against the allowed-signers line made from your public key, and one push of main plus the tag
+# (RELEASE_REMOTE, default origin). It prints the allowed_signers line every gateway and edge needs once.
+#
+# One-time setup (SSH signing):  ssh-keygen -t ed25519 -f ~/.ssh/efdi_release -C you@example
+#                                git config --global gpg.format ssh; git config --global user.signingkey ~/.ssh/efdi_release.pub
+set -euo pipefail
+
+bump=patch; yes=0; dry=0
+for arg in "$@"; do
+    case "$arg" in
+        major|minor|patch) bump="$arg" ;;
+        --yes) yes=1 ;;
+        --dry-run) dry=1 ;;
+        *) echo "usage: tools/release.sh [major|minor|patch] [--yes] [--dry-run]" >&2; exit 2 ;;
+    esac
+done
+remote="${RELEASE_REMOTE:-origin}"
+cd "$(git rev-parse --show-toplevel)"
+
+die() { echo "release: $*" >&2; exit 1; }
+
+[ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die "not on main"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "the working tree has uncommitted changes"
+git fetch -q "$remote" main --tags || die "cannot fetch $remote"
+[ "$(git rev-parse HEAD)" = "$(git rev-parse "$remote/main")" ] || {
+    git merge-base --is-ancestor "$remote/main" HEAD || die "main is behind or has diverged from $remote/main"
+    echo "release: main is ahead of $remote/main; it will be pushed together with the tag" >&2
+}
+
+key="$(git config user.signingkey || true)"
+[ "$(git config gpg.format || true)" = ssh ] && [ -n "$key" ] || die "no SSH signing key: git config gpg.format ssh; git config user.signingkey <path to .pub>"
+pub="$key"; [ -f "$pub" ] || die "signing key file not found: $pub"
+case "$pub" in *.pub) ;; *) [ -f "$pub.pub" ] && pub="$pub.pub" || die "give user.signingkey as the .pub file" ;; esac
+
+echo "release: running the checks..."
+if [ -n "${RELEASE_TEST_CMD:-}" ]; then
+    bash -c "$RELEASE_TEST_CMD" || die "tests failed"
+else
+    py=python3; [ -x compose/zenoh-admin/.venv/bin/python ] && py=compose/zenoh-admin/.venv/bin/python
+    "$py" -m pytest tests -q -p no:cacheprovider >/dev/null || die "tests failed (run them to see why)"
+fi
+[ ! -x tools/check-shared.sh ] || [ -n "${RELEASE_TEST_CMD:-}" ] || tools/check-shared.sh >/dev/null || die "tools/check-shared.sh found differences"
+
+last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+if [ -z "$last" ]; then
+    next="v0.1.0"
+else
+    IFS=. read -r major minor patch <<< "${last#v}"
+    case "$bump" in major) next="v$((major + 1)).0.0" ;; minor) next="v${major}.$((minor + 1)).0" ;; *) next="v${major}.${minor}.$((patch + 1))" ;; esac
+fi
+git rev-parse -q --verify "refs/tags/$next" >/dev/null && die "tag $next already exists"
+line="$(git config user.email || echo release@efdi) namespaces=\"git\" $(cut -d' ' -f1,2 "$pub")"
+
+echo "release: $(git rev-parse --short HEAD) -> $next (last: ${last:-none})"
+[ "$dry" = 1 ] && { echo "release: dry run, nothing tagged or pushed"; exit 0; }
+if [ "$yes" != 1 ]; then
+    read -r -p "Sign $next and push main and the tag to $remote? [y/N] " answer
+    [ "$answer" = y ] || die "cancelled"
+fi
+
+git tag -s "$next" -m "$next"
+signers="$(mktemp)"; trap 'rm -f "$signers"' EXIT
+printf '%s\n' "$line" > "$signers"
+git -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$next" >/dev/null 2>&1 || { git tag -d "$next" >/dev/null; die "the new tag does not verify against your key; tag removed"; }
+git push "$remote" main "$next"
+echo "release: $next signed and pushed."
+echo "allowed_signers line (put it in \${POD_STATE_DIR}/allowed_signers on every gateway and edge, once):"
+echo "$line"
