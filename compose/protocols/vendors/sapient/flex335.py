@@ -1508,3 +1508,20 @@ def new_decoder(options: dict | None = None) -> _RouteDecoder:
 
 
 encode = track_to_sapient   # the encoder of this protocol sits in the same file
+
+
+def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
+    """The bytes as this protocol's route reads them (32-bit little-endian length, then the SapientMessage) when `data` is a FLEX 335
+    message: already framed, or a bare protobuf envelope (a node id, exactly one content message) that gets the length in front. None otherwise."""
+    if not data or len(data) > MAX_FRAME_BYTES:
+        return None
+    if len(data) > 4 and struct.unpack_from("<I", data, 0)[0] == len(data) - 4:
+        data = data[4:]
+    try:
+        fields = _field_list(data)
+    except Exception:  # noqa: BLE001 - anything that is not protobuf is not SAPIENT
+        return None
+    contents = [item for item in fields if item.number in _CONTENT_FIELDS and item.wire_type == 2]
+    if len(contents) != 1 or not _text(_first(fields, 2, 2)):
+        return None
+    return struct.pack("<I", len(data)) + data

@@ -1595,3 +1595,16 @@ def new_decoder(options: dict):
     if variant not in VARIANTS:
         raise ValueError("STANAG variant must be one of: {}".format(", ".join(sorted(VARIANTS))))
     return VARIANTS[variant](options)
+
+
+def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
+    """The bytes as this variant's route reads them when the key names the variant (a peer's key has 4586, 4607, 4609 or 5516 in it), or,
+    for 4609, when the payload is whole MPEG transport-stream packets. None otherwise: these binary formats have no safe signature."""
+    variant = str(((route or {}).get("options") or {}).get("variant", {}).get("default", ""))
+    if not variant or not data:
+        return None
+    if variant in key:
+        return data
+    if variant == "4609" and len(data) % 188 == 0 and all(data[i] == 0x47 for i in range(0, len(data), 188)):
+        return data
+    return None

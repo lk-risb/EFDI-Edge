@@ -218,3 +218,12 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
 
 
 encode = build_cap         # the encoder of this protocol sits in the same file
+
+
+_CAP_ROOT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?<(?:[A-Za-z_][\w.-]*:)?alert[\s>]", re.S)
+
+
+def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
+    """The bytes as this protocol's route reads them when `data` is a CAP alert (root element alert in the OASIS CAP namespace), else None."""
+    head = data[:2048]
+    return data if _CAP_ROOT.match(head) and b"emergency:cap" in head else None

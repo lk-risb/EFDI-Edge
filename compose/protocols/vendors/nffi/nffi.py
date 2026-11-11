@@ -21,6 +21,7 @@ Output:     <PREFIX>/<ORG>/{domain}/nato/c2/friendly/unit/json/tracks
             decoded unitSymbol SIDC's Battle Dimension (land when absent).
 """
 
+import re
 import time
 import xml.etree.ElementTree as ElementTree        # the builder writes with the standard library; parsing below uses defusedxml
 from datetime import datetime, timezone
@@ -375,3 +376,12 @@ def decode(data: bytes, origin: str = "", parse=None, domain=None) -> list[tuple
 
 
 encode = build_nffi        # the encoder of this protocol sits in the same file
+
+_ROOT_ELEMENT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S)
+
+
+def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
+    """The bytes as this protocol's route reads them when `data` is an NFFI document (root element NFFIMessage), else None. Lets a relay
+    send an unknown payload to the right decoder without knowing the protocol."""
+    match = _ROOT_ELEMENT.match(data[:2048])
+    return data if match and match.group(1) == b"NFFIMessage" else None
