@@ -15,9 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
-import struct
-import threading
 import time
 
 import zenoh
@@ -25,7 +22,7 @@ from zenoh_auth import apply_zenoh_auth
 
 import protocols as _protocols_pkg
 from namespace_prefix import topic_root
-from protocols.vendors.random.data_stats import record_in
+from protocols.vendors.random.data_stats import record_in  # noqa: F401  (re-exported: control/gateway.py star-imports this module)
 
 # Re-exported so a category that needs to catch a connect-failure can do
 # `from protocols.vendors.random.gateway import ZError` instead of importing zenoh itself.
@@ -150,146 +147,3 @@ def publish_native(session, topic: str, payload: bytes, protocol: str,
     from protocols.vendors.random.track_views import publish_native as _publish_native
     _publish_native(session, topic, payload, protocol, zenoh, profile=profile,
                      content_type=content_type, received_timestamp=received_timestamp)
-
-
-# --------------------------------------------------------------------------
-# ASTERIX inbound framing: the 3-byte CAT+LEN header is an ASTERIX wire
-# convention, shared by every category in cat.py rather than per-category.
-# The session.declare_subscriber() call inside run_zenoh_raw() is the only
-# place this side touches zenoh, and it goes through subscribe() above.
-# --------------------------------------------------------------------------
-
-def recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = b""
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise EOFError("connection closed")
-        buf += chunk
-    return buf
-
-
-def iter_frames_tcp(sock: socket.socket, stat_label: str):
-    """Yield (category, payload_bytes) for each ASTERIX frame on a TCP stream."""
-    while True:
-        header = recv_exact(sock, 3)
-        cat    = header[0]
-        length = struct.unpack(">H", header[1:3])[0]
-        if length < 3:
-            # There is no sync marker in an ASTERIX byte stream. Continuing
-            # after an impossible length would interpret payload bytes as a
-            # new header and silently corrupt every subsequent record.
-            raise ValueError("invalid ASTERIX frame length: {}".format(length))
-        data = recv_exact(sock, length - 3)
-        record_in(stat_label, len(data))
-        yield cat, data
-
-
-def iter_frames_udp(sock: socket.socket, stat_label: str):
-    """Yield (category, payload_bytes) for each ASTERIX frame in UDP datagrams."""
-    while True:
-        pkt, _ = sock.recvfrom(65535)
-        offset = 0
-        while offset + 3 <= len(pkt):
-            cat    = pkt[offset]
-            length = struct.unpack(">H", pkt[offset + 1:offset + 3])[0]
-            if length < 3 or offset + length > len(pkt):
-                break
-            record = pkt[offset + 3:offset + length]
-            record_in(stat_label, len(record))
-            yield cat, record
-            offset += length
-
-
-def raw_frame_payload(frame: bytes, expected_category: int) -> bytes:
-    if len(frame) < 3:
-        raise ValueError("raw ASTERIX frame is shorter than its header")
-    category = frame[0]
-    length = struct.unpack(">H", frame[1:3])[0]
-    if category != expected_category:
-        raise ValueError("expected CAT-{}, received CAT-{}".format(expected_category, category))
-    if length != len(frame):
-        raise ValueError("ASTERIX header length does not match raw publication")
-    return frame[3:]
-
-
-def process_stream(frame_iter, handlers: dict, verbose: bool):
-    for cat, data in frame_iter:
-        if cat in handlers:
-            handlers[cat](data, verbose)
-        elif verbose:
-            print("UNKNOWN cat=0x{:02x} len={}  hex={}".format(
-                cat, len(data), data[:16].hex()), flush=True)
-
-
-def run_zenoh_raw(session, input_topic: str, category: int, handler, verbose: bool):
-    lock = threading.Lock()
-
-    def _on_sample(sample):
-        try:
-            payload = raw_frame_payload(bytes(sample.payload), category)
-        except ValueError as exc:
-            print("CAT-{} ignored invalid raw Zenoh frame: {}".format(category, exc), flush=True)
-            return
-        with lock:
-            handler(payload, verbose)
-
-    subscriber = subscribe(session, input_topic, _on_sample)
-    print("CAT-{} raw Zenoh input: {}".format(category, input_topic), flush=True)
-    try:
-        while True:
-            time.sleep(1)
-    finally:
-        subscriber.undeclare()
-
-
-def netbird_ip() -> str:
-    for iface in ("wt0", "netbird0"):
-        try:
-            import subprocess
-            out = subprocess.check_output(
-                ["ip", "-4", "addr", "show", iface],
-                stderr=subprocess.DEVNULL, text=True)
-            for tok in out.split():
-                if "/" in tok and tok[0].isdigit():
-                    return tok.split("/")[0]
-        except Exception:
-            pass
-    return socket.gethostname()
-
-
-def run_inbound(port: int, use_tcp: bool, label: str, stat_label: str, handlers: dict, verbose: bool):
-    ip = netbird_ip()
-    if use_tcp:
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("0.0.0.0", port))
-        srv.listen(5)
-        print("{} TCP server on 0.0.0.0:{}  (send to {}:{})".format(
-            label, port, ip, port), flush=True)
-        while True:
-            conn, addr = srv.accept()
-            print("{} TCP connected: {}".format(label, addr), flush=True)
-            threading.Thread(
-                target=process_tcp_conn,
-                args=(conn, addr, label, stat_label, handlers, verbose),
-                daemon=True).start()
-    else:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("0.0.0.0", port))
-        print("{} UDP on 0.0.0.0:{}  (send to {}:{})".format(
-            label, port, ip, port), flush=True)
-        process_stream(iter_frames_udp(sock, stat_label), handlers, verbose)
-
-
-def process_tcp_conn(conn, addr, label, stat_label, handlers, verbose):
-    try:
-        process_stream(iter_frames_tcp(conn, stat_label), handlers, verbose)
-    except EOFError:
-        pass
-    except ValueError as exc:
-        print("{} TCP protocol error from {}: {}".format(label, addr, exc), flush=True)
-    finally:
-        conn.close()
-        print("{} TCP disconnected: {}".format(label, addr), flush=True)

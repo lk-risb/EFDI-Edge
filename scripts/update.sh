@@ -336,6 +336,15 @@ case $? in
     *)  warn "Router ACL check failed: $(cat /tmp/patch_acl.out)" ;;
 esac
 rm -f /tmp/patch_acl.out
+# Edge-to-edge mesh from compose/.env (dormant when both are empty); same backup-and-restore as the ACL patch above.
+_mesh_env() { sed -n "s/^$1=//p" "$ENV_FILE" 2>/dev/null | tail -1 | sed "s/^['\"]//; s/['\"]$//"; }
+python3 "$ROOT/scripts/mesh_config.py" "$ZENOH_CONFIG" --peers "$(_mesh_env EDGE_MESH_PEERS)" --keys "$(_mesh_env EDGE_MESH_KEYS)" --state "${POD_STATE_DIR}/mesh.json" --upstream "$(_mesh_env EDGE_MESH_UPSTREAM)" > /tmp/mesh_config.out 2>&1
+case $? in
+    0)  ;;
+    10) [ -n "$ACL_BACKUP" ] || ACL_BACKUP="$(sed -n 's/.*backup //p' /tmp/mesh_config.out)"; ok "Edge mesh: $(cat /tmp/mesh_config.out)" ;;
+    *)  warn "Edge mesh settings not applied: $(cat /tmp/mesh_config.out)" ;;
+esac
+rm -f /tmp/mesh_config.out
 restore_acl() { [ -z "$ACL_BACKUP" ] || { cat "$ACL_BACKUP" > "$ZENOH_CONFIG"; warn "Router did not start with the patched ACL — the previous config was put back"; }; }
 info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then

@@ -468,6 +468,68 @@ def _update_state() -> dict:
         return {}
 
 
+MESH_STATE = os.path.join(STATE, "mesh.json")                 # the mesh the gateway declared, as mesh_config.py reads it (survives update.sh)
+ZENOH_CONFIG = os.path.join(STATE, "zenoh", "config.json5")
+
+
+def _router_listening(wait_s: float = 60.0) -> bool:
+    import socket
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", int(os.environ.get("ZENOH_LOCAL_TCP_PORT", "7448"))), timeout=2):
+                return True
+        except OSError:
+            time.sleep(2)
+    return False
+
+
+def apply_mesh(mesh: dict | None, config_path: str | None = None, state_path: str | None = None, restart=None, listening=None) -> dict:
+    """Make this router's config carry the edge mesh the gateway declared (peers, shared keys, upstream), leaving itself out; None removes it.
+    Nothing is changed when the config already matches. A change keeps a `.bak-mesh-<time>` copy, restarts the router and puts the copy back if the
+    router does not listen again within a minute. The declared mesh is kept in mesh.json so install.sh and update.sh do not undo it."""
+    import importlib.util
+    config_path, state_path = config_path or ZENOH_CONFIG, state_path or MESH_STATE
+    spec = importlib.util.spec_from_file_location("mesh_config", os.path.join(SCRIPTS, "mesh_config.py"))
+    mesh_config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mesh_config)
+    me = (os.environ.get("PARTNER_NAMESPACE") or "").rsplit("/", 1)[-1].lower()
+    try:
+        if mesh:
+            others = [p for p in mesh["peers"] if str(p["name"]).lower() != me]
+            peers = ",".join("{}={}".format(p["name"], p["endpoint"]) if p.get("endpoint") else str(p["name"]) for p in others)
+            keys, upstream = ",".join(mesh["keys"]), ",".join(mesh.get("upstream") or [])
+        else:
+            peers = keys = upstream = ""
+        parsed = mesh_config.parse(peers, keys, upstream)
+        with open(config_path, encoding="utf-8") as handle:
+            original = handle.read()
+        patched = mesh_config.patch(original, *parsed)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
+    if peers or upstream:
+        with open(state_path + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump({"peers": peers, "keys": keys, "upstream": upstream}, handle)
+        os.replace(state_path + ".tmp", state_path)
+    elif os.path.exists(state_path):
+        os.remove(state_path)
+    if patched == original:
+        return {"ok": True, "changed": False}
+    backup = "{}.bak-mesh-{}".format(config_path, time.strftime("%Y%m%d-%H%M%S"))
+    shutil.copy2(config_path, backup)
+    with open(config_path, "w", encoding="utf-8") as handle:
+        handle.write(patched)
+    if restart is None:
+        import router_watchdog
+        restart = router_watchdog.restart_router
+    restart()
+    if not (listening or _router_listening)():
+        shutil.copy2(backup, config_path)
+        restart()
+        return {"ok": False, "error": "the router did not come back with the mesh; the previous config was put back"}
+    return {"ok": True, "changed": True, "peers": len(others) if mesh else 0}
+
+
 def _restart_service(service: str) -> None:
     if service in RESTARTABLE:
         run_script("stop.sh", service)
@@ -482,7 +544,7 @@ def start_intent_pull(root_pem: bytes) -> None:
     if os.environ.get("EDGE_INTENT_PULL", "1") == "0" or not env["GATEWAY_WEBUI_URL"] or not env["EFDI_CERT_DIR"]:
         print("edge-control: intent pull is off (EDGE_INTENT_PULL=0 or GATEWAY_WEBUI_URL / EFDI_CERT_DIR not set)", flush=True)
         return
-    hooks = {"apply_settings": apply_settings, "restart": _restart_service, "update": update, "version": git_version,
+    hooks = {"apply_settings": apply_settings, "apply_mesh": apply_mesh, "restart": _restart_service, "update": update, "version": git_version,
              "update_busy": lambda: _update_state().get("state") == "running", "last_update": _update_state}
     threading.Thread(target=intent_pull.loop, args=(env, root_pem, INTENT_STATE, hooks, SIGNERS), name="intent-pull", daemon=True).start()
     print("edge-control: pulling fleet intent from {}".format(env["GATEWAY_WEBUI_URL"]), flush=True)

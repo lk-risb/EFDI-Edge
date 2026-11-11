@@ -1,0 +1,14 @@
+{
+  "name": "cot",
+  "protocol": "protocols.vendors.tak.cot",
+  "input": "{root}/raw/cot/*",
+  "origin": "segment",
+  "origin_after": "{root}/raw/cot/",
+  "output": "{root}/{domain}/cot/{affiliation}/{entity}",
+  "stages": [
+    "twin",
+    "echo",
+    "ghost"
+  ],
+  "message": "protocols.vendors.random.proto.normalized_track_pb2:NormalizedTrack"
+}
