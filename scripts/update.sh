@@ -102,12 +102,6 @@ section_done
 # versions below. Only apt-based hosts are supported (Debian is this
 # project's actual target); anything else is skipped with a warning rather
 # than failing the whole update over it.
-section "System packages"
-# Only what is MISSING is installed (one list in _os.sh); nothing is upgraded here. OS patching is --os / --os-only.
-os_ensure_packages
-# A host installed before the OS track existed gets the unattended security upgrades once (EFDI_OS_AUTO_SECURITY=0 leaves it alone).
-[ "${EFDI_OS_AUTO_SECURITY:-1}" != 1 ] || [ -f /etc/apt/apt.conf.d/52efdi-unattended ] || os_auto_security || true
-section_done
 if [ "$OS_ONLY" = 1 ]; then
     section "Host OS patching"
     os_patch || true
@@ -228,13 +222,24 @@ if [ "$old_head" != "$(git rev-parse HEAD)" ]; then
     if ! git diff --quiet "$old_head" HEAD -- docker/pod; then
         warn "docker/pod/ changed: the pod image is built outside the pod, so this update cannot apply it. On the router's shell run: sh pod-rebuild.sh (docs/05-edge-hardware.md, 'Rebuilding the image later')"
     fi
-    if ! git diff --quiet "$old_head" HEAD -- update.sh; then
-        info "update.sh changed — restarting from the updated version"
+    # This script AND every file it sources are already loaded in the old version; a change to any of them restarts it. (The old check named `update.sh`,
+    # a path that does not exist at the repository root, so it never fired.)
+    mapfile -t _self_files < <({ echo scripts/update.sh; sed -n 's|^\. "\$ROOT/\(scripts/[A-Za-z0-9_]*\.sh\)".*|\1|p' "$ROOT/scripts/update.sh"; })
+    if ! git diff --quiet "$old_head" HEAD -- "${_self_files[@]}"; then
+        info "update.sh or a script it loads changed — restarting from the updated version"
         exec bash "$ROOT/scripts/update.sh" "${ORIG_ARGS[@]}"
     fi
 else
     dim "No changes — already up to date."
 fi
+section_done
+
+# After the pull on purpose: when this script itself changed it has been restarted from the new version by now, so a new step runs on the same update.
+section "System packages"
+# Only what is MISSING is installed (one list in _os.sh); nothing is upgraded here. OS patching is --os / --os-only.
+os_ensure_packages
+# A host installed before the OS track existed gets the unattended security upgrades once (EFDI_OS_AUTO_SECURITY=0 leaves it alone).
+[ "${EFDI_OS_AUTO_SECURITY:-1}" != 1 ] || [ -f /etc/apt/apt.conf.d/52efdi-unattended ] || os_auto_security || true
 section_done
 
 section "Environment backfill"
