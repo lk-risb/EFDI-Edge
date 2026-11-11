@@ -229,3 +229,14 @@ def test_status_carries_the_os_facts(monkeypatch):
     monkeypatch.setattr(ec, "os_facts", lambda: {"pending": 3, "reboot_required": True})
     facts = ec.facts()
     assert facts["os"] == {"pending": 3, "reboot_required": True} and "last_os_update" in facts
+
+
+def test_self_destruct_needs_this_hosts_name_and_never_runs_the_real_script(monkeypatch):
+    import socket
+    started = []
+    monkeypatch.setattr(ec.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+    wrong = ec.execute({"action": "self_destruct", "args": {"confirm": "WIPE some-other-router"}})
+    assert not wrong["ok"] and wrong["hostname"] == socket.gethostname() and started == []
+    assert not ec.execute({"action": "self_destruct", "args": {}})["ok"] and started == []
+    right = ec.execute({"action": "self_destruct", "args": {"confirm": "WIPE " + socket.gethostname()}})
+    assert right["ok"] and started[0][-3:] == ["--execute", "--confirm", "WIPE " + socket.gethostname()] and started[0][-4].endswith("self-destruct.sh")
