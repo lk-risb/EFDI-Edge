@@ -226,6 +226,7 @@ if [ "$old_head" != "$(git rev-parse HEAD)" ]; then
     fi
     # This script AND every file it sources are already loaded in the old version; a change to any of them restarts it. (The old check named `update.sh`,
     # a path that does not exist at the repository root, so it never fired.)
+    # shellcheck disable=SC2016  # the single quotes are a sed program, not a shell expansion
     mapfile -t _self_files < <({ echo scripts/update.sh; sed -n 's|^\. "\$ROOT/\(scripts/[A-Za-z0-9_]*\.sh\)".*|\1|p' "$ROOT/scripts/update.sh"; })
     if ! git diff --quiet "$old_head" HEAD -- "${_self_files[@]}"; then
         info "update.sh or a script it loads changed — restarting from the updated version"
