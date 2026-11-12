@@ -15,6 +15,7 @@ hold them back). Anything that is not this envelope is not a track.
 from __future__ import annotations
 
 import json
+import xml.etree.ElementTree as ET
 
 from protocols.vendors.tak import cot
 
@@ -50,3 +51,15 @@ def decode(data: bytes, origin: str = "") -> list:
 def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
     """The bytes when `data` is a "tak_cot" envelope, else None."""
     return data if _envelope(data) is not None else None
+
+
+def envelope(xml: str, site_id: str, sequence: int, timestamp: str) -> bytes | None:
+    """The encoder: one CoT event as the "tak_cot" envelope (uid and type read from the event itself), or None when the XML is not an event."""
+    try:
+        event = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    if event.tag != "event" or not event.get("uid"):
+        return None
+    return json.dumps({"kind": KIND, "site_id": site_id, "sequence": sequence, "timestamp": timestamp, "cot_uid": event.get("uid"),
+                       "cot_type": event.get("type", ""), "cot_xml": xml, "synthetic": False}, separators=(",", ":")).encode("utf-8")
