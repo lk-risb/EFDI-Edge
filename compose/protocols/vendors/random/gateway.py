@@ -57,9 +57,10 @@ def make_config(endpoint: str | None = None, *, local: bool = True) -> "zenoh.Co
         apply_zenoh_auth(config)
         if ep.startswith("tls"):
             config.insert_json5("transport/link/tls", json.dumps({
-                "root_ca_certificate": os.path.join(CERT_DIR, "efdi-ca-root.pem"),
-                "connect_certificate": os.path.join(CERT_DIR, ORG + "-cert.pem"),
-                "connect_private_key": os.path.join(CERT_DIR, ORG + "-key.pem"),
+                # EFDI's own file names by default; a partner with its own CA and certificate names the three files (ZENOH_TLS_CA/CERT/KEY).
+                "root_ca_certificate": os.environ.get("ZENOH_TLS_CA") or os.path.join(CERT_DIR, "efdi-ca-root.pem"),
+                "connect_certificate": os.environ.get("ZENOH_TLS_CERT") or os.path.join(CERT_DIR, ORG + "-cert.pem"),
+                "connect_private_key": os.environ.get("ZENOH_TLS_KEY") or os.path.join(CERT_DIR, ORG + "-key.pem"),
                 "enable_mtls": True,
                 "verify_name_on_connect": True,
             }))
