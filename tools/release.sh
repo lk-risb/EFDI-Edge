@@ -12,7 +12,9 @@
 #                                git config --global gpg.format ssh; git config --global user.signingkey ~/.ssh/efdi_release.pub
 set -euo pipefail
 
-bump=patch; yes=0; dry=0
+bump="patch"
+yes=0
+dry=0
 for arg in "$@"; do
     case "$arg" in
         major|minor|patch) bump="$arg" ;;
@@ -35,9 +37,12 @@ git fetch -q "$remote" main --tags || die "cannot fetch $remote"
 }
 
 key="$(git config user.signingkey || true)"
-[ "$(git config gpg.format || true)" = ssh ] && [ -n "$key" ] || die "no SSH signing key: git config gpg.format ssh; git config user.signingkey <path to .pub>"
+if [ "$(git config gpg.format || true)" != ssh ] || [ -z "$key" ]; then die "no SSH signing key: git config gpg.format ssh; git config user.signingkey <path to .pub>"; fi
 pub="$key"; [ -f "$pub" ] || die "signing key file not found: $pub"
-case "$pub" in *.pub) ;; *) [ -f "$pub.pub" ] && pub="$pub.pub" || die "give user.signingkey as the .pub file" ;; esac
+case "$pub" in
+  *.pub) ;;
+  *) if [ -f "$pub.pub" ]; then pub="$pub.pub"; else die "give user.signingkey as the .pub file"; fi ;;
+esac
 
 echo "release: running the checks..."
 out="$(mktemp)"
