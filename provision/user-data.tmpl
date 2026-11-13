@@ -1,5 +1,5 @@
 #cloud-config
-# First-boot seed for a new Debian edge router. Rendered by make-seed.sh (placeholders @LIKE_THIS@); secrets are never in the repository.
+# First-boot seed for a new Debian edge router. Rendered by make-seed.sh (placeholders between two @ signs); secrets are never in the repository.
 # It only makes the machine reachable for Ansible: the `debian` user with the operator's key and passwordless sudo, and (optionally) the NetBird join.
 # Everything else (Docker, certificate, EFDI-Edge) is the Ansible pack's job: ansible/playbooks/edge.yml.
 hostname: @HOSTNAME@
@@ -22,20 +22,7 @@ write_files:
   - path: /usr/local/sbin/efdi-join-mesh.sh
     permissions: "0700"
     content: |
-      #!/bin/sh
-      # Join NetBird once, with the setup key written beside this script, then remove the key. Does nothing without a key or when already joined.
-      set -eu
-      KEY=/root/.netbird-setup-key
-      [ -s "$KEY" ] || exit 0
-      # cloud-init keeps its own copy of the whole seed (the key is in it): remove those copies too, whatever happens below.
-      scrub() { rm -f "$KEY" /var/lib/cloud/instances/*/user-data.txt* /var/lib/cloud/instances/*/cloud-config.txt /var/lib/cloud/instances/*/vendor-cloud-config.txt /var/lib/cloud/instances/*/scripts/* 2>/dev/null || true; }
-      trap scrub EXIT
-      if ip -4 -o addr show wt0 >/dev/null 2>&1; then exit 0; fi
-      install -d -m 0755 /usr/share/keyrings
-      curl -fsSL https://pkgs.netbird.io/debian/public.key -o /usr/share/keyrings/netbird-archive-keyring.asc
-      echo "deb [signed-by=/usr/share/keyrings/netbird-archive-keyring.asc] https://pkgs.netbird.io/debian stable main" > /etc/apt/sources.list.d/netbird.list
-      apt-get update -qq && apt-get install -y -qq netbird
-      netbird up --hostname "@HOSTNAME@" --management-url "@NETBIRD_URL@" --setup-key "$(cat "$KEY")" >/dev/null
+@JOIN_SCRIPT@
 @NETBIRD_KEY_FILE@
 runcmd:
   - [systemctl, enable, --now, ssh]

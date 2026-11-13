@@ -34,9 +34,9 @@ if [ -n "$ip" ]; then
 fi
 command -v xorriso >/dev/null 2>&1 || command -v genisoimage >/dev/null 2>&1 || { echo "xorriso or genisoimage is required" >&2; exit 2; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-python3 - "$here/user-data.tmpl" "$tmp/user-data" "$host" "$key" "$tz" "$nburl" "$nbkey" <<'PY'
+python3 - "$here/user-data.tmpl" "$tmp/user-data" "$host" "$key" "$tz" "$nburl" "$nbkey" "$here/join-mesh.sh" <<'PY'
 import sys, pathlib
-tmpl, dest, host, key, tz, url, nbkey = sys.argv[1:8]
+tmpl, dest, host, key, tz, url, nbkey, join = sys.argv[1:9]
 s = pathlib.Path(tmpl).read_text()
 extra = ""
 if nbkey:
@@ -44,7 +44,8 @@ if nbkey:
     if not secret or any(c in secret for c in "\n\r'\"\\"):
         sys.exit("--netbird-key-file: empty or unusable key")
     extra = "  - path: /root/.netbird-setup-key\n    permissions: \"0600\"\n    content: \"" + secret + "\"\n"
-for a, b in (("@NETBIRD_KEY_FILE@\n", extra), ("@HOSTNAME@", host), ("@SSH_PUBKEY@", key), ("@TIMEZONE@", tz), ("@NETBIRD_URL@", url)):
+script = "".join("      " + line if line.strip() else line for line in pathlib.Path(join).read_text().splitlines(True))
+for a, b in (("@JOIN_SCRIPT@\n", script), ("@NETBIRD_KEY_FILE@\n", extra), ("@HOSTNAME@", host), ("@SSH_PUBKEY@", key), ("@TIMEZONE@", tz), ("@NETBIRD_URL@", url)):
     s = s.replace(a, b)
 pathlib.Path(dest).write_text(s)
 PY
