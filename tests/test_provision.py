@@ -132,3 +132,109 @@ def test_seed_console_password(files):
     assert "lock_passwd: false" in data and "passwd: " + HASH in data and "ssh_pwauth: false" in data
     (files / "h").write_text("plaintext\n")
     assert run(SEED, "--hostname", "edge-a", "--ssh-key", "op.pub", "--console-password-hash-file", "h", cwd=files).returncode != 0
+
+
+@pytest.mark.parametrize("args,word", [
+    (["--interface", "eth 0"], "--interface"),
+    (["--mirror", "https://mirror.example"], "--mirror"),
+    (["--mirror", "mirror.example", "--mirror-dir", "debian"], "--mirror-dir"),
+    (["--proxy", "http://user:pw@proxy.example:3128"], "--proxy"),
+    (["--proxy", "socks5://proxy.example"], "--proxy"),
+])
+def test_installer_refuses_bad_network_overrides(files, args, word):
+    (files / "fake.iso").write_text("not an iso")
+    r = run(INST, "--iso", "fake.iso", "--disk", "/dev/sda", "--hostname", "host-a", "--ssh-key", "op.pub", *args, cwd=files)
+    assert r.returncode == 2 and word in r.stderr
+
+
+WRITE = ROOT / "provision" / "write-usb.sh"
+
+
+def test_write_usb_needs_root_and_a_device_path(files):
+    (files / "i.iso").write_bytes(b"x" * 4096)
+    assert run(WRITE, "--iso", "i.iso", "--device", "sdb", cwd=files).returncode == 2
+    r = run(WRITE, "--iso", "i.iso", "--device", "/dev/sdb", cwd=files)
+    import os
+    if os.geteuid() != 0:
+        assert r.returncode == 2 and "sudo" in r.stderr
+
+
+def test_write_usb_to_a_file_copies_and_verifies(files):
+    iso = files / "i.iso"
+    iso.write_bytes(bytes(range(256)) * 64)
+    target = files / "stick.img"
+    r = run(WRITE, "--iso", "i.iso", "--device", str(target), "--to-file", "--confirm-device", str(target), cwd=files)
+    assert r.returncode == 0 and "written and verified" in r.stdout
+    assert target.read_bytes() == iso.read_bytes()
+
+
+def test_write_usb_confirmation_must_repeat_the_device(files):
+    (files / "i.iso").write_bytes(b"x" * 4096)
+    target = files / "stick.img"
+    r = run(WRITE, "--iso", "i.iso", "--device", str(target), "--to-file", "--confirm-device", "/dev/sdz", cwd=files)
+    assert r.returncode == 2 and "repeat" in r.stderr and not target.exists()
+
+
+def test_proxy_stays_on_the_installed_machine(files):
+    block = (ROOT / "provision" / "make-installer.sh").read_text().split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    out = files / "preseed.cfg"
+    args = ["python3", "-", str(ROOT / "provision"), str(out), "/dev/sda", "host-a", PUB, "Etc/UTC", "https://nb.example", "", "", "", "", "", "http://proxy.example:3128"]
+    r = subprocess.run(args, input=block, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    cfg = out.read_text()
+    assert "/target/etc/apt/apt.conf.d/80proxy" in cfg and "http://proxy.example:3128" in cfg
+    assert not re.search(r"@[A-Z_]+@", cfg)
+    late = cfg.split("d-i preseed/late_command", 1)[1]
+    assert late.count("\n\n") == 0 or late.index("\n\n") > late.index("provisioned by"), "a blank line breaks late_command"
+    args[-1] = ""
+    assert subprocess.run(args, input=block, capture_output=True, text=True).returncode == 0
+    assert "80proxy" not in out.read_text()
+
+
+PXE = ROOT / "provision" / "make-pxe.sh"
+
+
+def _netboot_tree(tmp_path):
+    """A minimal stand-in for Debian's netboot.tar.gz (same paths)."""
+    import tarfile
+    src = tmp_path / "nbsrc" / "debian-installer" / "amd64"
+    (src / "grub").mkdir(parents=True)
+    for n in ("linux", "initrd.gz"):
+        (src / n).write_bytes(b"x")
+    (src / "grub" / "grub.cfg").write_text("menuentry 'Install' {\n}\n")
+    tar = tmp_path / "netboot.tar.gz"
+    with tarfile.open(tar, "w:gz") as t:
+        t.add(tmp_path / "nbsrc" / "debian-installer", arcname="debian-installer")
+    return tar
+
+
+def test_pxe_writes_one_machine_and_removes_it(files):
+    tar = _netboot_tree(files)
+    (files / "tftp").mkdir(); (files / "http").mkdir()
+    args = ["--netboot", str(tar), "--tftp-root", str(files / "tftp"), "--http-root", str(files / "http"), "--server", "http://10.0.0.5:8080",
+            "--mac", "AA:BB:CC:DD:EE:FF", "--disk", "/dev/sda", "--hostname", "pxe-a", "--ssh-key", "op.pub"]
+    r = run(PXE, *args, cwd=files)
+    assert r.returncode == 0, r.stderr
+    pre = files / "http" / "aa-bb-cc-dd-ee-ff.cfg"
+    assert pre.stat().st_mode & 0o777 == 0o600 and "partman-auto/disk string /dev/sda" in pre.read_text()
+    amd = files / "tftp" / "debian-installer" / "amd64"
+    assert "url=http://10.0.0.5:8080/aa-bb-cc-dd-ee-ff.cfg" in (amd / "pxelinux.cfg" / "01-aa-bb-cc-dd-ee-ff").read_text()
+    assert "hostname=pxe-a " in (amd / "pxelinux.cfg" / "01-aa-bb-cc-dd-ee-ff").read_text()  # the preseed hostname is too late over PXE
+    assert "pxe-a" in (amd / "grub" / "mac" / "aa:bb:cc:dd:ee:ff.cfg").read_text()
+    assert (amd / "pxelinux.cfg" / "01-aa-bb-cc-dd-ee-ff").stat().st_mode & 0o044 == 0o044, "the TFTP server runs as another user and must read it"
+    assert (amd / "grub" / "mac").stat().st_mode & 0o005 == 0o005
+    run(PXE, *args, cwd=files)  # again: the hook in grub.cfg is added once
+    assert (amd / "grub" / "grub.cfg").read_text().count("efdi-per-mac") == 1
+    r = run(PXE, "--remove", "--tftp-root", str(files / "tftp"), "--http-root", str(files / "http"), "--mac", "aa:bb:cc:dd:ee:ff", cwd=files)
+    assert r.returncode == 0 and not pre.exists() and not (amd / "pxelinux.cfg" / "01-aa-bb-cc-dd-ee-ff").exists()
+
+
+@pytest.mark.parametrize("extra,word", [(["--ip", "10.0.0.9/24"], "DHCP"), (["--mac", "nope"], "--mac"), (["--server", "https://x"], "--server")])
+def test_pxe_refuses_bad_input(files, extra, word):
+    (files / "tftp").mkdir(); (files / "http").mkdir()
+    base = {"--netboot": "x", "--tftp-root": str(files / "tftp"), "--http-root": str(files / "http"), "--server": "http://10.0.0.5", "--mac": "aa:bb:cc:dd:ee:ff",
+            "--disk": "/dev/sda", "--hostname": "pxe-a", "--ssh-key": "op.pub"}
+    base.update(dict(zip(extra[::2], extra[1::2])))
+    flat = [x for kv in base.items() for x in kv]
+    r = run(PXE, *flat, cwd=files)
+    assert r.returncode == 2 and word in r.stderr
