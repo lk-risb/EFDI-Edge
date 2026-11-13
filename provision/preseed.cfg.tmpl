@@ -61,4 +61,4 @@ d-i preseed/late_command string \
     echo '@JOIN_B64@' | base64 -d > /target/usr/local/sbin/efdi-join-mesh.sh; chmod 700 /target/usr/local/sbin/efdi-join-mesh.sh; \
     echo '@UNIT_B64@' | base64 -d > /target/etc/systemd/system/efdi-join-mesh.service; \
     in-target systemctl enable efdi-join-mesh.service; \
-    @KEY_STEP@echo '@HOSTNAME@ provisioned by EFDI-Edge installer' > /target/etc/motd
+    @PROXY_STEP@@KEY_STEP@echo '@HOSTNAME@ provisioned by EFDI-Edge installer' > /target/etc/motd
