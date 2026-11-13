@@ -1,0 +1,63 @@
+# Unattended Debian 13 install for a new edge router. Rendered by make-installer.sh (placeholders between two @ signs).
+# THIS ERASES THE WHOLE DISK @DISK@ WITHOUT ASKING. It makes the machine reachable for Ansible (user `debian`, the operator's key, passwordless sudo,
+# optional NetBird join on first boot); Docker, certificate and EFDI-Edge are the Ansible pack's job (ansible/playbooks/edge.yml).
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+d-i time/zone string @TIMEZONE@
+d-i clock-setup/utc boolean true
+d-i clock-setup/ntp boolean true
+
+@NETWORK@
+d-i netcfg/get_hostname string @HOSTNAME@
+d-i netcfg/get_domain string
+d-i netcfg/hostname string @HOSTNAME@
+
+d-i mirror/country string manual
+d-i mirror/http/hostname string deb.debian.org
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+
+# No root login, no password login: the only way in is the operator's SSH key.
+d-i passwd/root-login boolean false
+d-i passwd/make-user boolean true
+d-i passwd/user-fullname string EFDI edge
+d-i passwd/username string debian
+d-i passwd/user-password-crypted password !
+
+# As in EFDI-Docs "OS install": guided, whole disk, LVM, all files in one partition, the whole volume group (max), VG named <hostname>-vg.
+d-i partman-auto/disk string @DISK@
+d-i partman-auto/method string lvm
+d-i partman-auto-lvm/new_vg_name string @HOSTNAME@-vg
+d-i partman-auto-lvm/guided_size string max
+d-i partman-auto/choose_recipe select atomic
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+# Software: only the SSH server and the standard system utilities (EFDI-Docs), plus what the Ansible pack needs.
+tasksel tasksel/first multiselect ssh-server, standard
+d-i pkgsel/include string sudo vim curl python3 ca-certificates gnupg git
+d-i pkgsel/upgrade select full-upgrade
+popularity-contest popularity-contest/participate boolean false
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean false
+d-i grub-installer/bootdev string @DISK@
+d-i finish-install/reboot_in_progress note
+
+d-i preseed/late_command string \
+    in-target install -d -m 0700 -o debian -g debian /home/debian/.ssh; \
+    echo '@SSH_PUBKEY@' > /target/home/debian/.ssh/authorized_keys; \
+    in-target chown debian:debian /home/debian/.ssh/authorized_keys; chmod 600 /target/home/debian/.ssh/authorized_keys; \
+    echo 'debian ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/90-efdi; chmod 440 /target/etc/sudoers.d/90-efdi; \
+    echo 'PasswordAuthentication no' > /target/etc/ssh/sshd_config.d/10-efdi.conf; \
+    printf 'net.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 1\n' > /target/etc/sysctl.d/99-disable-ipv6.conf; \
+    printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "0";\n' > /target/etc/apt/apt.conf.d/20auto-upgrades; \
+    echo '@JOIN_B64@' | base64 -d > /target/usr/local/sbin/efdi-join-mesh.sh; chmod 700 /target/usr/local/sbin/efdi-join-mesh.sh; \
+    echo '@UNIT_B64@' | base64 -d > /target/etc/systemd/system/efdi-join-mesh.service; \
+    in-target systemctl enable efdi-join-mesh.service; \
+    @KEY_STEP@echo '@HOSTNAME@ provisioned by EFDI-Edge installer' > /target/etc/motd
