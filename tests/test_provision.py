@@ -75,7 +75,7 @@ def test_installer_preseed_renders_disk_key_and_join_script(files, monkeypatch):
     text = INST.read_text()
     block = text.split("python3 - ")[1].split("<<'PY'\n")[1].split("\nPY\n")[0]
     out = files / "preseed.cfg"
-    r = subprocess.run(["python3", "-", str(ROOT / "provision"), str(out), "/dev/nvme0n1", "edge-a", PUB, "Europe/Vilnius", "https://nb.example", str(files / "nb.key"), "10.0.0.5/24", "10.0.0.1", "10.0.0.1"],
+    r = subprocess.run(["python3", "-", str(ROOT / "provision"), str(out), "/dev/nvme0n1", "edge-a", PUB, "Europe/Vilnius", "https://nb.example", str(files / "nb.key"), "10.0.0.5/24", "10.0.0.1", "10.0.0.1", ""],
                        input=block, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     cfg = out.read_text()
@@ -88,3 +88,47 @@ def test_installer_preseed_renders_disk_key_and_join_script(files, monkeypatch):
     joined = base64.b64decode(re.search(r"echo '([A-Za-z0-9+/=]{100,})' \| base64 -d > /target/usr/local/sbin/efdi-join-mesh.sh", cfg).group(1)).decode()
     assert "\n\n" not in cfg.split("late_command string", 1)[1], "a blank line would cut the late_command"
     assert "https://nb.example" in joined and 'hostname "edge-a"' in joined and "timeout 120 netbird up" in joined
+
+
+HASH = "$y$j9T$abcdefghijklmnopqrstu.$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+
+
+def render_preseed(files, hash_file):
+    block = INST.read_text().split("python3 - ")[1].split("<<'PY'\n")[1].split("\nPY\n")[0]
+    out = files / "p.cfg"
+    r = subprocess.run(["python3", "-", str(ROOT / "provision"), str(out), "/dev/sda", "edge-a", PUB, "Europe/Vilnius", "https://nb.example", "", "", "", "", hash_file],
+                       input=block, capture_output=True, text=True)
+    return r, out
+
+
+def test_installer_has_no_password_unless_a_hash_is_given(files):
+    r, out = render_preseed(files, "")
+    assert r.returncode == 0, r.stderr
+    assert "passwd/user-password-crypted password !" in out.read_text()
+
+
+def test_installer_console_password_is_the_given_hash_only(files):
+    (files / "h").write_text(HASH + "\n")
+    r, out = render_preseed(files, str(files / "h"))
+    assert r.returncode == 0, r.stderr
+    cfg = out.read_text()
+    assert "passwd/user-password-crypted password " + HASH in cfg
+    assert "PasswordAuthentication no" in cfg and "passwd/root-login boolean false" in cfg
+
+
+@pytest.mark.parametrize("bad", ["plaintext-password", "$1$md5$abcdefghij", "short"])
+def test_installer_refuses_a_plain_password_as_hash(files, bad):
+    (files / "h").write_text(bad + "\n")
+    r, _ = render_preseed(files, str(files / "h"))
+    assert r.returncode != 0 and "not a crypted hash" in r.stderr
+
+
+@needs_iso_tools
+def test_seed_console_password(files):
+    (files / "h").write_text(HASH + "\n")
+    r = run(SEED, "--hostname", "edge-a", "--ssh-key", "op.pub", "--console-password-hash-file", "h", "--out", "s.iso", cwd=files)
+    assert r.returncode == 0, r.stderr
+    data = read_iso_file(files / "s.iso", "/user-data", files)
+    assert "lock_passwd: false" in data and "passwd: " + HASH in data and "ssh_pwauth: false" in data
+    (files / "h").write_text("plaintext\n")
+    assert run(SEED, "--hostname", "edge-a", "--ssh-key", "op.pub", "--console-password-hash-file", "h", cwd=files).returncode != 0
