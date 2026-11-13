@@ -40,12 +40,14 @@ pub="$key"; [ -f "$pub" ] || die "signing key file not found: $pub"
 case "$pub" in *.pub) ;; *) [ -f "$pub.pub" ] && pub="$pub.pub" || die "give user.signingkey as the .pub file" ;; esac
 
 echo "release: running the checks..."
+out="$(mktemp)"
 if [ -n "${RELEASE_TEST_CMD:-}" ]; then
-    bash -c "$RELEASE_TEST_CMD" || die "tests failed"
+    bash -c "$RELEASE_TEST_CMD" >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed"; }
 else
     py=python3; [ -x compose/zenoh-admin/.venv/bin/python ] && py=compose/zenoh-admin/.venv/bin/python
-    "$py" -m pytest tests -q -p no:cacheprovider >/dev/null || die "tests failed (run them to see why)"
+    "$py" -m pytest tests -q -p no:cacheprovider >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
 fi
+rm -f "$out"
 [ ! -x tools/check-shared.sh ] || [ -n "${RELEASE_TEST_CMD:-}" ] || tools/check-shared.sh >/dev/null || die "tools/check-shared.sh found differences"
 
 last="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
