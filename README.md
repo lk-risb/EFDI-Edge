@@ -8,6 +8,11 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![Debian](https://img.shields.io/badge/Debian-13_trixie-A81D33?logo=debian&logoColor=white)](https://www.debian.org/)
 [![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
+[![ASTERIX](https://img.shields.io/badge/ASTERIX-CAT%2034%2F48%2F62-0a7ea4)](https://www.eurocontrol.int/asterix)
+[![SAPIENT](https://img.shields.io/badge/SAPIENT-BSI%20Flex%20335-8a2be2)](https://www.gov.uk/government/publications/sapient-autonomy-and-sensor-integration)
+[![NetBird](https://img.shields.io/badge/NetBird-mesh-F68330)](https://netbird.io/)
+[![Secrets](https://img.shields.io/badge/secrets-gitleaks-blue)](SECURITY.md)
+[![Ansible](https://img.shields.io/badge/Ansible-EE0000?logo=ansible&logoColor=white)](ansible/README.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](https://www.apache.org/licenses/LICENSE-2.0)
 
 </div>
