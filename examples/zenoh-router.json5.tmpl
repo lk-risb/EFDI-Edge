@@ -96,7 +96,9 @@
         flows: ["egress", "ingress"],
         permission: "allow",
         // Runtime data root is configurable independently from the federation prefix.
-        key_exprs: ["${DATA_TOPIC_ROOT}/**"],
+        // The advanced publisher's cache queryable, heartbeat and liveliness token (<key>/@adv/...) are verbatim '@' chunks that the /** above
+        // does not match; without them a gateway whose link was cut can never recover what it missed (found on a real Debian edge, 2026-11-13).
+        key_exprs: ["${DATA_TOPIC_ROOT}/**", "${DATA_TOPIC_ROOT}/**/@adv/**"],
       },
       {
         // Inbound bilateral data from the fabric: subscribe/deliver only (no pod writes here).

@@ -169,8 +169,10 @@ if [ -f "$ENV_FILE" ]; then
     echo "  [Q] Cancel"
     _EXISTING_ACTION="${EFDI_INSTALL_ACTION:-}"          # reconfigure | cancel
     [ -n "$_EXISTING_ACTION" ] || read -rp "  Action [C/q]: " _EXISTING_ACTION
+    # Whole words and single letters only: "reconfigure" used to hit the [Cc]* pattern's neighbour and "cancel" matched it, so an
+    # unattended reconfigure aborted and an unattended cancel reconfigured.
     case "${_EXISTING_ACTION:-C}" in
-        [Cc]*) ;;
+        reconfigure|[Cc]|[Rr]) ;;
         *) echo "Aborted."; exit 0 ;;
     esac
 fi
@@ -414,7 +416,7 @@ ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send to it (CIDR; the ro
 [[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address)."
 [[ "$UDP_INGRESS_ALLOW_SOURCE" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?(,[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?)*$ ]] \
     || err "Invalid sensor network (an IPv4 address or CIDR, comma-separated)."
- "${POD_STATE_DIR}/pki"
+mkdir -p "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki"
 # A router whose certificates were issued by hand (the parent has no router CA to enrol from) is installed from files placed in
 # ${POD_STATE_DIR}/certs/efdi/ before running this script: <namespace>-cert.pem (leaf, with the intermediate CA after it is fine),
 # <namespace>-key.pem and efdi-ca-root.pem (the CA certificates it trusts). Then there is no enrollment.
@@ -643,6 +645,36 @@ zenoh_up || {
 
 EFDI_NONINTERACTIVE=1 "$SCRIPT_DIR/scripts/start.sh" --restore
 ok "Router and control-plane processes started"
+
+# The control-plane processes are plain background processes, not containers: without a boot hook a reboot (power cut, the fleet
+# "reboot" command) brings back only the Docker router and leaves the router unmanaged and its data path closed. On a systemd host a
+# oneshot unit runs start.sh --restore at boot (it skips what already runs) and stop.sh native at shutdown.
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    _unit=/etc/systemd/system/efdi-edge.service
+    sudo tee "$_unit" >/dev/null <<UNIT
+[Unit]
+Description=EFDI-Edge router control plane
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=$(id -un)
+WorkingDirectory=$SCRIPT_DIR
+Environment=EFDI_NONINTERACTIVE=1
+ExecStart=$SCRIPT_DIR/scripts/start.sh --restore
+ExecStop=$SCRIPT_DIR/scripts/stop.sh native
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo systemctl daemon-reload && sudo systemctl enable efdi-edge.service >/dev/null 2>&1 \
+        && ok "Starts at boot (efdi-edge.service)" || warn "Could not enable efdi-edge.service: start it by hand after a reboot (scripts/start.sh --restore)"
+else
+    warn "No systemd here: start the router after a reboot with scripts/start.sh --restore (a RutOS init script is not installed by this script)"
+fi
 section_done
 
 # ── Done ──────────────────────────────────────────────────────────────────────
