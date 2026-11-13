@@ -11,12 +11,14 @@
 # netns sidecar, no NAT gymnastics — same convention as the parent EFDI repo.
 #
 # Values come from .env (copied from .env.example). Images are pinned by
-# digest. zenoh-router uses an ALREADY-PUBLISHED image — no local build context.
+# digest. zenoh-router is the pinned upstream image plus an `apk upgrade` layer (compose/zenoh-router/Dockerfile).
 
 services:
   zenoh-router:
     # Upstream eclipse/zenoh, pinned by content digest.
-    image: eclipse/zenoh:1.9.0@sha256:157965d71e0bfd0a044d76a985ff0e5c306ad3968929168fb9678cd2a7fec23f
+    # Built locally from compose/zenoh-router/Dockerfile (upstream digest + apk upgrade); the tag only names the build.
+    build: ./zenoh-router
+    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.9.0}
     container_name: efdi-edge-zenoh-router
     network_mode: host
     restart: unless-stopped
