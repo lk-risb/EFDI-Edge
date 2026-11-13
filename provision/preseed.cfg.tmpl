@@ -17,12 +17,13 @@ d-i mirror/http/hostname string deb.debian.org
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 
-# No root login, no password login: the only way in is the operator's SSH key.
+# No root login and no SSH password login: the way in is the operator's SSH key. `debian` has a password only when the operator gave a hash
+# (--console-password-hash-file); it then works at the keyboard and screen only (a break-glass).
 d-i passwd/root-login boolean false
 d-i passwd/make-user boolean true
 d-i passwd/user-fullname string EFDI edge
 d-i passwd/username string debian
-d-i passwd/user-password-crypted password !
+d-i passwd/user-password-crypted password @PASSWORD_CRYPTED@
 
 # As in EFDI-Docs "OS install": guided, whole disk, LVM, all files in one partition, the whole volume group (max), VG named <hostname>-vg.
 d-i partman-auto/disk string @DISK@

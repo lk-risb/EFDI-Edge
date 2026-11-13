@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Build an unattended Debian 13 installer ISO for bare-metal (or VM) edge routers from the official netinst ISO.
 #   provision/make-installer.sh --iso debian-13.5.0-amd64-netinst.iso --disk /dev/sda --hostname site-a-02-edge --ssh-key ~/.ssh/id_ed25519.pub \
-#       [--netbird-key-file FILE] [--netbird-url URL] [--timezone Europe/Vilnius] [--ip 192.0.2.50/24 --gateway 192.0.2.1 [--dns IP]] [--out installer.iso]
+#       [--netbird-key-file FILE] [--console-password-hash-file FILE] [--netbird-url URL] [--timezone Europe/Vilnius] [--ip 192.0.2.50/24 --gateway 192.0.2.1 [--dns IP]] [--out installer.iso]
+# --console-password-hash-file: a crypted hash (make one with `mkpasswd -m yescrypt`) that lets `debian` log in at the keyboard and screen only; SSH password
+# login stays off. Without it no account has a password. Keep the plain password in your password manager (a break-glass per site), never in a file here.
 # THE BOOTED INSTALLER ERASES --disk WITHOUT ASKING. The disk is a required argument on purpose: check it matches the machine.
 # Boot it from USB/CD and leave. It reboots into the installed system (remove the stick). Verify the netinst ISO against Debian's SHA256SUMS first.
 # The NetBird setup key is read from a file, ends up in the ISO (treat the ISO as a secret, delete it after use) and is removed by the first boot.
 # Use a ONE-TIME (or short-lived) setup key per edge.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-iso=""; disk=""; host=""; pub=""; nbkey=""; nburl="https://netbird.example.org"; tz="Europe/Vilnius"; out="installer.iso"; ip=""; gw=""; dns=""
+iso=""; disk=""; host=""; pub=""; nbkey=""; nburl="https://netbird.example.org"; tz="Europe/Vilnius"; out="installer.iso"; ip=""; gw=""; dns=""; pwhash=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --iso) iso="$2"; shift 2 ;;
@@ -21,6 +23,7 @@ while [ $# -gt 0 ]; do
         --ip) ip="$2"; shift 2 ;;
         --gateway) gw="$2"; shift 2 ;;
         --dns) dns="$2"; shift 2 ;;
+        --console-password-hash-file) pwhash="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -40,9 +43,9 @@ fi
 for c in xorriso cpio gzip python3 base64; do command -v "$c" >/dev/null 2>&1 || { echo "$c is required" >&2; exit 2; }; done
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 umask 077
-python3 - "$here" "$tmp/preseed.cfg" "$disk" "$host" "$key" "$tz" "$nburl" "$nbkey" "$ip" "$gw" "$dns" <<'PY'
-import base64, ipaddress, pathlib, sys
-here, dest, disk, host, key, tz, url, nbkey, ip, gw, dns = sys.argv[1:12]
+python3 - "$here" "$tmp/preseed.cfg" "$disk" "$host" "$key" "$tz" "$nburl" "$nbkey" "$ip" "$gw" "$dns" "$pwhash" <<'PY'
+import base64, ipaddress, pathlib, re, sys
+here, dest, disk, host, key, tz, url, nbkey, ip, gw, dns, pwhash = sys.argv[1:13]
 here = pathlib.Path(here)
 join = (here / "join-mesh.sh").read_text().replace("@HOSTNAME@", host).replace("@NETBIRD_URL@", url)
 unit = (here / "efdi-join-mesh.service").read_text()
@@ -60,8 +63,13 @@ if nbkey:
     if not secret or any(c in secret for c in "\n\r'\"\\ "):
         sys.exit("--netbird-key-file: empty or unusable key")
     key_step = "echo '%s' > /target/root/.netbird-setup-key; chmod 600 /target/root/.netbird-setup-key; \\\n    " % secret
+crypted = "!"
+if pwhash:
+    crypted = pathlib.Path(pwhash).read_text().strip()
+    if not re.fullmatch(r"\$(y|6|5)\$[A-Za-z0-9./$,=-]{8,200}", crypted):
+        sys.exit("--console-password-hash-file: not a crypted hash (expected $y$..., $6$... or $5$...; make one with mkpasswd -m yescrypt)")
 s = (here / "preseed.cfg.tmpl").read_text()
-for a, b in (("@KEY_STEP@", key_step), ("@NETWORK@", network), ("@JOIN_B64@", b64(join)), ("@UNIT_B64@", b64(unit)), ("@DISK@", disk),
+for a, b in (("@KEY_STEP@", key_step), ("@PASSWORD_CRYPTED@", crypted), ("@NETWORK@", network), ("@JOIN_B64@", b64(join)), ("@UNIT_B64@", b64(unit)), ("@DISK@", disk),
              ("@HOSTNAME@", host), ("@SSH_PUBKEY@", key), ("@TIMEZONE@", tz)):
     s = s.replace(a, b)
 pathlib.Path(dest).write_text(s)
