@@ -366,6 +366,8 @@ info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then
     zenoh_up || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
 else
+docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build zenoh-router \
+    || { restore_acl; restore_previous; fail "Router image build failed"; }
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --remove-orphans zenoh-router \
     || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
 fi
