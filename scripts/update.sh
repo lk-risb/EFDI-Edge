@@ -152,8 +152,21 @@ fi
 _git_cred=(-c "credential.helper=" -c "credential.helper=cache --timeout=300")
 trap 'git credential-cache exit >/dev/null 2>&1 || true' EXIT
 if [ -t 0 ] && [ -t 1 ]; then
-    git "${_git_cred[@]}" ls-remote origin >/dev/null \
-        || fail "Could not read the remote: wrong username or token, or no network (docs: Updating from a private repository)"
+    _ls_err="$(mktemp)"
+    if ! git "${_git_cred[@]}" ls-remote origin >/dev/null 2>"$_ls_err"; then
+        cat "$_ls_err" >&2
+        if grep -qE 'returned error: 5[0-9][0-9]' "$_ls_err"; then
+            _code="$(grep -oE 'returned error: 5[0-9][0-9]' "$_ls_err" | head -1 | grep -oE '5[0-9][0-9]')"
+            rm -f "$_ls_err"
+            fail "The git server answered HTTP ${_code}: the server or its proxy is down or restarting. Your username and token are not the problem; try again in a few minutes, or check the Forgejo host."
+        elif grep -qE 'returned error: 40[13]|Authentication failed' "$_ls_err"; then
+            rm -f "$_ls_err"
+            fail "The git server refused the username or token (docs: Updating from a private repository)"
+        fi
+        rm -f "$_ls_err"
+        fail "Could not reach the git remote (no network, DNS, or a wrong address); see the git message above (docs: Updating from a private repository)"
+    fi
+    rm -f "$_ls_err"
 else
     export GIT_TERMINAL_PROMPT=0
     # No terminal (the gateway started this): git asks compose/control/fetch_deploy_credentials.py, which fetches the Forgejo read credential from the

@@ -100,6 +100,8 @@ dump_service_logs() {
 
 # shellcheck source=scripts/_ask.sh
 . "$SCRIPT_DIR/scripts/_ask.sh"
+# shellcheck source=scripts/_netbird.sh
+. "$SCRIPT_DIR/scripts/_netbird.sh"
 # shellcheck source=scripts/_deps.sh
 . "$SCRIPT_DIR/scripts/_deps.sh"
 # shellcheck source=scripts/_lan.sh
@@ -332,28 +334,12 @@ else
         [ -n "$_VPN_ACTION" ] || read -rp "$(echo -e "  ${BOLD}Connect now?${NC} [Y]es / [N]o (manual/offline): ")" _VPN_ACTION
         case "${_VPN_ACTION:-Y}" in
             [Yy]*)
-                ask_key NETBIRD_SETUP_KEY "NetBird setup key (app.netbird.io → Keys)"
+                ask NETBIRD_PEER_NAME "NetBird peer name (how this machine is called on the mesh)" "${PARTNER_NAMESPACE:-$(hostname -s)}"
+                ask_key NETBIRD_SETUP_KEY "NetBird setup key (NetBird dashboard → Setup Keys)"
                 ask_key NETBIRD_MGMT_URL "Self-hosted management URL (leave blank for NetBird Cloud)"
-                if command -v netbird >/dev/null 2>&1 || dpkg -l netbird 2>/dev/null | grep -q '^ii' || rpm -q netbird >/dev/null 2>&1; then
-                    info "Removing stale NetBird install…"
-                    sudo netbird down 2>/dev/null
-                    case "$PKG_MGR" in
-                        apt) sudo apt-get purge -y -qq netbird 2>/dev/null ;;
-                        dnf) sudo dnf remove -y -q netbird 2>/dev/null ;;
-                    esac
-                    sudo rm -rf /etc/netbird /var/lib/netbird
-                fi
-                info "Installing NetBird…"
-                curl -fsSL --retry 3 --retry-delay 2 https://pkgs.netbird.io/install.sh | sh
-                info "Connecting to NetBird…"
-                _NB_UP_ARGS=(up --setup-key="$NETBIRD_SETUP_KEY")
-                [ -n "$NETBIRD_MGMT_URL" ] && _NB_UP_ARGS+=(--management-url="$NETBIRD_MGMT_URL")
-                sudo netbird "${_NB_UP_ARGS[@]}" \
-                    || err "NetBird connection failed — check your setup key${NETBIRD_MGMT_URL:+ and management URL} and re-run."
-                sleep 3
-                _NB_IP=$(ip addr show wt0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -1) || true
-                [ -n "$_NB_IP" ] && ok "NetBird connected ($_NB_IP)" \
-                    || warn "Could not read wt0's IP after connecting — check 'netbird status'."
+                info "Installing NetBird and joining the mesh…"
+                nb_join "$NETBIRD_PEER_NAME" || err "NetBird step failed (see above); fix it and re-run."
+                ok "NetBird connected ($(nb_ip))"
                 break
                 ;;
             [Nn]*)
@@ -396,7 +382,7 @@ echo "  This router needs a one-time enrollment token from whoever manages"
 echo "  the central zenoh-gateway/SCOUT instance's WebUI."
 echo ""
 ask GATEWAY_WEBUI_URL "Parent zenoh-gateway WebUI base URL (e.g. https://zenoh-gateway.example)"
-ask PARTNER_NAMESPACE "This router's namespace (short identifier ending in -edge, e.g. site-alpha-radar-edge)"
+ask PARTNER_NAMESPACE "This router's namespace (short identifier ending in -edge, e.g. site-alpha-radar-edge)" "$([[ "${NETBIRD_PEER_NAME:-}" == *-edge ]] && echo "$NETBIRD_PEER_NAME")"
 # The name becomes the router's certificate name, and the gateway tells layers apart by its ending (-gateway, -inter, -edge): an edge
 # router is restricted to sending data up only when its name ends in -edge, so a router named otherwise is refused here.
 while ! [[ "${PARTNER_NAMESPACE,,}" == *-edge ]]; do
