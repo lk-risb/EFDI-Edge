@@ -1,0 +1,82 @@
+"""Disk spool for a cut link: caps (bytes, age), paging, ack, restart survival, wire format."""
+
+import pathlib
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+for sub in ("compose", "compose/control", "compose/bridges"):
+    sys.path.insert(0, str(ROOT / sub))
+
+from edge_spool import Spool  # noqa: E402
+from protocols.vendors.random.spool_wire import pack_page, unpack_page  # noqa: E402
+
+
+class Clock:
+    t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def make(tmp_path, mb=1, hours=72, clock=None):
+    return Spool(str(tmp_path / "s" / "spool.db"), mb * 1024 * 1024, hours * 3600, clock or Clock())
+
+
+def test_wire_round_trip_and_rejects_damage():
+    rows = [(1, 1.5, b"abc"), (2, 2.5, b"")]
+    assert unpack_page(pack_page(rows)) == rows
+    good = pack_page(rows)
+    for bad in (b"", b"XXXX" + good[4:], good[:-1], good + b"x"):
+        with pytest.raises(ValueError):
+            unpack_page(bad)
+
+
+def test_page_after_and_ack(tmp_path):
+    sp = make(tmp_path)
+    for i in range(10):
+        sp.add("f", 1000.0 + i, b"x%d" % i)
+    page = sp.page("f", 0, 4, 10_000)
+    assert [r[2] for r in page] == [b"x0", b"x1", b"x2", b"x3"]
+    nxt = sp.page("f", page[-1][0], 100, 10_000)
+    assert len(nxt) == 6
+    assert sp.ack("f", page[-1][0]) == 4
+    assert sp.stats()["frames"] == 6
+    assert sp.page("f", 0, 100, 10_000)[0][2] == b"x4"
+
+
+def test_age_cap(tmp_path):
+    clock = Clock()
+    sp = make(tmp_path, hours=1, clock=clock)
+    sp.add("f", clock.t, b"old")
+    sp.flush()
+    clock.t += 7200
+    sp.add("f", clock.t, b"new")
+    sp.flush()
+    assert [r[2] for r in sp.page("f", 0, 10, 10_000)] == [b"new"]
+
+
+def test_byte_cap_drops_oldest(tmp_path):
+    sp = Spool(str(tmp_path / "b.db"), 10_000, 3600 * 72, Clock())
+    for i in range(300):
+        sp.add("f", 1000.0, bytes([i % 256]) * 100)
+    sp.flush()
+    st = sp.stats()
+    assert st["bytes"] <= 10_000 and st["frames"] > 0
+    assert sp.page("f", 0, 1, 10_000)[0][2] != bytes([0]) * 100          # the first frame is gone, newest kept
+
+
+def test_survives_restart(tmp_path):
+    sp = make(tmp_path)
+    sp.add("f", 1000.0, b"keep")
+    sp.close()
+    sp2 = make(tmp_path)
+    assert [r[2] for r in sp2.page("f", 0, 10, 10_000)] == [b"keep"]
+    assert sp2.stats()["bytes"] == 4
+
+
+def test_oversize_frame_and_disabled_are_counted_not_fatal(tmp_path):
+    sp = Spool(str(tmp_path / "c.db"), 50, 3600, Clock())
+    sp.add("f", 1000.0, b"x" * 100)
+    assert sp.stats()["dropped"] == 1 and sp.stats()["frames"] == 0
