@@ -59,3 +59,10 @@ release_apply() {
 release_remember() {
     printf '%s\n' "$1" >"$2"
 }
+
+# Append-only record of an update run (one row when it starts, one when it ends), next to previous-version: what moved from what to what, and how it ended.
+# No secret is ever written. Usage: release_ledger <file> <state> <from> <to> <mode> [rc]
+release_ledger() {
+    printf '{"at":"%s","state":"%s","from":"%s","to":"%s","mode":"%s","rc":%s}\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "$3" "$4" "$5" "${6:-null}" >>"$1" 2>/dev/null || true
+}
