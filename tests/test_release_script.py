@@ -61,3 +61,20 @@ def test_refusals_and_dry_run(repo):
 def test_failing_tests_stop_the_release(repo):
     result = run(repo, "bash", "tools/release.sh", "--yes", RELEASE_TEST_CMD="false")
     assert result.returncode == 1 and "tests failed" in result.stderr
+
+
+def test_a_skipped_test_refuses_the_tag_and_a_clean_run_passes(repo):
+    import os
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_a.py").write_text("import pytest\n\n@pytest.mark.skip(reason='needs docker')\ndef test_x():\n    pass\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    env = {k: v for k, v in os.environ.items() if k != "RELEASE_TEST_CMD"}
+    bad = subprocess.run(["bash", "tools/release.sh", "--yes"], cwd=repo, text=True, capture_output=True, env=env)
+    assert bad.returncode != 0 and "skipped" in bad.stderr and "needs docker" in bad.stderr
+    (repo / "tests" / "test_a.py").write_text("def test_x():\n    pass\n")
+    subprocess.run(["git", "commit", "-qam", "t2"], cwd=repo, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    good = subprocess.run(["bash", "tools/release.sh", "--yes"], cwd=repo, text=True, capture_output=True, env=env)
+    assert good.returncode == 0, good.stderr

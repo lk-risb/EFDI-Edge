@@ -50,7 +50,9 @@ if [ -n "${RELEASE_TEST_CMD:-}" ]; then
     bash -c "$RELEASE_TEST_CMD" >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed"; }
 else
     py=python3; [ -x compose/zenoh-admin/.venv/bin/python ] && py=compose/zenoh-admin/.venv/bin/python
-    "$py" -m pytest tests -q -p no:cacheprovider >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
+    # The opt-in end-to-end tests (real routers in docker) run for a release; a skipped test is not a pass, so any skip refuses the tag (no switch).
+    EFDI_E2E=1 "$py" -m pytest tests -q -rs -p no:cacheprovider >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
+    if grep -qE '[0-9]+ skipped' "$out"; then grep -E '^SKIPPED' "$out" | head -n 15 >&2; rm -f "$out"; die "tests were skipped: a skipped test is not a pass (reasons above)"; fi
 fi
 rm -f "$out"
 [ ! -x tools/check-shared.sh ] || [ -n "${RELEASE_TEST_CMD:-}" ] || tools/check-shared.sh >/dev/null || die "tools/check-shared.sh found differences"
@@ -78,5 +80,6 @@ printf '%s\n' "$line" > "$signers"
 git -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$next" >/dev/null 2>&1 || { git tag -d "$next" >/dev/null; die "the new tag does not verify against your key; tag removed"; }
 git push "$remote" main "$next"
 echo "release: $next signed and pushed."
+[ ! -x tools/schema-baseline.py ] || echo "next: run tools/schema-baseline.py and commit tests/fixtures/schema-baseline.json (the schema the next upgrade starts from)."
 echo "allowed_signers line (put it in \${POD_STATE_DIR}/allowed_signers on every gateway and edge, once):"
 echo "$line"
