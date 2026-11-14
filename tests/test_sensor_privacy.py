@@ -53,7 +53,8 @@ def test_mqtt_sensor_positions_are_hidden_unless_the_feed_is_listed(monkeypatch,
     d.mkdir(parents=True, exist_ok=True)
     route = engine.load_routes()["mqtt"]
     transforms = engine.make_transforms(route["transforms"], "r", None)
-    msg = json.dumps({"id": "t1", "lat": 54.1, "lon": 24.2}).encode()
+    msg = json.dumps({"id": "t1", "lat": 54.1, "lon": 24.2, "type": "acoustic sensor"}).encode()
+    target = json.dumps({"id": "t2", "lat": 54.1, "lon": 24.2, "type": "drone"}).encode()
 
     def run(shown):
         (d / "visibility.json").write_text(json.dumps({"sources": shown}))
@@ -64,3 +65,6 @@ def test_mqtt_sensor_positions_are_hidden_unless_the_feed_is_listed(monkeypatch,
     assert len(run({"mqtt": True})) == 1                      # the whole MQTT feed listed
     assert len(run({"mqtt:plant7": True})) == 1               # or one first topic segment
     assert run({"mqtt:other": True}) == []
+    (d / "visibility.json").write_text(json.dumps({"sources": {}}))
+    radar_privacy._cache.clear()
+    assert len(engine.process(route, "r/raw/mqtt/plant7/temp", target, "r", {}, mqtt_json, transforms=transforms)) == 1   # a target is never withheld

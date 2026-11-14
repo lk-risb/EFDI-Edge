@@ -135,8 +135,12 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
     except (ValueError, UnicodeDecodeError):
         return []                       # not JSON: not addressed to this protocol
     record = normalize(payload, origin)
-    # every record of this contract IS a sensor's own position: the translator's sensor_privacy transform keeps it off C2 unless the operator lists the source
-    return [(record, {"privacy": "site"})] if record else []
+    if not record:
+        return []
+    from protocols.vendors.random.radar_privacy import looks_like_sensor
+    # a record that says it is a sensor is that sensor's own position: the translator's sensor_privacy transform keeps it off C2 unless the operator lists the source; a record that does not is a target and passes
+    hints = {"privacy": "site"} if looks_like_sensor(record.get("sensor_type"), record.get("label")) else {}
+    return [(record, hints)]
 
 
 encode = to_payload        # the encoder of this protocol sits in the same file
