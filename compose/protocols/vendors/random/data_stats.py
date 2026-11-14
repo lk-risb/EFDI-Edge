@@ -70,6 +70,33 @@ def _bump(key: str, byte_field: str, frame_field: str, nbytes: int) -> None:
         _flush(key, snapshot)
 
 
+_missed: dict[str, dict] = {}
+
+
+def record_missed(key: str, count: int) -> None:
+    """Count `count` samples a subscriber knows it lost (Zenoh sample-miss detection) under `key`. Rare, so it is written at once.
+
+    Kept in `<stats dir>/missed/<key>.json`, a subfolder the per-feed readers (which glob the folder itself) never see: a loss counter must not
+    appear as a feed with no traffic."""
+    now = time.time()
+    with _lock:
+        c = _missed.setdefault(key, {"samples_missed": 0, "events": 0, "since": now})
+        c["samples_missed"] += max(0, int(count))
+        c["events"] += 1
+        c["last"] = now
+        snapshot = dict(c)
+    try:
+        folder = os.path.join(_STATE_DIR, "missed")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "{}.json".format(key))
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(snapshot, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def _flush(key: str, snapshot: dict) -> None:
     try:
         os.makedirs(_STATE_DIR, exist_ok=True)
