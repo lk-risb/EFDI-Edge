@@ -1,12 +1,13 @@
-"""A bounded disk spool for an edge router that is cut off from its gateway (the 72 h cover; decision 0002 in EFDI-Core `docs/decisions/`).
+"""A bounded disk spool for an edge router that is cut off from its gateway (the 72 h cover).
 
 The RAM cache of the Zenoh publisher covers seconds to minutes and is emptied by a restart. This spool is written ONLY while nobody is
 listening downstream (no flash wear while the link is up), holds the frames exactly as they would have gone out live, and is capped by
 bytes AND age, oldest first. The gateway pulls it after the link is back (a queryable serves pages, see `spool_wire.py`) and tells the edge
 how far it has stored, so the edge deletes only what is safely at the gateway.
 
-It stores bytes and a time, nothing else: no decoding, no site or polar data is read here (the frames are the same RawEnvelopes that the live
-path publishes, the radar rule of the gateway applies to them after the pull, as it does to the live raw topic).
+It stores bytes and a time, nothing else: no decoding is done here. The CALLER decides what may be stored: radar ASTERIX categories (which carry or reveal the
+radar's position) and unrecognised datagrams are never written (`spoolable` in edge_udp_ingress_bridge.py, counted as `withheld`), so the site never reaches this
+file or the gateway's `history.backfill_raw`.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ class Spool:
         self._pending: list[tuple[str, float, int, bytes]] = []
         self._pending_since = 0.0
         self.total = int(self._db.execute("SELECT COALESCE(SUM(size), 0) FROM frames").fetchone()[0])
+        self.withheld = 0           # frames the caller refused to store (radar categories, see edge_udp_ingress_bridge.spoolable): counted, never written
+        self.superseded = 0         # raw ASTERIX not kept because the same data is spooled as the translators' tracks
         self.dropped = 0            # frames that could not be stored (disk full, database error): counted, never fatal
 
     # -- writing -----------------------------------------------------------------------------------------------------------------
@@ -120,7 +123,7 @@ class Spool:
                 frames, oldest, newest = self._db.execute("SELECT COUNT(*), MIN(ts), MAX(seq) FROM frames").fetchone()
             except sqlite3.Error:
                 frames, oldest, newest = 0, None, None
-        return {"frames": int(frames or 0), "bytes": self.total, "oldest": oldest, "newest_seq": newest, "dropped": self.dropped,
+        return {"frames": int(frames or 0), "bytes": self.total, "oldest": oldest, "newest_seq": newest, "dropped": self.dropped, "withheld": self.withheld, "superseded": self.superseded,
                 "max_bytes": self.max_bytes, "max_age_s": self.max_age_s}
 
     def close(self) -> None:

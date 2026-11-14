@@ -163,10 +163,20 @@ def _radar_privacy(record: dict, hints: dict):
     return radar_privacy.public_track(record, shown), hints
 
 
+def _sensor_privacy(record: dict, hints: dict):
+    """A JSON record that is a sensor's own position (hint `privacy: site`, set by the protocol from the record's type/role) is dropped unless the operator
+    lists its source as shown (radar_privacy `sources`; hidden by default). Targets the sensor reports are untouched."""
+    from protocols.vendors.random import radar_privacy
+    if hints.pop("privacy", None) != "site":
+        return record, hints
+    source = str(record.get("_src", "")).rsplit(":", 1)[-1]
+    return (record, hints) if radar_privacy.show_source(source) else None
+
+
 def make_transforms(names, root: str, session) -> dict:
-    """The transforms a route can name: `radar_site` and `radar_privacy` (above). The same code in every repo: whether a radar is shown is
+    """The transforms a route can name: `radar_site`, `radar_privacy` and `sensor_privacy` (above). The same code in every repo: whether a radar is shown is
     the operator's list on that host, and the default is hidden. A name nobody knows is refused."""
-    known = {"radar_site": _radar_site, "radar_privacy": _radar_privacy}
+    known = {"radar_site": _radar_site, "radar_privacy": _radar_privacy, "sensor_privacy": _sensor_privacy}
     for name in names:
         if name not in known:
             raise ValueError("this repo has no transform named {}".format(name))

@@ -91,3 +91,49 @@ def test_link_decision_needs_both_signals_and_unknown_counts_as_up():
     assert b.link_decision(False, lambda: True) is False
     assert b.link_decision(None, lambda: False) is False       # admin space unreadable: the match decides
     assert b.link_decision(None, boom) is True                 # nothing readable: never spool on a guess
+
+
+def _block(category, body=b"\x00\x00\x00"):
+    return bytes([category]) + (len(body) + 3).to_bytes(2, "big") + body
+
+
+def test_spool_is_default_deny_for_radar_and_unknown_content():
+    import edge_udp_ingress_bridge as b
+    ok = lambda d, proto: b.spoolable(d, proto, "")
+    # ASTERIX: only the listed track categories; any radar, unknown or malformed block withholds the whole datagram
+    for cat in (21, 62, 129):
+        assert ok(_block(cat), "asterix"), cat
+    for cat in (1, 2, 8, 10, 20, 34, 48, 240, 99):
+        assert not ok(_block(cat), "asterix"), cat
+    assert not ok(_block(21) + _block(48), "asterix")
+    assert not ok(_block(21)[:-1], "asterix") and not ok(b"", "asterix")
+    # JSON / CoT / NVG: a site or polar word anywhere withholds it
+    assert ok(b'{"uid":"t1","lat":54.1,"lon":24.2}', "json")
+    assert ok(b'<event uid="a" type="a-f-G"><point lat="54" lon="24"/></event>', "cot")
+    for bad in (b'{"range_nm":12}', b'{"Azimuth_deg":1}', b'{"site":[54,24]}', b'{"radar":{"lat":54}}', b'{"x":"Radar-1"}',
+                b'<event uid="R1"><detail><remarks>polar plot</remarks></detail></event>', b'<nvg><circle coverage="1"/></nvg>',
+                b'{"sac":1,"sic":2}', b'{"cart_x_m":1}', b'{"theta_deg":1}'):
+        assert not ok(bad, "json"), bad
+    assert ok(b'{"note":"website opposite"}', "json")
+    assert not b.spoolable(b"anything", "unknown", "")
+
+
+def test_only_clean_json_track_views_are_spooled():
+    import json as _json
+    import edge_udp_ingress_bridge as b
+    root = "LTU/SP/SP-C-edge"
+    good = _json.dumps({"uid": "t1", "lat_deg": 54.1, "lon_deg": 24.2, "speed_ms": 200, "heading_deg": 90}).encode()
+    ok = lambda key, payload=good: b.track_spoolable(key, payload, root)
+    assert ok(root + "/air/asterix/unknown/aircraft/a/1/tracks/v1")
+    # not under this root, not a track view, a typed/raw view, a control or admin key, empty or oversized or not an object
+    assert not ok("LTU/SP/other/air/x/y/z/1/tracks/v1")
+    assert not ok(root + "/air/x/y/z/1/status")
+    for view in ("sapient", "proto", "raw"):
+        assert not ok(root + "/air/x/y/z/1/{}/tracks/v1".format(view)), view
+    for seg in ("raw", "ctl", "_meta", "_history", "_backfill", "@adv"):
+        assert not ok(root + "/{}/a/b/1/tracks/v1".format(seg)), seg
+    assert not ok(root + "/air/x/y/z/1/tracks/v1", b"") and not ok(root + "/air/x/y/z/1/tracks/v1", b"[1]")
+    assert not ok(root + "/air/x/y/z/1/tracks/v1", b"x" * (b.SPOOL_TRACKS_MAX_BYTES + 1))
+    # a view that still carries the radar's site or polar fields is refused again, here
+    for field in ("range_nm", "azimuth_deg", "site_lat", "coverage_rho_start_nm"):
+        assert not ok(root + "/air/x/y/z/1/tracks/v1", _json.dumps({"lat": 1, "lon": 2, field: 3}).encode()), field

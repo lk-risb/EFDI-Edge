@@ -5,6 +5,9 @@
   "origin": "segment",
   "origin_after": "{root}/raw/ingest/",
   "output": "{root}/{dimension}/ingest/{slot}/{entity}",
+  "transforms": [
+    "sensor_privacy"
+  ],
   "stages": [
     "twin",
     "echo",

@@ -51,6 +51,16 @@ if [ -n "${RELEASE_TEST_CMD:-}" ]; then
 else
     py=python3; [ -x compose/zenoh-admin/.venv/bin/python ] && py=compose/zenoh-admin/.venv/bin/python
     # The opt-in end-to-end tests (real routers in docker) run for a release; a skipped test is not a pass, so any skip refuses the tag (no switch).
+    # The admin-database test needs a disposable PostgreSQL: start one in docker for the run (port and credentials are throwaway) and remove it after.
+    pg=""
+    if [ -f tests/test_admin_db.py ] && command -v docker >/dev/null 2>&1; then
+        pg="efdi-release-pg-$$"
+        if docker run -d --rm --name "$pg" -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=admin -p 127.0.0.1:15434:5432 postgres:16-alpine >/dev/null 2>&1; then
+            for _ in $(seq 1 30); do docker exec "$pg" pg_isready -U test -d admin >/dev/null 2>&1 && break; sleep 1; done
+            export EFDI_TEST_POSTGRES=1 ZENOH_ADMIN_DB_USER=test ZENOH_ADMIN_DB_PASSWORD=test ZENOH_ADMIN_DB_ADDRESS=127.0.0.1:15434
+        else pg=""; fi
+    fi
+    trap '[ -z "${pg:-}" ] || docker rm -f "$pg" >/dev/null 2>&1' EXIT
     EFDI_E2E=1 "$py" -m pytest tests -q -rs -p no:cacheprovider >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
     if grep -qE '[0-9]+ skipped' "$out"; then grep -E '^SKIPPED' "$out" | head -n 15 >&2; rm -f "$out"; die "tests were skipped: a skipped test is not a pass (reasons above)"; fi
 fi
@@ -75,7 +85,7 @@ if [ "$yes" != 1 ]; then
 fi
 
 git tag -s "$next" -m "$next"
-signers="$(mktemp)"; trap 'rm -f "$signers"' EXIT
+signers="$(mktemp)"; trap 'rm -f "$signers"; [ -z "${pg:-}" ] || docker rm -f "$pg" >/dev/null 2>&1' EXIT
 printf '%s\n' "$line" > "$signers"
 git -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$next" >/dev/null 2>&1 || { git tag -d "$next" >/dev/null; die "the new tag does not verify against your key; tag removed"; }
 git push "$remote" main "$next"
