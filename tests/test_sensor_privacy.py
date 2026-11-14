@@ -68,3 +68,16 @@ def test_mqtt_sensor_positions_are_hidden_unless_the_feed_is_listed(monkeypatch,
     (d / "visibility.json").write_text(json.dumps({"sources": {}}))
     radar_privacy._cache.clear()
     assert len(engine.process(route, "r/raw/mqtt/plant7/temp", target, "r", {}, mqtt_json, transforms=transforms)) == 1   # a target is never withheld
+
+
+def test_mqtt_sensor_words_are_whole_words_and_read_kind_role_entity_device_and_name():
+    from protocols.vendors.random import mqtt_json
+    def hint(**extra):
+        return mqtt_json.decode(json.dumps(dict({"id": "x", "lat": 54.1, "lon": 24.2}, **extra)).encode(), "plant7/temp")[0][1]
+    assert hint(kind="microphone") == {"privacy": "site"}
+    assert hint(role="Receiver") == {"privacy": "site"}
+    assert hint(entity="station") == {"privacy": "site"}
+    assert hint(device={"type": "radar"}) == {"privacy": "site"}
+    assert hint(name="RTSA-3") == {"privacy": "site"}               # the name becomes the label
+    assert hint(label="radar1") == {"privacy": "site"}
+    assert hint(label="Stationary drone") == {} and hint(type="composite aircraft") == {} and hint(type="drone") == {}    # no substring matches

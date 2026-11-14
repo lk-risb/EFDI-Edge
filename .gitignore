@@ -73,3 +73,4 @@ GEMINI.md
 .agents/
 .ai/
 .mcp.json
+compose/control/state/
