@@ -31,7 +31,8 @@ def test_decode_matches_normalize():
 
 def test_the_route_decides_the_output_key_and_origin():
     route = engine.load_routes()["generic_json"]
-    out = engine.process(route, RAW, MSG, ROOT, {"twin": lambda r: False, "echo": lambda r: False, "ghost": lambda r: False})
+    out = engine.process(route, RAW, MSG, ROOT, {"twin": lambda r: False, "echo": lambda r: False, "ghost": lambda r: False},
+                         transforms=engine.make_transforms(route["transforms"], ROOT, None))
     (topic, record), = out
     assert topic.startswith(ROOT + "/") and "/ingest/" in topic and topic.count("{") == 0
     assert "_entity" not in record
@@ -40,7 +41,7 @@ def test_the_route_decides_the_output_key_and_origin():
 def test_a_stage_can_drop_a_track():
     route = engine.load_routes()["generic_json"]
     drop = lambda r: True  # noqa: E731
-    assert engine.process(route, RAW, MSG, ROOT, {"twin": drop, "echo": drop, "ghost": drop}) == []
+    assert engine.process(route, RAW, MSG, ROOT, {"twin": drop, "echo": drop, "ghost": drop}, transforms=engine.make_transforms(route["transforms"], ROOT, None)) == []
 
 
 import importlib  # noqa: E402

@@ -111,6 +111,23 @@ def show_on_c2(sac, sic) -> bool:
     return isinstance(sensors, dict) and sensors.get(sensor_key(sac, sic)) is True
 
 
+def show_source(name: str) -> bool:
+    """The same rule for a sensor that is not an ASTERIX radar (a JSON feed from an acoustic network, a radar that publishes JSON): its own position
+    (a record that only says where the sensor is) goes out only when the operator lists the source in visibility.json under `sources`; missing or
+    unreadable means hidden. The tracks it reports are not affected: only the sensor's own site is withheld, and it is used only for calculation."""
+    sources = _load(VISIBILITY_FILE).get("sources")
+    return isinstance(sources, dict) and sources.get(str(name)) is True
+
+
+# Words in a JSON record's type/kind/role that say the record IS a sensor (its position is the sensor's site), not a target.
+SENSOR_WORDS = ("radar", "sensor", "station", "node", "receiver", "rtsa", "acoustic", "microphone", "antenna", "observer", "site")
+
+
+def looks_like_sensor(*labels) -> bool:
+    text = " ".join(str(label).lower() for label in labels if label)
+    return any(word in text for word in SENSOR_WORDS)
+
+
 def public_status(status: dict, show: bool) -> dict:
     return status if show else {k: v for k, v in status.items() if k not in SITE_STATUS_FIELDS}
 

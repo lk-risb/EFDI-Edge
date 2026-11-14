@@ -7,7 +7,7 @@
 #   scripts/backup.sh restore <archive>    put an archive back (stops the native services, asks first)
 #
 # What goes in: compose/.env, the router CA / policy signer / step-ca (pki), the Zenoh config and TLS files, the admin settings and
-# integrations, the certificates, and a pg_dump of the admin database when the pod has one. What stays out: the Zenoh storage
+# integrations (not the radar sites file), the certificates, and a pg_dump of the admin database when the pod has one. What stays out: the Zenoh storage
 # (rocksdb), the live Postgres data directory (the dump replaces it), logs, stats and build caches: they can be rebuilt.
 #
 # The archive holds private keys, so it is encrypted (AES-256, PBKDF2) with a passphrase that this script takes only from a hidden
@@ -31,7 +31,10 @@ COMPOSE_FILE="$ROOT/compose/docker-compose.yml"
 DB_CONTAINER="efdi-pod-zenoh-admin-db"
 # Paths under POD_STATE_DIR that are worth keeping; any that does not exist on this pod is skipped.
 ITEMS=(pki zenoh zenoh-test zenoh-admin zenoh-admin-data integrations certs)
-EXCLUDES=(state/zenoh/rocksdb state/zenoh-test/rocksdb state/zenoh-admin/postgres)
+# integrations/radar/sites.json is where the radars stand (radar_privacy.py): it stays out of every archive and every replaced-* copy; the CAT-34
+# translator writes it again from the radar's next status report. visibility.json (which radars the operator showed) is kept.
+RADAR_SITES="integrations/radar/sites.json"
+EXCLUDES=(state/zenoh/rocksdb state/zenoh-test/rocksdb state/zenoh-admin/postgres "state/$RADAR_SITES")
 
 die() { echo "backup.sh: $*" >&2; exit 1; }
 env_get() { if [ -f "$ENV_FILE" ]; then grep -m1 "^$1=" "$ENV_FILE" | cut -d= -f2- | tr -d '[:space:]' || true; fi; }
@@ -125,6 +128,7 @@ restore() {
             if [ -e "$POD_STATE_DIR/$name" ]; then cp -a "$POD_STATE_DIR/$name" "$saved/"; fi
         done
         cp -a "$stage/state/." "$POD_STATE_DIR/"
+        rm -f "$saved/$RADAR_SITES"     # the live file was not touched; no second copy of the radar sites
     fi
     if [ -f "$stage/compose.env" ]; then
         [ -f "$ENV_FILE" ] && cp -a "$ENV_FILE" "$saved/compose.env"

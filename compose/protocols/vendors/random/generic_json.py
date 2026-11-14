@@ -220,7 +220,12 @@ def decode(data: bytes, origin: str) -> list[tuple[dict, dict]]:
             continue
         if result is not None:
             record, dimension, slot = result
-            out.append((record, {"dimension": dimension, "slot": slot}))
+            hints = {"dimension": dimension, "slot": slot}
+            from protocols.vendors.random.radar_privacy import looks_like_sensor
+            device = single.get("device")
+            if looks_like_sensor(single.get("type"), single.get("kind"), single.get("role"), single.get("entity"), device.get("type") if isinstance(device, dict) else None):
+                hints["privacy"] = "site"             # the record is a sensor's own position: the translator's sensor_privacy decides (hidden unless listed)
+            out.append((record, hints))
     return out
 
 
