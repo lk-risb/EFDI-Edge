@@ -6,5 +6,8 @@
   "origin": "rest",
   "origin_after": "{root}/raw/mqtt/",
   "output": "{root}/land/mqtt/iot/unknown/sensor",
+  "transforms": [
+    "sensor_privacy"
+  ],
   "message": "protocols.vendors.random.proto.mqtt_json_pb2:MqttSensorRecord"
 }

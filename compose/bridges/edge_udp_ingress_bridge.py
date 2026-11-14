@@ -300,9 +300,11 @@ def link_decision(router_up, matching):
 
 # What may go to the disk spool: default deny. The radar's own position must not reach edge flash or the gateway's history table (radar_privacy.py),
 # and the datagram labels (protocol, profile) are only hints, so the content is checked too.
-# ASTERIX: only categories whose records carry the target's own WGS-84 position (21 ADS-B, 62 system tracks, 129 UAS). Monoradar (1, 2, 8, 34, 48),
-# surface radar (10), multilateration (20), radar video (240) and any unknown category carry or reveal the radar site, so they are not listed.
-SPOOL_ASTERIX_CATEGORIES = frozenset({21, 62, 129})
+# ASTERIX: only categories whose records carry no radar site: 21 ADS-B, 62 system tracks, 129 UAS carry the target's own WGS-84 position, and 48 is a
+# monoradar PLOT in polar coordinates (range and azimuth from a radar whose position is not in the frame), useless to place without the CAT-034 report.
+# CAT-034 (the radar's own position, I034/120), the other monoradar categories (1, 2, 8), surface radar (10), multilateration (20), radar video (240)
+# and any unknown category are not listed, so they are withheld.
+SPOOL_ASTERIX_CATEGORIES = frozenset({21, 48, 62, 129})
 # JSON, CoT and NVG: kept only when no word of a site, polar or coverage description appears anywhere in the bytes (keys, element or attribute names,
 # values). Matching whole words (letters around it do not count, `_` and digits do): `range_nm`, `Radar-1`, `azimuth` match; `website` does not.
 # Over-matching only costs a frame in a long cut, so the list is wide.

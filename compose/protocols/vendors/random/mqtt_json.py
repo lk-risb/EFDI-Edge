@@ -135,7 +135,8 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
     except (ValueError, UnicodeDecodeError):
         return []                       # not JSON: not addressed to this protocol
     record = normalize(payload, origin)
-    return [(record, {})] if record else []
+    # every record of this contract IS a sensor's own position: the translator's sensor_privacy transform keeps it off C2 unless the operator lists the source
+    return [(record, {"privacy": "site"})] if record else []
 
 
 encode = to_payload        # the encoder of this protocol sits in the same file

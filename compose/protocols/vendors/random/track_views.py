@@ -98,9 +98,6 @@ def view_key(topic: str, fmt: str) -> str:
     return stem + "/" + _VERSION_TAIL
 
 
-def _has_format(topic: str) -> bool:
-    """True if the object key carries an explicit (non-json) format segment."""
-    return strip_version(topic).rsplit("/", 1)[-1] in _FORMATS
 
 
 def dual_topic(topic: str) -> str:
