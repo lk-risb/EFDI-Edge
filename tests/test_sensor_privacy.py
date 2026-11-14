@@ -43,3 +43,24 @@ def test_unreadable_visibility_file_means_hidden(monkeypatch, tmp_path):
     monkeypatch.setenv("POD_STATE_DIR", str(tmp_path))
     radar_privacy._cache.clear()
     assert radar_privacy.show_source("anything") is False
+
+
+def test_mqtt_sensor_positions_are_hidden_unless_the_feed_is_listed(monkeypatch, tmp_path):
+    from protocols.vendors.random import mqtt_json
+    monkeypatch.setenv("POD_STATE_DIR", str(tmp_path))
+    radar_privacy._cache.clear()
+    d = tmp_path / "integrations" / "radar"
+    d.mkdir(parents=True, exist_ok=True)
+    route = engine.load_routes()["mqtt"]
+    transforms = engine.make_transforms(route["transforms"], "r", None)
+    msg = json.dumps({"id": "t1", "lat": 54.1, "lon": 24.2}).encode()
+
+    def run(shown):
+        (d / "visibility.json").write_text(json.dumps({"sources": shown}))
+        radar_privacy._cache.clear()
+        return engine.process(route, "r/raw/mqtt/plant7/temp", msg, "r", {}, mqtt_json, transforms=transforms)
+
+    assert run({}) == []                                      # default: hidden
+    assert len(run({"mqtt": True})) == 1                      # the whole MQTT feed listed
+    assert len(run({"mqtt:plant7": True})) == 1               # or one first topic segment
+    assert run({"mqtt:other": True}) == []

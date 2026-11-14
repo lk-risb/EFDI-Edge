@@ -129,15 +129,8 @@ def payload_json(sample) -> object:
     return json.loads(payload_bytes(sample).decode("utf-8"))
 
 
-def put_json(publisher, record: dict) -> None:
-    publisher.put(json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode(),
-                  encoding=zenoh.Encoding.APPLICATION_JSON)
 
 
-def base_record(source: str, uid: str, **fields) -> dict:
-    record = {"_ts": time.time(), "_src": source, "uid": uid}
-    record.update(fields)
-    return record
 
 
 def publish_dual(session, topic: str, track: dict, message_class, wrapper_field: str = "track", json_only: bool = False) -> None:

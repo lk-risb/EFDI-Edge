@@ -169,8 +169,10 @@ def _sensor_privacy(record: dict, hints: dict):
     from protocols.vendors.random import radar_privacy
     if hints.pop("privacy", None) != "site":
         return record, hints
-    source = str(record.get("_src", "")).rsplit(":", 1)[-1]
-    return (record, hints) if radar_privacy.show_source(source) else None
+    names = [str(record.get("_src", "")).rsplit(":", 1)[-1]]
+    if record.get("mqtt_topic"):
+        names.append("mqtt:" + str(record["mqtt_topic"]).split("/")[0])      # an MQTT feed can be listed as a whole ("mqtt") or by its first topic segment
+    return (record, hints) if any(radar_privacy.show_source(n) for n in names) else None
 
 
 def make_transforms(names, root: str, session) -> dict:

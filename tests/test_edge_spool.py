@@ -101,11 +101,11 @@ def test_spool_is_default_deny_for_radar_and_unknown_content():
     import edge_udp_ingress_bridge as b
     ok = lambda d, proto: b.spoolable(d, proto, "")
     # ASTERIX: only the listed track categories; any radar, unknown or malformed block withholds the whole datagram
-    for cat in (21, 62, 129):
+    for cat in (21, 48, 62, 129):
         assert ok(_block(cat), "asterix"), cat
-    for cat in (1, 2, 8, 10, 20, 34, 48, 240, 99):
+    for cat in (1, 2, 8, 10, 20, 34, 240, 99):
         assert not ok(_block(cat), "asterix"), cat
-    assert not ok(_block(21) + _block(48), "asterix")
+    assert not ok(_block(21) + _block(34), "asterix")
     assert not ok(_block(21)[:-1], "asterix") and not ok(b"", "asterix")
     # JSON / CoT / NVG: a site or polar word anywhere withholds it
     assert ok(b'{"uid":"t1","lat":54.1,"lon":24.2}', "json")
