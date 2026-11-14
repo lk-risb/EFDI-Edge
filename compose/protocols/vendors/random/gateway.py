@@ -22,7 +22,7 @@ from zenoh_auth import apply_zenoh_auth
 
 import protocols as _protocols_pkg
 from namespace_prefix import topic_root
-from protocols.vendors.random.data_stats import record_in  # noqa: F401  (re-exported: control/gateway.py star-imports this module)
+from protocols.vendors.random.data_stats import record_in, record_missed  # noqa: F401  (re-exported: control/gateway.py star-imports this module)
 
 # Re-exported so a category that needs to catch a connect-failure can do
 # `from protocols.vendors.random.gateway import ZError` instead of importing zenoh itself.
@@ -91,11 +91,31 @@ def subscribe(session, topic: str, callback, *, history=None, recovery=None):
         recovery = zenoh.ext.RecoveryConfig(heartbeat=True)
     if history is not None or recovery is not None:
         import zenoh.ext
-        return zenoh.ext.declare_advanced_subscriber(
+        sub = zenoh.ext.declare_advanced_subscriber(
             session, topic, callback,
             history=history, recovery=recovery, subscriber_detection=True,
         )
+        _count_misses(sub, topic)
+        return sub
     return session.declare_subscriber(topic, callback)
+
+
+_MISS_LISTENERS: list = []     # a listener undeclares itself when dropped: keep each one as long as the process lives
+
+
+def _miss_key(topic: str) -> str:
+    """A file-name-safe stats key for a subscription: the topic with its separators and wildcards replaced, at most 120 characters."""
+    return "".join(c if c.isalnum() or c in "-." else "_" for c in topic)[:120] or "topic"
+
+
+def _count_misses(sub, topic: str) -> None:
+    """Count the samples this subscription knows it lost (the publisher numbers its samples; a gap that recovery could not fill is a loss).
+    Best effort: a Zenoh build without the listener only loses the counter."""
+    key = _miss_key(topic)
+    try:
+        _MISS_LISTENERS.append(sub.sample_miss_listener(lambda miss: record_missed(key, miss.nb)))
+    except Exception as exc:  # noqa: BLE001
+        print("missed-sample counter not available for {}: {}".format(topic, exc), flush=True)
 
 
 def payload_bytes(sample) -> bytes:
