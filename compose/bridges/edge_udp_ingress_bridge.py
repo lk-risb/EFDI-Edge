@@ -269,6 +269,7 @@ def _router_zid(session):
 SPOOL_MB = int(os.environ.get("EDGE_SPOOL_MB", "256") or "0")          # 0 = no disk spool
 SPOOL_HOURS = float(os.environ.get("EDGE_SPOOL_HOURS", "72") or "72")   # decision 0001: survive a 72 h cut
 SPOOL_FEED = "raw/udp/ingress"
+SPOOL_PROBE = "_meta/streams"      # a key the gateway always subscribes; the raw key is only subscribed by the C2 bridges that happen to run (checked: a gateway `**` alone does not match)
 SPOOL_PAGE_FRAMES = 1000
 SPOOL_PAGE_BYTES = 512 * 1024
 
@@ -286,7 +287,7 @@ def router_link_up(session):
 
 
 def link_decision(router_up, matching):
-    """The link counts as up only when the local router has a router session AND somebody downstream still matches the raw key. The session alone
+    """The link counts as up only when the local router has a router session AND somebody downstream still matches the probe key (`_meta/streams`). The session alone
     is wrong in a mesh: with the gateway down, a neighbour edge's session stays (checked in the rig with the real router template, 2026-11-14), so
     the spool would stay off during a real cut. The match alone can flicker when nothing subscribes; the gateway's console subscribes to `**`, so
     with a live path it always matches. A signal that cannot be read counts as up: the spool is a convenience, never a gate on live data."""
@@ -342,7 +343,7 @@ def run(args) -> None:
     spool = open_spool()
     probe, spool_queryable, link = None, None, {"up": True, "checked": 0.0}
     if spool is not None:
-        probe = session.declare_publisher("{}/{}".format(root, SPOOL_FEED))     # never written: only tells whether anybody downstream listens
+        probe = session.declare_publisher("{}/{}".format(root, SPOOL_PROBE))    # never written: tells whether the gateway still listens (it subscribes this key for every listed edge: api/backfill.py)
         spool_queryable = serve_history(spool, session, root)
         print("disk spool while the link is down: {} MB, {} h ({})".format(SPOOL_MB, SPOOL_HOURS, spool.path), flush=True)
 
