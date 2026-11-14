@@ -285,6 +285,18 @@ def router_link_up(session):
     return None
 
 
+def link_decision(router_up, matching):
+    """The link counts as up only when the local router has a router session AND somebody downstream still matches the raw key. The session alone
+    is wrong in a mesh: with the gateway down, a neighbour edge's session stays (checked in the rig with the real router template, 2026-11-14), so
+    the spool would stay off during a real cut. The match alone can flicker when nothing subscribes; the gateway's console subscribes to `**`, so
+    with a live path it always matches. A signal that cannot be read counts as up: the spool is a convenience, never a gate on live data."""
+    try:
+        matched = bool(matching())
+    except Exception:
+        matched = True
+    return matched if router_up is None else (router_up and matched)
+
+
 def open_spool():
     if SPOOL_MB <= 0:
         return None
@@ -338,12 +350,7 @@ def run(args) -> None:
         now = time.time()
         if now - link["checked"] >= 1.0:
             link["checked"] = now
-            up = router_link_up(session)             # the real link: a gateway that is not subscribed must not make the flash spool all day
-            if up is None:
-                try:
-                    up = bool(probe.matching_status.matching)
-                except Exception:
-                    up = True                        # unknown = treat as up: the spool is a convenience, never a gate on live data
+            up = link_decision(router_link_up(session), lambda: probe.matching_status.matching)
             link["up"] = up
         return link["up"]
 

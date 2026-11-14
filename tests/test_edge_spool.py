@@ -80,3 +80,14 @@ def test_oversize_frame_and_disabled_are_counted_not_fatal(tmp_path):
     sp = Spool(str(tmp_path / "c.db"), 50, 3600, Clock())
     sp.add("f", 1000.0, b"x" * 100)
     assert sp.stats()["dropped"] == 1 and sp.stats()["frames"] == 0
+
+
+def test_link_decision_needs_both_signals_and_unknown_counts_as_up():
+    import edge_udp_ingress_bridge as b
+    def boom():
+        raise RuntimeError
+    assert b.link_decision(True, lambda: True) is True
+    assert b.link_decision(True, lambda: False) is False       # a neighbour edge's session while the gateway is gone
+    assert b.link_decision(False, lambda: True) is False
+    assert b.link_decision(None, lambda: False) is False       # admin space unreadable: the match decides
+    assert b.link_decision(None, boom) is True                 # nothing readable: never spool on a guess
