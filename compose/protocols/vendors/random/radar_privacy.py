@@ -16,6 +16,7 @@ Both files live in `${POD_STATE_DIR}/integrations/radar/`.
 from __future__ import annotations
 
 import json
+import re
 import os
 import tempfile
 import threading
@@ -124,8 +125,10 @@ SENSOR_WORDS = ("radar", "sensor", "station", "node", "receiver", "rtsa", "acous
 
 
 def looks_like_sensor(*labels) -> bool:
-    text = " ".join(str(label).lower() for label in labels if label)
-    return any(word in text for word in SENSOR_WORDS)
+    """True when a label says the record is a sensor. Whole words only (letters split by digits, dashes and spaces: "radar1", "RTSA-3",
+    "acoustic sensors"), so "stationary" or "composite" is not a sensor; a plural counts."""
+    words = re.findall(r"[a-z]+", " ".join(str(label).lower() for label in labels if label))
+    return any(word in SENSOR_WORDS or word.rstrip("s") in SENSOR_WORDS for word in words)
 
 
 def public_status(status: dict, show: bool) -> dict:

@@ -22,6 +22,8 @@ import json
 import time
 from datetime import datetime, timezone
 
+from protocols.vendors.random.radar_privacy import looks_like_sensor
+
 _ID_KEYS = ("id", "uid", "sensor_id", "device_id", "serial", "name")
 _LAT_KEYS = ("lat", "latitude", "lat_deg")
 _LON_KEYS = ("lon", "lng", "longitude", "lon_deg")
@@ -137,10 +139,11 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
     record = normalize(payload, origin)
     if not record:
         return []
-    from protocols.vendors.random.radar_privacy import looks_like_sensor
+    device = payload.get("device") if isinstance(payload, dict) else None
     # a record that says it is a sensor is that sensor's own position: the translator's sensor_privacy transform keeps it off C2 unless the operator lists the source; a record that does not is a target and passes
-    hints = {"privacy": "site"} if looks_like_sensor(record.get("sensor_type"), record.get("label")) else {}
-    return [(record, hints)]
+    says_sensor = looks_like_sensor(record.get("sensor_type"), record.get("label"), payload.get("kind"), payload.get("role"), payload.get("entity"),
+                                    device.get("type") if isinstance(device, dict) else None)
+    return [(record, {"privacy": "site"} if says_sensor else {})]
 
 
 encode = to_payload        # the encoder of this protocol sits in the same file
