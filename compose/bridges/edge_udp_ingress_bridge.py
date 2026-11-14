@@ -273,6 +273,18 @@ SPOOL_PAGE_FRAMES = 1000
 SPOOL_PAGE_BYTES = 512 * 1024
 
 
+def router_link_up(session):
+    """True when the local router has a session to another router (the gateway, a swarm router or a mesh peer), False when it has none, None when
+    the router's admin space cannot be read. Read from `@/<zid>/router` (`sessions[].whatami`); the sub-keys answer nothing in Zenoh 1.9.0 (checked on a real zenohd, 2026-11-14)."""
+    try:
+        for reply in session.get("@/*/router", timeout=1.0):
+            if reply.ok is not None:
+                return any(item.get("whatami") == "router" for item in json.loads(reply.ok.payload.to_string()).get("sessions", []))
+    except Exception:
+        pass
+    return None
+
+
 def open_spool():
     if SPOOL_MB <= 0:
         return None
@@ -326,10 +338,13 @@ def run(args) -> None:
         now = time.time()
         if now - link["checked"] >= 1.0:
             link["checked"] = now
-            try:
-                link["up"] = bool(probe.matching_status.matching)
-            except Exception:
-                link["up"] = True                    # unknown = treat as up: the spool is a convenience, never a gate on live data
+            up = router_link_up(session)             # the real link: a gateway that is not subscribed must not make the flash spool all day
+            if up is None:
+                try:
+                    up = bool(probe.matching_status.matching)
+                except Exception:
+                    up = True                        # unknown = treat as up: the spool is a convenience, never a gate on live data
+            link["up"] = up
         return link["up"]
 
     publishers = {}                                  # topic suffix -> publisher, created when first needed
