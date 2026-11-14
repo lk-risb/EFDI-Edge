@@ -33,6 +33,7 @@ import zenoh
 from namespace_prefix import topic_root
 from protocols.gateway import open_session
 from protocols.raw_envelope import FULL_NAME, RawEnvelope
+from protocols.vendors.random.spool_wire import pack_page
 
 MAX_DATAGRAM = 65_535
 # EDGE_BUFFER_SAMPLES (default 5000): each data publisher keeps its last N samples in memory and numbers them, so a gateway whose link was cut can ask for
@@ -265,6 +266,38 @@ def _router_zid(session):
         return None
 
 
+SPOOL_MB = int(os.environ.get("EDGE_SPOOL_MB", "256") or "0")          # 0 = no disk spool
+SPOOL_HOURS = float(os.environ.get("EDGE_SPOOL_HOURS", "72") or "72")   # decision 0001: survive a 72 h cut
+SPOOL_FEED = "raw/udp/ingress"
+SPOOL_PAGE_FRAMES = 1000
+SPOOL_PAGE_BYTES = 512 * 1024
+
+
+def open_spool():
+    if SPOOL_MB <= 0:
+        return None
+    from edge_spool import Spool
+    state = os.environ.get("POD_STATE_DIR", "") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "state")
+    return Spool(os.environ.get("EDGE_SPOOL_DIR", os.path.join(state, "spool")) + "/spool.db", SPOOL_MB * 1024 * 1024, SPOOL_HOURS * 3600)
+
+
+def serve_history(spool, session, root):
+    """Queryable `<root>/_history/raw/udp/ingress?after=<seq>&limit=<n>[&ack=<seq>]`: a page of spooled frames (see spool_wire); `ack` deletes what the gateway stored."""
+    def handle(query):
+        params = {}
+        for part in str(query.parameters).split(";"):
+            name, _, value = part.partition("=")
+            params[name] = value
+        try:
+            if params.get("ack"):
+                spool.ack(SPOOL_FEED, int(params["ack"]))
+            rows = spool.page(SPOOL_FEED, int(params.get("after") or 0), min(int(params.get("limit") or SPOOL_PAGE_FRAMES), SPOOL_PAGE_FRAMES), SPOOL_PAGE_BYTES)
+            query.reply(query.key_expr, pack_page(rows), encoding=zenoh.Encoding.APPLICATION_OCTET_STREAM)
+        except (ValueError, OSError):
+            pass
+    return session.declare_queryable("{}/_history/{}".format(root, SPOOL_FEED), handle)
+
+
 def run(args) -> None:
     categories = parse_categories(args.categories)
     dispatchers = parse_dispatchers(args.dispatch)
@@ -282,6 +315,23 @@ def run(args) -> None:
             time.sleep(10)
     drop = zenoh.CongestionControl.DROP              # a slow uplink must never block the receive loop
     raw_publisher = declare_publisher(session, "{}/raw/udp/ingress".format(root), drop)
+    spool = open_spool()
+    probe, spool_queryable, link = None, None, {"up": True, "checked": 0.0}
+    if spool is not None:
+        probe = session.declare_publisher("{}/{}".format(root, SPOOL_FEED))     # never written: only tells whether anybody downstream listens
+        spool_queryable = serve_history(spool, session, root)
+        print("disk spool while the link is down: {} MB, {} h ({})".format(SPOOL_MB, SPOOL_HOURS, spool.path), flush=True)
+
+    def link_is_up() -> bool:
+        now = time.time()
+        if now - link["checked"] >= 1.0:
+            link["checked"] = now
+            try:
+                link["up"] = bool(probe.matching_status.matching)
+            except Exception:
+                link["up"] = True                    # unknown = treat as up: the spool is a convenience, never a gate on live data
+        return link["up"]
+
     publishers = {}                                  # topic suffix -> publisher, created when first needed
 
     def publisher_for(suffix: str):
@@ -312,6 +362,7 @@ def run(args) -> None:
         last_report = time.time()
         report = {"router_zid": router_zid, "port": args.port, "at": last_report,
                   "waiting_for_gateway": not gate.is_open(), "dropped_unenrolled": gate.dropped,
+                  "spool": spool.stats() if spool is not None else None,
                   "streams": [{"label": label, "source": source, "datagrams": counts[0], "bytes": counts[1]}
                               for (label, source), counts in sorted(streams.items())[:STREAMS_MAX]]}
         stats_publisher.put(json.dumps(report, separators=(",", ":")).encode(), encoding=zenoh.Encoding.APPLICATION_JSON)
@@ -354,7 +405,10 @@ def run(args) -> None:
             if time.time() - last_report >= STREAMS_REPORT_S:
                 report_streams()
             envelope = envelope_for(datagram, source_ip, address[1], sequence, protocol, profile, time.time())
-            raw_publisher.put(envelope.SerializeToString(), encoding=zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
+            body = envelope.SerializeToString()
+            raw_publisher.put(body, encoding=zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
+            if spool is not None and not link_is_up():
+                spool.add(SPOOL_FEED, envelope.received_timestamp or time.time(), body)
             for suffix, payload in routed:
                 publisher_for(suffix).put(payload, encoding=zenoh.Encoding.APPLICATION_OCTET_STREAM)
     except KeyboardInterrupt:
@@ -362,6 +416,10 @@ def run(args) -> None:
     finally:
         sock.close()
         raw_publisher.undeclare()
+        if spool is not None:
+            spool_queryable.undeclare()
+            probe.undeclare()
+            spool.close()
         for publisher in publishers.values():
             publisher.undeclare()
         session.close()
