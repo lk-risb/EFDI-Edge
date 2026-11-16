@@ -1,0 +1,6 @@
+{
+  "input": "{\"kind\": \"something-else\"}",
+  "origin": "vector",
+  "expect": [],
+  "source": "tests/test_cot_json.py: anything that is not a tak_cot envelope is dropped"
+}

@@ -1,0 +1,20 @@
+{
+  "input": "{\"startTime\": 1700000000.0, \"data\": {\"trackings\": [{\"trackID\": 42, \"positionValid\": true, \"latitude\": 54.6872, \"longitude\": 25.2797, \"alertLevel\": \"warning\"}], \"antennas\": []}}",
+  "origin": "host1",
+  "expect": [
+    {
+      "record": {
+        "uid": "aartos-host1-42",
+        "lat_deg": 54.6872,
+        "lon_deg": 25.2797,
+        "aartos_alert_level": "warning"
+      },
+      "hints": {
+        "event": "track",
+        "affiliation": "unknown",
+        "entity": "uav"
+      }
+    }
+  ],
+  "source": "characterization: one RTSA-Suite sample with one tracking at alert level warning (the lowest tier: never drawn as hostile); the expected values are what the decoder returns, checked by hand against the input; they pin today's behaviour, not the standard"
+}

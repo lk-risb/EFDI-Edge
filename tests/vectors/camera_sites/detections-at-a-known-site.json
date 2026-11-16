@@ -1,0 +1,18 @@
+{
+  "input": "{\"data\": {\"num_detections\": 3}}",
+  "origin": "site/cam01/detections_heathrow/v1",
+  "expect": [
+    {
+      "record": {
+        "sensor_type": "camera",
+        "sensor_id": "INGEST-cam01-heathrow",
+        "lat_deg": 51.47,
+        "lon_deg": -0.4543,
+        "detection_count": 3,
+        "derived": "camera-sites",
+        "is_online": true
+      }
+    }
+  ],
+  "source": "characterization: a camera detection count on a key naming a known site (position comes from the site list, not the camera); the expected values are what the decoder returns, checked by hand against the input; they pin today's behaviour, not the standard"
+}

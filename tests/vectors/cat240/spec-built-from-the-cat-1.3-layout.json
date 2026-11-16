@@ -1,0 +1,16 @@
+{
+  "input_hex": "f00025ee2239010666669a06a706b4066666c1066666ce06db06e8066666f5066667028001",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 34,
+        "sic": 57,
+        "sequence_number": 107374234,
+        "end_azimuth_deg": 9.712,
+        "start_azimuth_deg": 9.641
+      }
+    }
+  ],
+  "source": "Independent: the bytes are built by tools/asterix-spec-vectors.py from the EUROCONTROL layout in cat-1.3.ast (item sizes and scale factors read from the specification file, no call to this repository's encoder); the expected values are raw * scale from that file. Only fields the decoder reported with a matching value are pinned; the others are listed by the tool."
+}

@@ -1,0 +1,13 @@
+{
+  "input": "{\"type\": \"Feature\", \"_id\": \"trk-7\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [25.3, 54.7]}}",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "INGEST-trk-7",
+        "lat_deg": 54.7,
+        "lon_deg": 25.3
+      }
+    }
+  ]
+}

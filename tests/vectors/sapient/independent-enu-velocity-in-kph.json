@@ -1,0 +1,17 @@
+{
+  "before_hex": [
+    "0a060880e2cfaa06122433663563346132652d303030302d343030302d383030302d303030303030303030303031220c3a0a52083206220408021002"
+  ],
+  "input_hex": "0a060880e2cfaa06122433663563346132652d303030302d343030302d383030302d3030303030303030303030313a92010a1a30314a3030303030303030303030303030303030303052455031121a30314a303030303030303030303030303030303030304f424a31321f09f2b0506b9a47394011d5e76a2bf6574b40190000000000709740380140013d0000403f5a0c0a0544726f6e65150000003f9a011b09000000000000284011000000000000304019000000000000f8bfba01055441494c31",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "speed_ms": 5.556,
+        "heading_deg": 36.87,
+        "vertical_rate_ms": -0.417
+      }
+    }
+  ],
+  "source": "Independent: the same detection as the metres-per-second vector, but the Registration says kilometres per hour (SPEED_UNITS_KPH = 2): the same 12/16/-1.5 numbers are then km/h, so by hand 20 km/h = 5.556 m/s (20 / 3.6), the heading does not change, and up -1.5 km/h = -0.417 m/s. Pins that the units from the registration are applied."
+}

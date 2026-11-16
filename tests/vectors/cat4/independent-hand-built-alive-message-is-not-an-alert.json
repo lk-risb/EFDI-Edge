@@ -1,0 +1,6 @@
+{
+  "input_hex": "04000bd207090161a82002",
+  "origin": "vector",
+  "expect": [],
+  "source": "Independent hand-built CAT-004 Alive Message (I004/010 000 020 060 from the CAT-004 ed. 1.13 specification in EFDI-Allies docs/references/asterix-specs/cat004, UAP order 010,000,015,020,040,045,060). The asterix_decoder package and this repository's record decoder (`_cat4_decode_cat004`: sac 7, sic 9, alive_message, time 50000.25 s, STCA function flag) read the same values; the route emits an alert only when the message carries an aircraft position, so an alive message gives no record. By design, pinned here."
+}

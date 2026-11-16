@@ -228,3 +228,18 @@ def test_transforms_native_bytes_json_only_and_block_framing():
         fabric.make_transforms(["no_such_transform"], "R", None)
     from translator import checks
     assert checks.make_transforms(["radar_privacy"], "R", None)["radar_privacy"]({"a": 1}, {}) == ({"a": 1}, {})   # a record no radar measured: unchanged
+
+
+def test_a_controlled_route_is_not_loaded_when_the_build_is_public(tmp_path, monkeypatch):
+    """`distribution: controlled` marks a format whose specification is not public; `public` builds must not load it. Unset loads all; a typo is an error."""
+    folder = tmp_path / "vendors" / "x"
+    folder.mkdir(parents=True)
+    for name, dist in (("open", "public"), ("closed", "controlled")):
+        (folder / (name + ".route.json")).write_text(json.dumps({"name": name, "protocol": "p.x", "input": "{root}/raw/x/*", "output": "{root}/x", "distribution": dist}))
+    assert set(engine.load_routes(str(tmp_path))) == {"open", "closed"}
+    assert set(engine.load_routes(str(tmp_path), max_distribution="public")) == {"open"}
+    monkeypatch.setenv("EFDI_MAX_DISTRIBUTION", "public")
+    assert set(engine.load_routes(str(tmp_path))) == {"open"}
+    monkeypatch.setenv("EFDI_MAX_DISTRIBUTION", "everything")
+    with pytest.raises(ValueError):
+        engine.load_routes(str(tmp_path))

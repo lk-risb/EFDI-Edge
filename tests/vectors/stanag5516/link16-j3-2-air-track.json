@@ -1,0 +1,15 @@
+{
+  "input_hex": "0101004d032022af84dc6fc11fa002b54070b0300000000000000000000000000000",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "track_num": 2750,
+        "affiliation": "hostile",
+        "alt_baro_ft": 36000,
+        "speed_ms": 231.5
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repository's encoder writes for one J3.2 air track in a JREAP-C PDU; the expected values are what its decoder reads back, within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

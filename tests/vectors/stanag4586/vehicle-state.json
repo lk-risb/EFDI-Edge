@@ -1,0 +1,23 @@
+{
+  "input_hex": "010043000400d61bb5c2f4574b40d04202469747394000000000008873400000000000005e400000000000f870406666666666663740000000000000f8bf0000203f00",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "vsm_instance": 4,
+        "lat_deg": 54.687157,
+        "lon_deg": 25.279652,
+        "alt_m": 312.5,
+        "alt_agl_m": 120.0,
+        "heading_deg": 271.5,
+        "speed_ms": 23.4,
+        "vertical_rate_ms": -1.5,
+        "fuel_pct": 62.5
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repository's encoder writes for one vehicle-state message (the profile legacy_ed3_approx is an approximation; a real VSM needs its own ICD); the expected values are what its decoder reads back, within the format's resolution; it pins the encoder/decoder pair, not the standard",
+  "env": {
+    "STANAG4586_PROFILE": "legacy_ed3_approx"
+  }
+}

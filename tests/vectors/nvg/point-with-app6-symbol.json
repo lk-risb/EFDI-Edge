@@ -1,0 +1,19 @@
+{
+  "input": "<nvg version=\"2.0.0\" xmlns=\"http://tide.act.nato.int/schemas/2012/10/nvg\"><point uri=\"p1\" label=\"Alpha\" x=\"25.3\" y=\"54.7\" symbol=\"app6a:SFGPUCI---\"/></nvg>",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "vector:p1",
+        "callsign": "Alpha",
+        "lat_deg": 54.7,
+        "lon_deg": 25.3,
+        "sidc": "SFGPUCI---"
+      },
+      "hints": {
+        "affiliation": "friendly",
+        "domain": "land"
+      }
+    }
+  ]
+}

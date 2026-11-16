@@ -1,0 +1,15 @@
+{
+  "input": "{\"type\": \"Feature\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [-85.9578182, 30.0090027, -42.6]}, \"properties\": {\"type\": \"a-f-G-U-C\", \"callsign\": \"GATOR\"}, \"id\": \"J-01334\"}",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "INGEST-J-01334",
+        "lat_deg": 30.009003,
+        "lon_deg": -85.957818,
+        "geo_alt_m": -42.6
+      }
+    }
+  ],
+  "source": "USAREUR-AF/goat-transformers (Apache-2.0) packs/geojson/vectors/01-geojson-to-cot.json: input bytes and the physical values only, written there from public specifications"
+}

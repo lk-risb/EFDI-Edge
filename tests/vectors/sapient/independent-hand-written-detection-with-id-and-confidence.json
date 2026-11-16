@@ -1,0 +1,19 @@
+{
+  "input_hex": "0a060880e2cfaa06122433663563346132652d303030302d343030302d383030302d3030303030303030303030313a92010a1a30314a3030303030303030303030303030303030303052455031121a30314a303030303030303030303030303030303030304f424a31321f09f2b0506b9a47394011d5e76a2bf6574b40190000000000709740380140013d0000403f5a0c0a0544726f6e65150000003f9a011b09000000000000284011000000000000304019000000000000f8bfba01055441494c31",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "lat_deg": 54.6872,
+        "lon_deg": 25.2797,
+        "geo_alt_m": 1500.0,
+        "detection_confidence": 0.75,
+        "sapient_id": "TAIL1",
+        "object_id": "01J0000000000000000000OBJ1",
+        "sapient_report_id": "01J0000000000000000000REP1",
+        "sapient_message_type": "detection_report"
+      }
+    }
+  ],
+  "source": "Independent: a SapientMessage written byte by byte from the field numbers of the BSI Flex 335 v2.0 .proto files (SapientMessage 1 timestamp, 2 node_id, 7 detection_report; DetectionReport 1 report_id, 2 object_id, 6 location, 7 detection_confidence, 11 classification, 19 enu_velocity, 23 id; Location 1 x=longitude, 2 y=latitude, 3 z, 7 coordinate system, 8 datum), with a small writer in the test notes, not this repository's encoder. The expected values are the ones written. The ENU velocity (east 12, north 16 m/s) is in the bytes but NOT pinned: its units are defined in the node's registration message, which this single-frame vector does not send, and the decoder (rightly) does not guess them."
+}

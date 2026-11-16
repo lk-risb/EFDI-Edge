@@ -1,0 +1,21 @@
+{
+  "input": "<alert xmlns='urn:oasis:names:tc:emergency:cap:1.2'><identifier>LT-TEST-1</identifier><status>Actual</status><sent>2026-07-17T10:00:00Z</sent><info><event>UAV restriction</event><severity>Severe</severity><effective>2026-07-17T10:00:00Z</effective><expires>2026-07-18T10:00:00Z</expires><area><areaDesc>test</areaDesc><circle>54.6872,25.2797 5</circle></area></info></alert>",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "CAP-LT-TEST-1-0",
+        "cap_identifier": "LT-TEST-1",
+        "cap_status": "actual",
+        "cap_event": "UAV restriction",
+        "cap_severity": "severe",
+        "lat_deg": 54.6872,
+        "lon_deg": 25.2797,
+        "radius_km": 5.0,
+        "cap_sent": 1784282400.0,
+        "cap_expires": 1784368800.0
+      }
+    }
+  ],
+  "source": "characterization: expected values are this repo's decoder output for the input of tests/test_translation_layers.py, checked by hand against the input; not an outside reference"
+}

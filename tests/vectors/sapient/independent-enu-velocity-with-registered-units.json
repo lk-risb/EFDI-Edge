@@ -1,0 +1,19 @@
+{
+  "before_hex": [
+    "0a060880e2cfaa06122433663563346132652d303030302d343030302d383030302d303030303030303030303031220c3a0a52083206220408011001"
+  ],
+  "input_hex": "0a060880e2cfaa06122433663563346132652d303030302d343030302d383030302d3030303030303030303030313a92010a1a30314a3030303030303030303030303030303030303052455031121a30314a303030303030303030303030303030303030304f424a31321f09f2b0506b9a47394011d5e76a2bf6574b40190000000000709740380140013d0000403f5a0c0a0544726f6e65150000003f9a011b09000000000000284011000000000000304019000000000000f8bfba01055441494c31",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "lat_deg": 54.6872,
+        "lon_deg": 25.2797,
+        "speed_ms": 20.0,
+        "heading_deg": 36.87,
+        "vertical_rate_ms": -1.5
+      }
+    }
+  ],
+  "source": "Independent: as the detection vector next to it (bytes written from the BSI Flex 335 v2.0 field numbers), preceded by a Registration whose mode_definition(7) > detection_definition(10) > velocity_type(6) > enu_velocity_units(4) says metres per second (SPEED_UNITS_MS = 1). By hand: east 12 m/s and north 16 m/s is a 3-4-5 triangle, speed 20 m/s, heading atan2(12, 16) = 36.87 degrees; up -1.5 m/s is a vertical rate of -1.5 m/s."
+}

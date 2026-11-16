@@ -1,0 +1,6 @@
+{
+  "input_hex": "220015e91007090261a8200200006426e38011fa07",
+  "origin": "vector",
+  "expect": [],
+  "source": "Independent hand-built CAT-034 record (as the north marker next to it) with message type 2 (sector crossing): the decoder emits one status per rotation, on the north marker only, so this gives no record. Characterization of that design."
+}

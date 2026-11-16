@@ -1,0 +1,15 @@
+{
+  "input_hex": "3a21321f09cdcccccccc7c55c011fca9f1d24d023e4019000000000000294038014001",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "lat_deg": 30.009,
+        "lon_deg": -85.95,
+        "geo_alt_m": 12.5,
+        "sapient_message_type": "detection_report"
+      }
+    }
+  ],
+  "source": "USAREUR-AF/goat-transformers (Apache-2.0) packs/sapient/vectors/01-sapient-to-geojson.json: input bytes and the physical values only, written there from public specifications"
+}

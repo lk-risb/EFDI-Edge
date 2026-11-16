@@ -1,0 +1,17 @@
+{
+  "input": "{\"id\": \"a1\", \"lat\": 54.7, \"lon\": 25.3, \"type\": \"drone\"}",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "INGEST-a1",
+        "lat_deg": 54.7,
+        "lon_deg": 25.3,
+        "target_type": "uav"
+      },
+      "hints": {
+        "dimension": "air"
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "input_hex": "20002dedefe00102012c0709000580138804004c592d41424320004d4559564945594b410578040c413332304d",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "server_sac": 1,
+        "server_sic": 2,
+        "user_number": 300,
+        "sac": 7,
+        "sic": 9,
+        "tod_s": 11.0,
+        "track_num": 5000,
+        "squawk": "2000",
+        "callsign": "LY-ABC",
+        "plan_number": 77,
+        "departure_airport": "EYVI",
+        "destination_airport": "EYKA",
+        "cleared_flight_level": 350.0,
+        "control_centre": 4,
+        "control_position": 12,
+        "aircraft_type": "A320",
+        "wake_turbulence_cat": "medium"
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for a service/status message (tests/test_cat_messages_encode.py), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

@@ -1,0 +1,19 @@
+{
+  "input": "{\"kind\": \"tak_cot\", \"site_id\": \"partner-converter\", \"sequence\": 40091, \"timestamp\": \"2026-11-12T13:44:27.830Z\", \"cot_uid\": \"SIM-PL-ASTX-0-1-TN-3\", \"cot_type\": \"a-u-A-M-F-Q\", \"cot_xml\": \"<event version=\\\"2.0\\\" uid=\\\"SIM-PL-ASTX-0-1-TN-3\\\" type=\\\"a-u-A-M-F-Q\\\" how=\\\"m-s\\\" time=\\\"2026-11-12T13:44:27.828Z\\\" start=\\\"2026-11-12T13:44:27.828Z\\\" stale=\\\"2026-11-12T13:44:57.828Z\\\"><point lat=\\\"53.248483\\\" lon=\\\"24.088214\\\" hae=\\\"4267.2\\\" ce=\\\"9999999.0\\\" le=\\\"9999999.0\\\" /><detail><archive /><contact callsign=\\\"SIM-TN3-3522\\\" /><track course=\\\"95.9\\\" speed=\\\"200.0\\\" /><remarks>SYNTHETIC - simulated track, not a real detection</remarks></detail></event>\", \"synthetic\": true}",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "SIM-PL-ASTX-0-1-TN-3",
+        "callsign": "SIM-TN3-3522",
+        "lat_deg": 53.248483,
+        "lon_deg": 24.088214,
+        "alt_m": 4267.2,
+        "heading_deg": 95.9,
+        "speed_ms": 200.0,
+        "simulated": true
+      }
+    }
+  ],
+  "source": "a tak_cot envelope seen on the partner link (synthetic tracks); the expected values are the CoT it carries, read by hand"
+}

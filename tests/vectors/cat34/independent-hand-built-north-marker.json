@@ -1,0 +1,23 @@
+{
+  "input_hex": "220015e91007090161a8200200006426e38011fa07",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "msg_type": "north_marker",
+        "radar_clock_s": 50000.25,
+        "rotation_s": 4.0,
+        "site_alt_m": 100,
+        "site_lat": 54.6871948,
+        "site_lon": 25.2796912
+      },
+      "hints": {
+        "event": "site",
+        "privacy": "status"
+      }
+    }
+  ],
+  "source": "Independent: bytes written by hand from the EUROCONTROL CAT-034 UAP (I034/010 000 030 041 120), no call to this repository's encoder; the values are what the bytes encode (time 0x61A820/128 s, rotation 0x0200/128 s, position raw*180/2^23). Decoded the same way by the asterix_decoder package (checked 2026-11-16, which rounds the position constant slightly: 54.68718942 against the exact 54.68719482)."
+}

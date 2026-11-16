@@ -1,0 +1,18 @@
+{
+  "input_hex": "060e2b34020b01010e0103010100000032020800065f606c50d5c00502c1100d044dc6fc790e0411fa052c0f021b7517044dcba987180411fdb97519020d8201024472",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "timestamp_us": 1793717599000000,
+        "sensor_lat_deg": 54.687157,
+        "sensor_lon_deg": 25.279652,
+        "frame_center_lat_deg": 54.7,
+        "frame_center_lon_deg": 25.3,
+        "lat_deg": 54.687157,
+        "lon_deg": 25.279652
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repository's encoder writes for one MISB ST 0601 packet; the expected values are what its decoder reads back, within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

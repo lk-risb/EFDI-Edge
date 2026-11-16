@@ -1,0 +1,6 @@
+{
+  "input_hex": "0001",
+  "origin": "host1",
+  "expect": [],
+  "source": "characterization: bytes that are not JSON; the expected values are what the decoder returns, checked by hand against the input; they pin today's behaviour, not the standard"
+}

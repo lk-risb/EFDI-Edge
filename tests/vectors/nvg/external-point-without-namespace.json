@@ -1,0 +1,14 @@
+{
+  "input": "<nvg><point x=\"11.2\" y=\"48.137\" label=\"ALPHA\" symbol=\"app6a:SFGPUCI----D\"/></nvg>",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "lat_deg": 48.137,
+        "lon_deg": 11.2,
+        "callsign": "ALPHA"
+      }
+    }
+  ],
+  "source": "USAREUR-AF/goat-transformers (Apache-2.0) packs/nvg/vectors/01-nvg-to-geojson.json: input bytes and the physical values only, written there from public specifications"
+}

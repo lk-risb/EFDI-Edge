@@ -1,0 +1,21 @@
+{
+  "input": "{\"id\": \"m1\", \"type\": \"LineString\", \"coordinates\": [[25, 54], [26, 55]], \"route_type\": \"corridor\"}",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "ROUTE-m1",
+        "route_type": "corridor",
+        "lat_deg": 54.0,
+        "lon_deg": 25.0,
+        "coordinates": [
+          25.0,
+          54.0,
+          26.0,
+          55.0
+        ]
+      }
+    }
+  ],
+  "source": "characterization: expected values are this repo's decoder output for the input of tests/test_translation_layers.py, checked by hand against the input; not an outside reference"
+}

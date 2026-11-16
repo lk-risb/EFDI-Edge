@@ -1,0 +1,19 @@
+{
+  "input_hex": "17000ef380070901320004807808",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "report_type": "ground_station_status",
+        "service_id": 3,
+        "service_type": "adsb_ext_squitter",
+        "tod_s": 9.0,
+        "operational_range_nm": 120,
+        "service_status": "normal",
+        "sac": 7,
+        "sic": 9
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for a service/status message (tests/test_cat_messages_encode.py), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

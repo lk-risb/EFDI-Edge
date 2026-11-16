@@ -1,0 +1,5 @@
+{
+  "input": "{\"type\": \"Feature\", \"geometry\": null}",
+  "origin": "vector",
+  "expect": []
+}

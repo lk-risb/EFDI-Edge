@@ -25,7 +25,7 @@ _MAX_NODES = 2000
 
 
 def _find_point_feature(node, depth: int, budget: list[int]):
-    """Return (lon, lat) from the first GeoJSON Point Feature found, or None."""
+    """Return (lon, lat, altitude or None) from the first GeoJSON Point Feature found, or None."""
     if depth > _MAX_DEPTH or budget[0] <= 0:
         return None
     budget[0] -= 1
@@ -44,7 +44,10 @@ def _find_point_feature(node, depth: int, budget: list[int]):
                 except (TypeError, ValueError):
                     lon = lat = None
                 if lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180:
-                    return lon, lat
+                    alt = None                      # RFC 7946: the third coordinate is the altitude in metres (the encoder below writes `geo_alt_m` there)
+                    if len(coords) >= 3 and isinstance(coords[2], (int, float)) and not isinstance(coords[2], bool) and abs(coords[2]) < 1e6:
+                        alt = float(coords[2])
+                    return lon, lat, alt
         for value in node.values():
             found = _find_point_feature(value, depth + 1, budget)
             if found is not None:
@@ -77,9 +80,11 @@ def normalize(payload, origin: str) -> dict | None:
     found = _find_point_feature(payload, 0, [_MAX_NODES])
     if found is None:
         return None
-    lon, lat = found
-    raw_id = payload.get("_id") if isinstance(payload, dict) else None
-    return {
+    lon, lat, alt = found
+    # `_id` is what this module's own encoder writes; a feed of standard GeoJSON carries `id` (RFC 7946 section 3.2). Without it every Feature of one
+    # origin got the same uid and became one marker.
+    raw_id = (payload.get("_id") or payload.get("id")) if isinstance(payload, dict) else None
+    record = {
         "_ts": time.time(),
         "_src": "ingest:geojson:" + origin,
         "derived": "geojson",                   # translated from a feed that is already a common format, not from the native data
@@ -89,6 +94,9 @@ def normalize(payload, origin: str) -> dict | None:
         "lon_deg": round(lon, 6),
         "callsign": str(raw_id or origin)[:120],
     }
+    if alt is not None:
+        record["geo_alt_m"] = round(alt, 2)
+    return record
 
 
 def decode(data: bytes, origin: str) -> list[tuple[dict, dict]]:

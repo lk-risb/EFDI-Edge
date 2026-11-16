@@ -1,0 +1,19 @@
+{
+  "input_hex": "3330000000624c540158580000005547532d312020202020000000070000002a0200000042000000039b810000000300090100010001e2404da740da11eb851f00003aca4dcba98711fdb9750500100000014dcf4d9911ff8b7e0064fea214025005",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "job_id": 42,
+        "dwell_index": 9,
+        "sensor_lat_deg": 54.6,
+        "lat_deg": 54.71,
+        "lon_deg": 25.31,
+        "height_m": 100,
+        "snr_db": 20,
+        "target_classification_code": 2
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repository's encoder writes for one GMTI packet with a dwell and one target report; the expected values are what its decoder reads back, within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}
