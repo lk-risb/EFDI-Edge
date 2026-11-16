@@ -1,0 +1,22 @@
+{
+  "input_hex": "30001cfd94070961a8206028805000040005a04ca7b1004d07f3c000",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "tod_s": 50000.25,
+        "range_nm": 40.5,
+        "azimuth_deg": 112.5,
+        "squawk": "2000",
+        "alt_baro_ft": 36000,
+        "icao24": "4ca7b1",
+        "track_num": 77,
+        "heading_deg": 270.0,
+        "detection_type": "ssr_psr"
+      }
+    }
+  ],
+  "source": "Independent: hand-built from the EUROCONTROL specification (ASTERIX CAT-048 ed. 1.x UAP: I048/010 140 020 040 070 090 220 161 200), field layout and scale factors worked out by hand, no call to this repository's encoder; expected values are the physical values the bytes encode, computed by hand (range 0x2880/256 NM, azimuth 0x5000*360/65536, time 0x61A820/128 s, FL 0x05A0/4, speed 0x07F3*2^-14 NM/s checked within 0.05 m/s)."
+}

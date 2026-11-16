@@ -1,0 +1,6 @@
+{
+  "input": "{\"data\": {\"num_detections\": 3}}",
+  "origin": "site/cam01/detections_nowhere/v1",
+  "expect": [],
+  "source": "characterization: the same payload on a key with an unknown site; the expected values are what the decoder returns, checked by hand against the input; they pin today's behaviour, not the standard"
+}

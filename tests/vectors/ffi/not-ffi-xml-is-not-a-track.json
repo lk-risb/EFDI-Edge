@@ -1,0 +1,6 @@
+{
+  "input_hex": "3c68656c6c6f2f3e",
+  "origin": "vector",
+  "expect": [],
+  "source": "characterization: XML that is not FFI; the expected values are what the decoder returns, checked by hand against the input; they pin today's behaviour, not the standard"
+}

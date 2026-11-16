@@ -1,0 +1,21 @@
+{
+  "input": "<event version=\"2.0\" uid=\"J-01334\" type=\"a-f-G-U-C\" time=\"2021-02-27T20:00:00.000Z\" start=\"2021-02-27T20:00:00.000Z\" stale=\"2021-02-27T20:03:00.000Z\" how=\"m-g\"><point lat=\"30.0090027\" lon=\"-85.9578182\" hae=\"-42.6\" ce=\"45.3\" le=\"99.5\"/><detail><contact callsign=\"GATOR\"/><track course=\"270\" speed=\"40.25\"/></detail></event>",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "J-01334",
+        "callsign": "GATOR",
+        "lat_deg": 30.0090027,
+        "lon_deg": -85.9578182,
+        "alt_m": -42.6,
+        "ce_m": 45.3,
+        "le_m": 99.5,
+        "heading_deg": 270.0,
+        "speed_ms": 40.25,
+        "cot_time_epoch_s": 1614456000.0
+      }
+    }
+  ],
+  "source": "USAREUR-AF/goat-transformers (Apache-2.0) packs/cot-xml/vectors/05-full-event-roundtrip.json: input bytes and the physical values only, written there from public specifications"
+}

@@ -1,0 +1,6 @@
+{
+  "input_hex": "01000ff8070900144057c9040005a0",
+  "origin": "vector",
+  "expect": [],
+  "source": "Characterization: a polar plot from this repository's CAT-001/CAT-007 encoder has no position until a radar site is given (CAT1_RADAR_LAT/LON, option site_lat/site_lon), so the decoder returns no record. By design (cat.py: georeferenced with --site-lat/--site-lon), not a missing decoder; the vector pins that a plot is never invented a position."
+}

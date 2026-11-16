@@ -1,0 +1,24 @@
+{
+  "input_hex": "300022fdd4070961a82060288057c9040005a04ca7b14994b1cb3820004d07f3c111",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "range_nm": 40.5,
+        "azimuth_deg": 123.448,
+        "tod_s": 50000.25,
+        "icao24": "4ca7b1",
+        "callsign": "RYR123",
+        "squawk": "2000",
+        "track_num": 77,
+        "alt_baro_ft": 36000,
+        "speed_ms": 230.03,
+        "heading_deg": 271.5,
+        "sac": 7,
+        "sic": 9,
+        "detection_type": "ssr_psr"
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for a polar report (tests/test_cat048_encode.py), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

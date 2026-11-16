@@ -1,0 +1,16 @@
+{
+  "input": "{\"sensor_id\": \"s1\", \"status\": \"OK\", \"lat\": 54, \"lon\": 25}",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "HEALTH-s1",
+        "health_status": "ok",
+        "sensor_id": "s1",
+        "lat_deg": 54.0,
+        "lon_deg": 25.0
+      }
+    }
+  ],
+  "source": "characterization: expected values are this repo's decoder output for the input of tests/test_translation_layers.py, checked by hand against the input; not an outside reference"
+}

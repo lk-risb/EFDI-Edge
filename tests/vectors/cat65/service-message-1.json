@@ -1,0 +1,19 @@
+{
+  "input_hex": "41000efe07090101000180042001",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "msg_type": "sdps_status",
+        "service_id": 1,
+        "tod_s": 3.0,
+        "batch_number": 4,
+        "overload": true,
+        "service_status_report": "degradation",
+        "sac": 7,
+        "sic": 9
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for a service/status message (tests/test_cat_messages_encode.py), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

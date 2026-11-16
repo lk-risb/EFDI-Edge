@@ -1,0 +1,29 @@
+{
+  "input_hex": "960029fdf50a010203040103844c592d41424320323030304559564945594b4184403335304142000c",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "dest_centre": 1,
+        "dest_workstation": 2,
+        "source_centre": 3,
+        "source_workstation": 4,
+        "msg_type": "flight_plan_creation",
+        "plan_ref_number": 900,
+        "callsign": "LY-ABC",
+        "present_squawk": "2000",
+        "departure_airport": "EYVI",
+        "destination_airport": "EYKA",
+        "general_air_traffic": true,
+        "complete_flight_plan": true,
+        "in_hold": true,
+        "cleared_flight_level": "350",
+        "controller_id": "AB",
+        "correlated_track_num": 12,
+        "sac": 3,
+        "sic": 4
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for a service/status message (tests/test_cat_messages_encode.py), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

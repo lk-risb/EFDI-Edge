@@ -1,0 +1,20 @@
+{
+  "input_hex": "150024e311410980070900007b1371c01f08fd03b44840d60320042640005054d4c60820",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "track_num": 123,
+        "lat_deg": 54.68720002,
+        "lon_deg": 25.27969994,
+        "icao24": "4840d6",
+        "alt_geom_ft": 5000.0,
+        "heading_deg": 90.0,
+        "callsign": "TEST1"
+      }
+    }
+  ],
+  "source": "Independent: hand-built from the EUROCONTROL specification (ASTERIX CAT-021 ed. 2.1 UAP: I021/010 040 161 131 080 140 160 170), field layout and scale factors worked out by hand, no call to this repository's encoder; expected values are the physical values the bytes encode, computed by hand (lat/lon raw*180/2^30, height 0x0320*6.25 ft, track angle 0x4000*360/65536, callsign 6-bit ICAO table)."
+}

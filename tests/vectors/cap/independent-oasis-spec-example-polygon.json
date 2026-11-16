@@ -1,0 +1,22 @@
+{
+  "input": "<alert xmlns=\"urn:oasis:names:tc:emergency:cap:1.2\"><identifier>43b080713727</identifier><sender>hsas@dhs.gov</sender><sent>2003-04-02T14:39:01-05:00</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope><info><category>Security</category><event>Homeland Security Advisory System Update</event><urgency>Immediate</urgency><severity>Severe</severity><certainty>Likely</certainty><area><areaDesc>Sample polygon</areaDesc><polygon>38.47,-120.14 38.34,-119.95 38.52,-119.74 38.62,-119.89 38.47,-120.14</polygon></area></info></alert>",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "CAP-43b080713727-0",
+        "cap_identifier": "43b080713727",
+        "cap_status": "actual",
+        "cap_event": "Homeland Security Advisory System Update",
+        "cap_severity": "severe",
+        "cap_urgency": "immediate",
+        "cap_certainty": "likely",
+        "cap_sent": 1049312341.0,
+        "lat_deg": 38.4875,
+        "lon_deg": -119.93,
+        "geometry_json": "{\"type\":\"Polygon\",\"coordinates\":[[[-120.14,38.47],[-119.95,38.34],[-119.74,38.52],[-119.89,38.62],[-120.14,38.47]]]}"
+      }
+    }
+  ],
+  "source": "Independent: the alert and the polygon are the examples of the OASIS Common Alerting Protocol 1.2 specification (identifier 43b080713727, polygon 38.47,-120.14 ... 38.47,-120.14; written from the public specification, not from this repository's tests). By hand: 2003-04-02T14:39:01-05:00 is 19:39:01 UTC = epoch 1049312341; the position is the mean of the four distinct vertices (38.4875, -119.93); GeoJSON coordinates are [lon, lat]."
+}

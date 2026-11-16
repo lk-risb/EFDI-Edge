@@ -1,0 +1,5 @@
+{
+  "input": "<event version='2.0' uid='x' type='b-m-p-s-p-i' time='2021-02-27T20:00:00Z' start='2021-02-27T20:00:00Z' stale='2021-02-27T20:05:00Z' how='h-g-i-g-o'><point lat='0' lon='0' hae='0' ce='9999999' le='9999999'/></event>",
+  "origin": "vector",
+  "expect": []
+}

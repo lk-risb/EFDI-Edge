@@ -1,0 +1,15 @@
+{
+  "input_hex": "f7000ae00709060003a0",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "service_id": 6,
+        "tod_s": 7.25,
+        "sac": 7,
+        "sic": 9
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for a service/status message (tests/test_cat_messages_encode.py), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

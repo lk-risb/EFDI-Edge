@@ -1,0 +1,21 @@
+{
+  "input_hex": "f00029e9c8070902003d0900071c07d200000005000000640008000010020011223300112233000080",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "msg_type": "video_message",
+        "sequence_number": 4000000,
+        "start_range_cells": 5,
+        "cell_duration_ns": 100,
+        "valid_octets": 8,
+        "valid_cells": 16,
+        "video_block_hex": "0011223300112233",
+        "video_block_cells": 2
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repository's encoder writes for one video message (CAT-240; this repository's layout, no independent source in hand); the expected values are what its decoder reads back, within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

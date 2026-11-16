@@ -1,0 +1,17 @@
+{
+  "input_hex": "110018ab9007090a4840d64ce03926e38011fa0704264000",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "lat_deg": 54.687195,
+        "lon_deg": 25.279691,
+        "heading_deg": 90.0,
+        "sac": 7,
+        "sic": 9,
+        "speed_ms": 120.05
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for one air track (encode_cat017), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

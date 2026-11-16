@@ -49,9 +49,19 @@ def expand(document: dict) -> list[dict]:
     return out
 
 
-def load_routes(protocols_dir: str = PROTOCOLS_DIR) -> dict:
+DISTRIBUTION = ("public", "controlled")
+
+
+def load_routes(protocols_dir: str = PROTOCOLS_DIR, max_distribution: str | None = None) -> dict:
     """Every route found beside a protocol file: `protocols/vendors/<vendor>/<protocol>.route.json`. Adding a protocol is adding its folder (the
-    protocol file with decode/encode, and its route file); nothing in translator/ is edited."""
+    protocol file with decode/encode, and its route file); nothing in translator/ is edited.
+
+    A route may say `"distribution": "controlled"` (default `public`): a format whose specification is not public, kept in a private tree. With
+    `max_distribution` (or `EFDI_MAX_DISTRIBUTION`) set to `public` such a route is not loaded, so a build meant for open release cannot pick one up by
+    accident. Unset means everything found is loaded. An unknown value is an error, never a silent "load all"."""
+    limit = max_distribution or os.environ.get("EFDI_MAX_DISTRIBUTION") or "controlled"
+    if limit not in DISTRIBUTION:
+        raise ValueError("EFDI_MAX_DISTRIBUTION must be public or controlled, not {!r}".format(limit))
     routes = {}
     for folder, _dirs, files in sorted(os.walk(protocols_dir)):
         for name in sorted(files):
@@ -59,6 +69,11 @@ def load_routes(protocols_dir: str = PROTOCOLS_DIR) -> dict:
                 with open(os.path.join(folder, name), encoding="utf-8") as handle:
                     document = json.load(handle)
                 for route in expand(document):
+                    rank = route.get("distribution", "public")
+                    if rank not in DISTRIBUTION:
+                        raise ValueError("route {}: distribution must be public or controlled, not {!r}".format(route["name"], rank))
+                    if DISTRIBUTION.index(rank) > DISTRIBUTION.index(limit):
+                        continue
                     if route["name"] in routes:
                         raise ValueError("two routes are named {}".format(route["name"]))
                     routes[route["name"]] = route

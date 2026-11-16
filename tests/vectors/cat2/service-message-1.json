@@ -1,0 +1,19 @@
+{
+  "input_hex": "020010f920070902400032400200402e",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "msg_type": "sector_crossing",
+        "tod_s": 100.5,
+        "sector_deg": 90.0,
+        "antenna_rotation_s": 4.0,
+        "range_error_nm": 0.5,
+        "azimuth_error_deg": 1.0107,
+        "sac": 7,
+        "sic": 9
+      }
+    }
+  ],
+  "source": "characterization (round trip): the input is what this repo's encoder writes for a service/status message (tests/test_cat_messages_encode.py), the expected values are what its decoder reads back, checked against the encoder's input within the format's resolution; it pins the encoder/decoder pair, not the standard"
+}

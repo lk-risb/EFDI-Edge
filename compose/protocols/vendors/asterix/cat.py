@@ -2672,7 +2672,7 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 track["baro_flight_level"] = round(_cat11__signed_bits(raw & 0x7FFF, 15) * 0.25, 2)
             elif frn == 17:                 # I011/092 Calculated Track Geometric Altitude
                 if pos + 2 > len(data): return track, len(data)
-                track["geo_alt_ft"] = round(_cat11__s16(data[pos:pos + 2]) * 6.25, 2); pos += 2
+                track["geo_alt_ft"] = round(_cat11__s16(data[pos:pos + 2]) * 6.25, 2); track["alt_geom_ft"] = track["geo_alt_ft"]; pos += 2   # alt_geom_ft is the key the C2 layers read
             elif frn == 18:                 # I011/215 Calculated Rate of Climb/Descent
                 if pos + 2 > len(data): return track, len(data)
                 track["climb_rate_fpm"] = round(_cat11__s16(data[pos:pos + 2]) * 6.25, 2); pos += 2
@@ -3543,7 +3543,7 @@ def _cat17_decode_cat017_record(data: bytes, pos: int):
             if pos + 4 > len(data): return track, len(data)
             gsp = struct.unpack(">H", data[pos:pos + 2])[0] / 16384.0
             hdg = struct.unpack(">H", data[pos + 2:pos + 4])[0] * 360.0 / 65536.0; pos += 4
-            track["ground_speed_kt"] = round(gsp * 3600.0, 2)
+            track["ground_speed_kt"] = round(gsp * 3600.0, 2); track["speed_ms"] = round(track["ground_speed_kt"] * 0.514444, 2)
             track["heading_deg"] = round(hdg, 2)
         elif frn == 11:                 # I017/230 Transponder Capability
             if pos >= len(data): return track, len(data)
@@ -3993,7 +3993,7 @@ def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=N
             track["flight_level"] = round(_cat18__signed_bits(raw14, 14) * 0.25, 2)
         elif frn == 31:                 # I018/034 Aircraft Speed
             if pos + 2 > len(data): return track, len(data)
-            track["ground_speed_kt"] = round((_cat18__u16(data[pos:pos + 2]) / 16384.0) * 3600.0, 2); pos += 2
+            track["ground_speed_kt"] = round((_cat18__u16(data[pos:pos + 2]) / 16384.0) * 3600.0, 2); track["speed_ms"] = round(track["ground_speed_kt"] * 0.514444, 2); pos += 2
         elif frn == 32:                 # I018/035 Aircraft Heading
             if pos + 2 > len(data): return track, len(data)
             track["heading_deg"] = round(_cat18__u16(data[pos:pos + 2]) * 360.0 / 65536.0, 2); pos += 2
@@ -7884,11 +7884,16 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
             if pos + 2 > len(data): return track, len(data)
             w = _cat62__u16(data[pos:pos + 2]); pos += 2
             if frn == 16: track["measured_alt_ft"] = _cat62__s16(w.to_bytes(2, "big")) * 25
-            elif frn == 17: track["calc_geo_alt_ft"] = _cat62__s16(w.to_bytes(2, "big")) * 6.25
+            elif frn == 17:
+                track["calc_geo_alt_ft"] = _cat62__s16(w.to_bytes(2, "big")) * 6.25
+                # The key every output and the CAT-062 encoder read; without it the altitude of a CAT-062 track never reached TAK, SitaWare or SAPIENT
+                # (found by the loss matrix, tools/loss-matrix.py). The feet value stays for those who read it.
+                track["geo_alt_m"] = round(track["calc_geo_alt_ft"] * 0.3048, 2)
             elif frn == 18:
                 raw = w & 0x7FFF
                 if raw & 0x4000: raw -= 0x8000
                 track["calc_baro_alt_ft"] = raw * 25; track["qnh_corrected"] = bool(w & 0x8000)
+                track["baro_alt_m"] = round(track["calc_baro_alt_ft"] * 0.3048, 2)
             else: track["vertical_rate_fpm"] = _cat62__s16(w.to_bytes(2, "big")) * 6.25
         elif frn == 20:
             try: extra, pos = _cat62__decode_390_ed121(data, pos)

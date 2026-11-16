@@ -1,0 +1,24 @@
+{
+  "input": "<NFFIMessage xmlns=\"urn:nato:fft:protocols:nffi14\">\n  <track>\n    <positionalData secClassification=\"NATO RESTRICTED\" secPolicyName=\"NATO\">\n      <trackSource>\n        <sourceSystem>\n          <system>ALPHA-C2</system>\n        </sourceSystem>\n        <transponderId>blue-17</transponderId>\n      </trackSource>\n      <dateTime>20260906081500</dateTime>\n      <coordinates>\n        <latitude>54.6872</latitude>\n        <longitude>25.2797</longitude>\n        <altitude>123.4</altitude>\n      </coordinates>\n      <bearing>271.2</bearing>\n      <speed>30.6</speed>\n    </positionalData>\n    <identificationData>\n      <unitSymbol>SFGPUCI---*****</unitSymbol>\n      <unitShortName>ALPHA 17</unitShortName>\n    </identificationData>\n    <operStatusData>\n      <alert>false</alert>\n    </operStatusData>\n  </track>\n</NFFIMessage>\n",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "NFFI-ALPHA-C2-blue-17",
+        "callsign": "ALPHA 17",
+        "lat_deg": 54.6872,
+        "lon_deg": 25.2797,
+        "geo_alt_m": 123.4,
+        "heading_deg": 271.2,
+        "speed_ms": 8.5,
+        "affiliation": "friendly",
+        "unit_type": "SFGPUCI---*****",
+        "emergency": false
+      },
+      "hints": {
+        "domain": "land"
+      }
+    }
+  ],
+  "source": "characterization: expected values are this repo's decoder output for the input of tests/test_nffi.py, checked by hand against the input; not an outside reference"
+}

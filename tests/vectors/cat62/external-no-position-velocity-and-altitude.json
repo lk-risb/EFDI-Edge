@@ -1,0 +1,19 @@
+{
+  "input_hex": "3e001f9b0d1001075460100000000000000000ffce00110137810101000050",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 1,
+        "sic": 7,
+        "tod_s": 43200.125,
+        "vx_ms": -12.5,
+        "vy_ms": 4.25,
+        "track_num": 311,
+        "calc_geo_alt_ft": 500.0,
+        "geo_alt_m": 152.4
+      }
+    }
+  ],
+  "source": "USAREUR-AF/goat-transformers (Apache-2.0) packs/asterix-cat062/vectors/01-open-billie-sample-roundtrip.json: input bytes and the physical values only, written there from public specifications"
+}

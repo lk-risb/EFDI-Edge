@@ -1,0 +1,15 @@
+{
+  "input": "{\"type\": \"Feature\", \"id\": \"g1\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [25.3, 54.7, 120]}, \"properties\": {\"name\": \"alpha\"}}",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "uid": "INGEST-g1",
+        "callsign": "g1",
+        "lat_deg": 54.7,
+        "lon_deg": 25.3,
+        "derived": "geojson"
+      }
+    }
+  ]
+}

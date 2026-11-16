@@ -1,0 +1,21 @@
+{
+  "input_hex": "3e001f9b0d100107a8bfa000a1fd6f004490df03ebfff20fff81010100ffcc",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 1,
+        "sic": 7,
+        "tod_s": 86399.25,
+        "lat_deg": 56.9496006,
+        "lon_deg": 24.1052002,
+        "vx_ms": 250.75,
+        "vy_ms": -3.5,
+        "track_num": 4095,
+        "calc_geo_alt_ft": -325.0,
+        "geo_alt_m": -99.06
+      }
+    }
+  ],
+  "source": "USAREUR-AF/goat-transformers (Apache-2.0) packs/asterix-cat062/vectors/04-open-billie-position-velocity-and-negative-altitude-roundtrip.json: input bytes and the physical values only, written there from public specifications"
+}
