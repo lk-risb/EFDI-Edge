@@ -2,7 +2,7 @@
 
 A vector pins what a protocol's `decode()` returns for one input. `expect` lists the records in order and names only the keys that matter (a subset match, so
 a new extra key does not break it); an empty list means "not a track". Volatile keys (`_ts`) are never compared. The route name selects the protocol module (the
-route file beside it), so a new protocol gets its vectors by adding a folder here. Vectors are shared files: the same set must pass in EFDI-Core, EFDI-Edge and
+route file beside it), so a new protocol gets its vectors by adding a folder here. Vectors are shared files: the same set must pass in EFDI-Gateway, EFDI-Edge and
 EFDI-Allies, which is the conformance check that the three copies of a protocol behave the same. Imports only `translator.*`, `protocols.*` and the standard library.
 """
 import importlib
