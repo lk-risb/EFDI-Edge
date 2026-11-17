@@ -1,4 +1,4 @@
-"""translator/checks.py (identical in EFDI-Core, EFDI-Edge and EFDI-Allies): duplicate checks are the operator's choice, default off."""
+"""translator/checks.py (identical in EFDI-Gateway, EFDI-Edge and EFDI-Allies): duplicate checks are the operator's choice, default off."""
 import os
 import sys
 

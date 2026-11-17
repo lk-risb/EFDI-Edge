@@ -1,5 +1,5 @@
 """translator/checks.py: the checks a route can name (`stages` in its .route.json), for a repo with no gateway fusion (EFDI-Edge, EFDI-Allies).
-Identical in all three repos. EFDI-Core's fabric uses its fusion filters for twin/echo/ghost/own_force (on by default, a gateway's choice) and this
+Identical in all three repos. EFDI-Gateway's fabric uses its fusion filters for twin/echo/ghost/own_force (on by default, a gateway's choice) and this
 file for the rest. Here the partner chooses: TRANSLATOR_CHECKS=twin,ghost switches the duplicate checks on; the default hides nothing."""
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ def is_own_force_track(track: dict) -> bool:
     return (str(track.get("source_system") or "").upper(), str(track.get("source_subsystem") or "").upper()) == (own_force_track_system(), "TAK")
 
 
-# --- Duplicate and ghost checks a partner can switch on (copies of EFDI-Core's TwinFilter and GhostFilter logic) ---
+# --- Duplicate and ghost checks a partner can switch on (copies of EFDI-Gateway's TwinFilter and GhostFilter logic) ---
 
 class TwinFilter:
     """Drop a second record for the same aircraft that has no ICAO address: a record without icao24 whose callsign equals that of an ICAO-keyed
@@ -102,7 +102,7 @@ def make_stages(names, root: str, session, subscribe) -> tuple[dict, list]:
     listing it in TRANSLATOR_CHECKS is refused at start rather than silently ignored. A name nobody knows is refused too."""
     chosen = enabled_checks()
     if "echo" in chosen:
-        raise ValueError("TRANSLATOR_CHECKS names `echo`: this repo has no memory of the pod's own tracks (EFDI-Core's EchoFilter); remove it")
+        raise ValueError("TRANSLATOR_CHECKS names `echo`: this repo has no memory of the pod's own tracks (EFDI-Gateway's EchoFilter); remove it")
     unknown = chosen - {"twin", "ghost"}
     if unknown:
         raise ValueError("TRANSLATOR_CHECKS names unknown checks: {}".format(", ".join(sorted(unknown))))

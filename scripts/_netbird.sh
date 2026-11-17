@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NetBird for the installers (sourced by install.sh in EFDI-Core and EFDI-Edge; identical in both, see tools/shared-files.txt).
+# NetBird for the installers (sourced by install.sh in EFDI-Gateway and EFDI-Edge; identical in both, see tools/shared-files.txt).
 #   nb_join <peer name>   install NetBird, join with $NETBIRD_SETUP_KEY (and $NETBIRD_MGMT_URL when set), prove the machine is that peer.
 # The setup key is a secret from the NetBird dashboard: the caller asks for it (hidden) or takes it from the environment; it is never printed
 # or stored here. A peer that is already connected under the right name is left alone. A peer that is connected under another name is NOT
