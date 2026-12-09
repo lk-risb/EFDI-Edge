@@ -1,0 +1,67 @@
+diff -ru a/zenohd/Cargo.toml b/zenohd/Cargo.toml
+--- a/zenohd/Cargo.toml	2026-10-28 09:40:14.000000000 +0200
++++ b/zenohd/Cargo.toml	2026-12-09 14:37:59.303865830 +0200
+@@ -30,6 +30,8 @@
+ shared-memory = ["zenoh/shared-memory"]
+ 
+ [dependencies]
++# EFDI: aws-lc-rs rustls provider, so main() can make it the process default (hybrid ML-KEM key exchange on TLS and QUIC links).
++rustls = { workspace = true, features = ["aws-lc-rs", "prefer-post-quantum"] }
+ clap = { workspace = true, features = ["derive"] }
+ git-version = { workspace = true }
+ json5 = { workspace = true }
+diff -ru a/zenohd/src/main.rs b/zenohd/src/main.rs
+--- a/zenohd/src/main.rs	2026-10-28 09:40:14.000000000 +0200
++++ b/zenohd/src/main.rs	2026-12-09 14:40:31.243383614 +0200
+@@ -84,6 +84,13 @@
+ 
+     tracing::info!("zenohd {}", *LONG_VERSION);
+ 
++    // EFDI: the TLS and QUIC link crates install ring with install_default().ok(),
++    // so a provider installed here, before zenoh::open, is the one every link uses.
++    if let Err(e) = install_pq_provider() {
++        eprintln!("{e}. Exiting...");
++        std::process::exit(-1);
++    }
++
+     let args = Args::parse();
+     let config = config_from_args(&args);
+     tracing::info!("Initial conf: {}", &config);
+@@ -99,6 +106,37 @@
+     std::thread::park();
+ }
+ 
++/// Hybrid ML-KEM groups first (X25519MLKEM768, then SecP256r1MLKEM768), then the
++/// classical groups a stock zenohd (ring) offers, so old peers fall back to X25519.
++/// EFDI_ZENOH_KX_PQ_ONLY=true keeps only the two hybrid groups: it is process wide,
++/// so it also cuts every outbound and inbound link to a stock peer.
++fn install_pq_provider() -> std::result::Result<(), String> {
++    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
++    let pq_only = match std::env::var("EFDI_ZENOH_KX_PQ_ONLY").as_deref() {
++        Err(std::env::VarError::NotPresent) | Ok("") | Ok("false") => false,
++        Ok("true") => true,
++        other => return Err(format!("EFDI_ZENOH_KX_PQ_ONLY must be true or false, got {other:?}")),
++    };
++    let mut provider = default_provider();
++    provider.kx_groups = if pq_only {
++        vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768]
++    } else {
++        vec![
++            kx_group::X25519MLKEM768,
++            kx_group::SECP256R1MLKEM768,
++            kx_group::X25519,
++            kx_group::SECP256R1,
++            kx_group::SECP384R1,
++        ]
++    };
++    let names: Vec<String> = provider.kx_groups.iter().map(|g| format!("{:?}", g.name())).collect();
++    provider
++        .install_default()
++        .map_err(|_| "a rustls CryptoProvider was installed before main()".to_string())?;
++    tracing::info!("EFDI key exchange groups: {}", names.join(", "));
++    Ok(())
++}
++
+ fn config_from_args(args: &Args) -> Config {
+     let mut inline_config = None;
+     for json in &args.cfg {

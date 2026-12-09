@@ -15,11 +15,15 @@
 
 services:
   zenoh-router:
-    # Upstream eclipse/zenoh, pinned by content digest.
-    # Built locally from compose/zenoh-router/Dockerfile (upstream digest + apk upgrade); the tag only names the build.
+    # zenoh 1.10.2-pq: the one EFDI router image (Debian 13, zenohd 1.10.2 + patches/: hybrid PQ key exchange; storage_manager plugin
+    # built with it). compose/zenoh-router/Dockerfile is byte-identical to EFDI-Gateway compose/zenoh-router/ and EFDI-RouterIN/OUT
+    # docker/zenoh/. Registry copies: git.example.org/efdi/efdi-zenoh-router:1.10.2-pq, ghcr.io/lk-risb/efdi-zenoh-router:1.10.2-pq
+    # (set EFDI_ZENOH_ROUTER_TAG to one to pull instead of build).
     build: ./zenoh-router
-    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.9.0}
+    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq}
     container_name: efdi-edge-zenoh-router
+    # uid 10001 with gid 10001: the router's files are group 10001 (scripts/update.sh, request-cert.sh).
+    user: "10001:10001"
     network_mode: host
     restart: unless-stopped
     # Docker's own default (1024 soft) can be silently exhausted by enough
@@ -41,8 +45,9 @@ services:
     healthcheck:
       # The previous `true`-style probe reported healthy even when zenohd
       # had crashed or failed to bind. Probe the loopback client port that
-      # the native control-plane processes actually use.
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 ${ZENOH_LOCAL_TCP_PORT:-7448}"]
+      # the native control-plane processes actually use. The Debian image has no nc, so bash's /dev/tcp
+      # (CMD, not CMD-SHELL: /bin/sh is dash, which has no /dev/tcp).
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/${ZENOH_LOCAL_TCP_PORT:-7448}"]
       interval: 5s
       timeout: 5s
       retries: 12

@@ -1,0 +1,37 @@
+--- a/io/zenoh-link-commons/src/quic/unicast.rs	2026-10-28 09:40:14.000000000 +0200
++++ b/io/zenoh-link-commons/src/quic/unicast.rs	2026-12-09 15:02:15.523520353 +0200
+@@ -676,16 +676,15 @@
+ 
+ impl<F: AcceptorCallback> QuicAcceptor<F> {
+     pub async fn accept_task(self) -> ZResult<()> {
+-        async fn accept_connection(acceptor: quinn::Accept<'_>) -> ZResult<quinn::Connection> {
++        // Outer error: the endpoint itself failed (throttled below). Inner error: one peer's
++        // handshake failed, which must not pause the loop for everyone else.
++        async fn accept_connection(
++            acceptor: quinn::Accept<'_>,
++        ) -> ZResult<Result<quinn::Connection, quinn::ConnectionError>> {
+             let qc = acceptor
+                 .await
+                 .ok_or_else(|| zerror!("Can not accept QUIC connections: acceptor closed"))?;
+-
+-            let conn = qc
+-                .await
+-                .map_err(|e| zerror!("QUIC acceptor failed: {:?}", e))?;
+-
+-            Ok(conn)
++            Ok(qc.await)
+         }
+ 
+         let src_addr = self
+@@ -701,7 +700,10 @@
+ 
+                 res = accept_connection(self.quic_endpoint.accept()) => {
+                     match res {
+-                        Ok(quic_conn) => {
++                        Ok(Err(e)) => {
++                            tracing::warn!("QUIC handshake failed: {:?}", e);
++                        }
++                        Ok(Ok(quic_conn)) => {
+                             let link = match self.handle_accepted_connection(quic_conn, &src_addr).await {
+                                 Ok(link) => link,
+                                 Err(e) => {

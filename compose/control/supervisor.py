@@ -92,12 +92,21 @@ def orphan_pids(name: str) -> list[int]:
         known = int((ac.PID_DIR / f"{name}.pid").read_text().strip())
     except (OSError, ValueError):
         pass
+    # A PID another pid file names belongs to that process (start.sh's pid_claimed_by_other): the per-row AARTOS and TAK
+    # processes (ep-*.pid) run the same scripts as aartos-raw and tak_layer and must never be adopted as them.
+    claimed = set()
+    for other in ac.PID_DIR.glob("*.pid") if ac.PID_DIR.exists() else []:
+        if other.name != f"{name}.pid":
+            try:
+                claimed.add(int(other.read_text().strip()))
+            except (OSError, ValueError):
+                pass
     found = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
-        if pid == known or pid == os.getpid():
+        if pid == known or pid == os.getpid() or pid in claimed:
             continue
         try:
             raw = (entry / "cmdline").read_bytes()

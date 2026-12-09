@@ -1011,7 +1011,7 @@ candidate="${base}.json5"
 mv "$base" "$candidate"
 trap 'rm -f "$candidate"' EXIT
 cat > "$candidate"
-"${ZENOHD:-/zenohd}" -c "$candidate" \
+"${ZENOHD:-/usr/local/bin/zenohd}" -c "$candidate" \
   --cfg=listen/endpoints:[] \
   --cfg=connect/endpoints:[] \
   --cfg=scouting/multicast/enabled:false \
@@ -1061,7 +1061,7 @@ def _validate_router_config(config: str) -> dict:
         return {"ok": False, "returncode": 127, "output": str(exc)}
     output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
     if result.returncode == 0:
-        output = "Zenoh 1.9.0 accepted the candidate configuration"
+        output = "Zenoh accepted the candidate configuration"
     else:
         output = output[-8000:]
         if not output.strip():

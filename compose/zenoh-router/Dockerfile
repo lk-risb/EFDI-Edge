@@ -1,4 +1,30 @@
-# Upstream router, same zenohd as the pinned digest; only the Alpine packages are brought up to date at build time
-# (the upstream tag is not rebuilt when a base-image CVE is fixed). The router binary and its config path are unchanged.
-FROM eclipse/zenoh:1.9.0@sha256:157965d71e0bfd0a044d76a985ff0e5c306ad3968929168fb9678cd2a7fec23f
-RUN apk upgrade --no-cache
+# zenoh 1.10.2-pq: the ONE router image of EFDI (swarm, RouterIN, RouterOUT and the gateway; registry name efdi-zenoh-router).
+# zenohd 1.10.2 on Debian 13, built from the upstream tag plus patches/: the rustls aws-lc-rs provider, so every TLS and QUIC
+# link offers hybrid post-quantum key exchange (X25519MLKEM768, SecP256r1MLKEM768) and still falls back to X25519 with a stock zenohd
+# (Edge 1.9.0 and the peers' routers); and the TLS/QUIC accept loops no longer pause on one failed handshake. The tag's
+# toolchain is used (rust-toolchain.toml: 1.97.1); cargo runs one job per CPU (router VMs build it on the VM: 4 GB, not measured lower).
+# The storage_manager plugin is built in the same cargo run (a plugin loads only
+# when its rustc, zenoh version and features match zenohd's) and sits in /usr/lib (= /lib, in the gateway's search_dirs); the swarm
+# and border routers keep plugins off. The gateway's optional MQTT plugin is the upstream glibc release zip (scripts/install-mqtt-plugin.sh).
+# Runs as uid 10001: key files must be readable by it. No nc in the image: probe a port with bash (</dev/tcp/127.0.0.1/<port>).
+# Set EFDI_ZENOH_KX_PQ_ONLY=true only when every peer of this router runs a patched zenohd: it refuses classical peers on every link.
+# The source is the GitHub tag archive, pinned by SHA-256 (its tree is the one of commit cc839802639e3b7ebea50990f7a819fe8990b0fe).
+# Byte-identical copies: EFDI-RouterIN and EFDI-RouterOUT docker/zenoh/, EFDI-Gateway compose/zenoh-router/.
+FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*
+ARG ZENOH_TAG=1.10.2
+ARG ZENOH_SHA256=45515fb64f6aaa0080521d2ea31362f13fc81302ce4f490659c5c3af84e45bd5
+RUN curl -fsSL --proto '=https' -o /tmp/zenoh.tar.gz "https://github.com/eclipse-zenoh/zenoh/archive/refs/tags/${ZENOH_TAG}.tar.gz" \
+ && echo "${ZENOH_SHA256}  /tmp/zenoh.tar.gz" | sha256sum -c - \
+ && mkdir /src && tar -xzf /tmp/zenoh.tar.gz -C /src --strip-components=1
+COPY patches/ /patches/
+RUN cd /src && for p in /patches/*.patch; do git apply "$p"; done \
+ && cargo build --release --locked -p zenohd -p zenoh-plugin-storage-manager && ./target/release/zenohd --version \
+ && test -f target/release/libzenoh_plugin_storage_manager.so
+
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* && useradd --system --uid 10001 --no-create-home zenoh
+COPY --from=build /src/target/release/zenohd /usr/local/bin/zenohd
+COPY --from=build /src/target/release/libzenoh_plugin_storage_manager.so /usr/lib/
+USER 10001
+ENTRYPOINT ["/usr/local/bin/zenohd"]

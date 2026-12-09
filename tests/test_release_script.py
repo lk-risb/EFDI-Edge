@@ -2,6 +2,7 @@
 import pathlib
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -71,7 +72,10 @@ def test_a_skipped_test_refuses_the_tag_and_a_clean_run_passes(repo):
     subprocess.run(["git", "commit", "-q", "-m", "t"], cwd=repo, check=True)
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
     env = {k: v for k, v in os.environ.items() if k != "RELEASE_TEST_CMD"}
-    bad = subprocess.run(["bash", "tools/release.sh", "--yes"], cwd=repo, text=True, capture_output=True, env=env)
+    # release.sh runs `python3 -m pytest` in this throwaway repo, which has no venv: put the interpreter running these tests first,
+    # so `python3` has pytest on every host (the gateway's system python3 has none, and the test failed there on 2026-11-30).
+    env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+    bad =subprocess.run(["bash", "tools/release.sh", "--yes"], cwd=repo, text=True, capture_output=True, env=env)
     assert bad.returncode != 0 and "skipped" in bad.stderr and "needs docker" in bad.stderr
     (repo / "tests" / "test_a.py").write_text("def test_x():\n    pass\n")
     subprocess.run(["git", "commit", "-qam", "t2"], cwd=repo, check=True)

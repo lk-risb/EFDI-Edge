@@ -11,7 +11,7 @@ efdi_fabric_endpoint: tls/gateway.example.org:7447   # the router dials this
 efdi_step_ca_url: https://ca1.example.org:9000
 efdi_step_ca_fingerprint: 3bc3e1825c3cd9b8c8687afe04ccb6c73271121ff8223d5e4dc9fa4b5d07b305
 
-netbird_management_url: https://netbird.example.org         # check: the management URL in use today
+netbird_management_url: https://example.org         # moved from netbird.example.org on 2026-11-24; server on the cloud node since 2026-11-25
 
 base_packages:
   - ca-certificates
