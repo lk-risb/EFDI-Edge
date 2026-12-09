@@ -73,5 +73,7 @@ for existing in "$OUT/${NAME}-cert.pem" "$OUT/${NAME}-key.pem" "$OUT/efdi-ca-roo
 done
 install -m 644 "$WORK/cert.pem" "$OUT/${NAME}-cert.pem"
 install -m 600 "$WORK/key.pem" "$OUT/${NAME}-key.pem"
+# The Zenoh router runs as uid/gid 10001 (efdi-zenoh-router image): group-readable for it.
+chgrp 10001 "$OUT/${NAME}-key.pem" 2>/dev/null && chmod 640 "$OUT/${NAME}-key.pem"
 install -m 644 "$WORK/root.pem" "$OUT/efdi-ca-root.pem"
 echo "certificate for ${NAME} written to $OUT ($(openssl x509 -in "$OUT/${NAME}-cert.pem" -noout -enddate))"

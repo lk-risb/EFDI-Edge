@@ -13,23 +13,50 @@ if [[ "${1:-}" == "--daemon" ]]; then
     shift
 fi
 if [[ $# -lt 3 ]]; then
-    echo "usage: $0 [--daemon] <ca-url> <root-cert> <cert:key> [cert:key ...]" >&2
+    echo "usage: $0 [--daemon] <ca-url> <root-cert> <cert:key> [cert:key ...]   (EFDI_STEP_CA_URLS: more node CAs)" >&2
     exit 2
 fi
 
+# <ca-url> is this node's CA; EFDI_STEP_CA_URLS (space separated) lists the other node CAs. They are tried in order: one that does
+# not answer is skipped, the first that answers renews, and its refusal (revoked) is final. Another node CA renews this certificate
+# when it has a provisioner of the same name (guide 2.6.4, 2.7.3; tested 2026-12-09). Same rule as EFDI-Gateway's copy.
 CA_URL=$1
 ROOT_CERT=$2
 shift 2
 IMAGE=${EFDI_STEP_CA_IMAGE:-smallstep/step-ca:0.30.2@sha256:a2b17872915c193259b75a5474c398326f41bd199f0842093e52cf4182bc8270}
 INTERVAL=${EFDI_STEP_RENEW_CHECK_SECONDS:-900}
 RENEW_BEFORE=${EFDI_STEP_RENEW_BEFORE_SECONDS:-28800}
-[[ "$CA_URL" == https://* ]] || { echo "CA URL must use HTTPS" >&2; exit 2; }
+CA_URLS="$CA_URL ${EFDI_STEP_CA_URLS:-}"
+for url in $CA_URLS; do [[ "$url" == https://* ]] || { echo "CA URL must use HTTPS" >&2; exit 2; }; done
 [[ -f "$ROOT_CERT" ]] || { echo "root certificate not found" >&2; exit 2; }
 [[ "$INTERVAL" =~ ^[0-9]+$ && "$INTERVAL" -ge 60 ]] || { echo "renew check interval must be at least 60 seconds" >&2; exit 2; }
 [[ "$RENEW_BEFORE" =~ ^[0-9]+$ && "$RENEW_BEFORE" -ge 300 ]] || { echo "renew-before interval must be at least 300 seconds" >&2; exit 2; }
 
+step_health() {   # does the CA at $1 answer?
+    if [[ "$(zenoh_mode)" == native ]]; then
+        step ca health --ca-url "$1" --root "$(readlink -f "$ROOT_CERT")"
+    else
+        docker run --rm --network host --user "$(id -u):$(id -g)" --entrypoint step \
+            -v "$(readlink -f "$ROOT_CERT"):/work/root.pem:ro" "$IMAGE" ca health --ca-url "$1" --root /work/root.pem
+    fi
+}
+
+step_renew() {   # renew <url> <cert> <key>
+    if [[ "$(zenoh_mode)" == native ]]; then
+        step ca renew --force --ca-url "$1" --root "$(readlink -f "$ROOT_CERT")" "$2" "$3"
+    else
+        docker run --rm --network host --user "$(id -u):$(id -g)" --entrypoint step \
+            -v "$(readlink -f "$ROOT_CERT"):/work/root.pem:ro" \
+            -v "$(dirname "$2"):/work/certs" \
+            -v "$(dirname "$3"):/work/keys:ro" \
+            "$IMAGE" ca renew --force \
+            --ca-url "$1" --root /work/root.pem \
+            "/work/certs/$(basename "$2")" "/work/keys/$(basename "$3")"
+    fi
+}
+
 renew_once() {
-    local changed=0 pair cert key cert_dir key_dir before after renewed_cert=""
+    local changed=0 pair cert key before after renewed_cert="" url renewed_at
     for pair in "$@"; do
         cert=${pair%%:*}
         key=${pair#*:}
@@ -39,21 +66,20 @@ renew_once() {
         if openssl x509 -checkend "$RENEW_BEFORE" -noout -in "$cert" >/dev/null; then
             continue
         fi
-        cert_dir=$(dirname "$cert")
-        key_dir=$(dirname "$key")
         before=$(sha256sum "$cert" | cut -d' ' -f1)
-        if [[ "$(zenoh_mode)" == native ]]; then
-            step ca renew --force --ca-url "$CA_URL" --root "$(readlink -f "$ROOT_CERT")" "$cert" "$key"
-        else
-        docker run --rm --network host --user "$(id -u):$(id -g)" --entrypoint step \
-            -v "$(readlink -f "$ROOT_CERT"):/work/root.pem:ro" \
-            -v "$cert_dir:/work/certs" \
-            -v "$key_dir:/work/keys:ro" \
-            "$IMAGE" ca renew --force \
-            --ca-url "$CA_URL" --root /work/root.pem \
-            "/work/certs/$(basename "$cert")" "/work/keys/$(basename "$key")"
-        fi
+        renewed_at=""
+        for url in $CA_URLS; do
+            if ! step_health "$url" >/dev/null 2>&1; then
+                echo "CA $url is not reachable, trying the next one" >&2
+                continue
+            fi
+            step_renew "$url" "$cert" "$key" || return 1   # a refusal from a CA that answers is final
+            renewed_at=$url
+            break
+        done
+        [[ -n "$renewed_at" ]] || { echo "no CA reachable for $cert" >&2; return 1; }
         after=$(sha256sum "$cert" | cut -d' ' -f1)
+        chmod 644 "$cert"   # step writes 0600; the router (uid 10001 in the efdi-zenoh-router image) must still read the public certificate
         if [[ "$before" != "$after" ]]; then
             changed=1
             renewed_cert=$cert
@@ -61,7 +87,7 @@ renew_once() {
     done
     if [[ "$changed" == "1" ]]; then
         if [[ -n "${EFDI_STEP_RENEW_RUNTIME_CERT_PATH:-}" ]]; then
-            install -m 600 "$renewed_cert" "$EFDI_STEP_RENEW_RUNTIME_CERT_PATH"
+            install -m 644 "$renewed_cert" "$EFDI_STEP_RENEW_RUNTIME_CERT_PATH"   # public; the router (uid 10001) reads it
         fi
         if [[ "$(zenoh_mode)" == native ]]; then
             zenoh_restart >/dev/null

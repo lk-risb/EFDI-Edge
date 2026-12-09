@@ -474,6 +474,8 @@ section "Rendering Zenoh router config"
 mkdir -p "${POD_STATE_DIR}/zenoh/tls" "${POD_STATE_DIR}/zenoh/rocksdb"
 install -m 644 "$BUNDLE_DIR/efdi/${PARTNER_NAMESPACE}-cert.pem" "${POD_STATE_DIR}/zenoh/tls/router-cert.pem"
 install -m 600 "$BUNDLE_DIR/efdi/${PARTNER_NAMESPACE}-key.pem" "${POD_STATE_DIR}/zenoh/tls/router-key.pem"
+# The Docker router runs as uid/gid 10001 (efdi-zenoh-router image): group-readable for it, nobody else.
+chgrp 10001 "${POD_STATE_DIR}/zenoh/tls/router-key.pem" 2>/dev/null && chmod 640 "${POD_STATE_DIR}/zenoh/tls/router-key.pem"
 install -m 644 "$BUNDLE_DIR/efdi/efdi-ca-root.pem" "${POD_STATE_DIR}/zenoh/tls/ca-root.pem"
 
 NAMESPACE_ROOT="${NAMESPACE_PREFIX%%/*}"

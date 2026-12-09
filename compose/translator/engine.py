@@ -16,7 +16,10 @@ import json
 import os
 import time
 
-PROTOCOLS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "protocols")
+# protocols/ sits inside translator/ (EFDI-Allies, since 2026-11-19) or beside it (EFDI-Gateway and EFDI-Edge: compose/protocols).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+PROTOCOLS_DIR = next((d for d in (os.path.join(_HERE, "protocols"), os.path.join(os.path.dirname(_HERE), "protocols")) if os.path.isdir(d)),
+                     os.path.join(os.path.dirname(_HERE), "protocols"))
 
 
 def _fill(value, variables: dict):

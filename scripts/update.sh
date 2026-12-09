@@ -96,6 +96,13 @@ if [ -d "$ZENOH_CONFIG" ]; then
     rmdir "$ZENOH_CONFIG" 2>/dev/null || true
 fi
 [ -f "$ZENOH_CONFIG" ] || fail "Zenoh config not found at $ZENOH_CONFIG — this router was never fully installed. Run ./install.sh first."
+# The router runs as uid/gid 10001 since the efdi-zenoh-router 1.10.2-pq image (upstream's ran as root): its config and TLS files
+# must be group-readable by 10001. Group only: private keys stay closed to everyone else.
+for _p in "$POD_STATE_DIR/zenoh/tls" "$ZENOH_CONFIG"; do
+    [ -e "$_p" ] || continue
+    find "$_p" -xdev -type d -exec chgrp 10001 {} + -exec chmod g+rx {} + 2>/dev/null || true
+    find "$_p" -xdev -type f -exec chgrp 10001 {} + -exec chmod g+r {} + 2>/dev/null || true
+done
 section_done
 
 # Host OS packages — separate from the pinned container/Python dependency
