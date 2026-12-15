@@ -1,0 +1,4 @@
+# Paths kept out of the public copy (~/.efdi/rig/public/make.sh). One git pathspec per line.
+# This site's own Ansible values (repository URL, namespace prefix, NetBird URL, CA URL and fingerprint); main.yml beside it holds the
+# neutral defaults and Ansible reads site.yml after it, so the site keeps its values.
+ansible/inventory/group_vars/*/site.yml

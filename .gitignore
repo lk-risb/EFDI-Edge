@@ -74,3 +74,7 @@ GEMINI.md
 .ai/
 .mcp.json
 compose/control/state/
+
+# The transformer (shared program): bindings and counters made by its tests
+transformer/generated/
+transformer/state/

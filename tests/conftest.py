@@ -6,6 +6,16 @@ import subprocess
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+# transformer/ (the program shared with the gateway and partners) on the path the way scripts/start.sh puts it; its folders appended last
+# for the tests that import a moved module by its bare name.
+import sys  # noqa: E402
+for _sub in ("transformer/control", "transformer"):
+    if str(ROOT / _sub) not in sys.path:
+        sys.path.insert(0, str(ROOT / _sub))
+for _sub in ("layers/vendors/tak", "layers/vendors/sitaware", "protocols/vendors/random", "protocols/vendors/asterix", "protocols/vendors/tak",
+             "protocols/vendors/sitaware", "protocols/vendors/nffi", "protocols/vendors/sapient", "protocols/vendors/stanag", "protocols/vendors/aartos"):
+    if str(ROOT / "transformer" / _sub) not in sys.path:
+        sys.path.append(str(ROOT / "transformer" / _sub))
 
 
 def pytest_configure(config):

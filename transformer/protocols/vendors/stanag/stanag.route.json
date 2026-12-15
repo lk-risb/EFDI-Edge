@@ -79,7 +79,6 @@
           "bind_env": "STANAG5516_BIND",
           "bind": "0.0.0.0",
           "allow_env": "STANAG5516_ALLOW",
-          "open": true,
           "default": true
         }
       },

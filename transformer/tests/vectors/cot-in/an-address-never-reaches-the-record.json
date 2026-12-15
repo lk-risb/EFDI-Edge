@@ -1,0 +1,16 @@
+{
+  "input": "<event version=\"2.0\" uid=\"DRONE-7\" type=\"a-u-A\" time=\"2026-12-15T08:00:00Z\" start=\"2026-12-15T08:00:00Z\" stale=\"2026-12-15T08:01:00Z\" how=\"m-g\"><point lat=\"54.6\" lon=\"25.2\" hae=\"120\" ce=\"30\" le=\"20\"/><detail/></event>",
+  "origin": "192.0.2.10",
+  "expect": [
+    {
+      "record": {
+        "uid": "cot-in-DRONE-7",
+        "_src": "cot:cot-in"
+      },
+      "hints": {
+        "affiliation": "unknown",
+        "domain": "air"
+      }
+    }
+  ]
+}

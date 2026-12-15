@@ -138,7 +138,7 @@ def test_plain_http_is_refused_and_failures_back_off():
 
 
 def test_a_new_gateway_with_a_gateway_certificate_is_obeyed_without_being_known_by_name(monkeypatch):
-    """Every old gateway lost, a new one stood up: the router must not be locked out. Role (a -gateway name from our CA), not a remembered name."""
+    """Every old gateway lost, a new one stood up: the router must not be locked out. Role (a gateway<N> name from our CA), not a remembered name."""
     import edge_control as edge
     from signed_command import sign
     ca_key, ca_cert = _ca()
@@ -152,7 +152,9 @@ def test_a_new_gateway_with_a_gateway_certificate_is_obeyed_without_being_known_
         key, chain = _leaf(signing_ca[0], signing_ca[1], cn)
         return edge.handle(json.dumps(sign(order, key, chain)).encode(), root, now=NOW)
 
-    assert "never-seen-before-gateway" not in edge.SIGNERS
-    assert answer("never-seen-before-gateway")["ok"] is True
+    assert "gateway9" not in edge.SIGNERS
+    assert answer("gateway9")["ok"] is True
     assert "refused" in answer("some-other-edge") and "refused" in answer("gatewayish")
-    assert "refused" in answer("evil-gateway", _ca())                    # the right name from another CA is not ours
+    assert "refused" in answer("gateway9-router1") and "refused" in answer("gateway9-policy1")   # a gateway's other certificates
+    assert "refused" in answer("old-style-gateway")                       # the -gateway suffix no longer counts
+    assert "refused" in answer("gateway7", _ca())                         # the right name from another CA is not ours

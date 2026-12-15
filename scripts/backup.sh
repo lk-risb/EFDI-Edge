@@ -25,7 +25,7 @@
 #   BACKUP_YES=1            restore without the confirmation question
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
 ENV_FILE="$ROOT/compose/.env"
 COMPOSE_FILE="$ROOT/compose/docker-compose.yml"
 DB_CONTAINER="efdi-pod-zenoh-admin-db"

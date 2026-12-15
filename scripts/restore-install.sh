@@ -8,7 +8,7 @@
 # Only files that were in the backup are written back; nothing else is deleted. Take a backup of the current state first if in doubt:
 # the restore itself copies what it replaces to <backup-dir>/replaced-<time>/.
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
 ENV_FILE="$ROOT/compose/.env"
 POD_STATE_DIR="${POD_STATE_DIR:-$(grep '^POD_STATE_DIR=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]')}"
 [[ -n "$POD_STATE_DIR" ]] || { echo "POD_STATE_DIR is not set and compose/.env does not give it: nothing to restore from" >&2; exit 1; }

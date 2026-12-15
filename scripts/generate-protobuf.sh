@@ -46,16 +46,18 @@ fi
 TMP_OUTPUT="$(mktemp -d "$ROOT/compose/generated.XXXXXX")"
 trap 'rm -rf "$TMP_OUTPUT"' EXIT
 OUTPUT_LINK="$ROOT/compose/generated.link.$$"
-VENDOR_ROOT="$ROOT/compose/protocols/vendors/sapient"
+VENDOR_ROOT="$ROOT/transformer/protocols/vendors/sapient"
 
-mapfile -t contracts < <(find "$ROOT/compose/protocols" "$ROOT/compose/schemas" -type f -name '*.proto' -not -path "$VENDOR_ROOT/sapient_msg/*" -print | sort)
+# The track schemas live with the protocols in transformer/ (the program shared with partners); compose/schemas holds this repository's own.
+mapfile -t contracts < <(find "$ROOT/transformer/protocols" "$ROOT/compose/schemas" -type f -name '*.proto' -not -path "$VENDOR_ROOT/sapient_msg/*" -print | sort)
 (( ${#contracts[@]} > 0 )) || { echo "No protobuf contracts found" >&2; exit 1; }
 contract_names=()
 for contract in "${contracts[@]}"; do
+    contract="${contract#"$ROOT/transformer/"}"
     contract_names+=("${contract#"$ROOT/compose/"}")
 done
 
-# The vendored BSI Flex 335 schema (compose/protocols/vendors/sapient/sapient_msg)
+# The vendored BSI Flex 335 schema (transformer/protocols/vendors/sapient/sapient_msg)
 # is its own include root: its files import each other as
 # "sapient_msg/bsi_flex_335_v2_0/<f>", which only resolves relative to
 # VENDOR_ROOT, not compose/. They are compiled with paths relative to that
@@ -70,6 +72,7 @@ if [[ -d "$VENDOR_ROOT/sapient_msg" ]]; then
 fi
 
 "$PYTHON" -m grpc_tools.protoc \
+    -I "$ROOT/transformer" \
     -I "$ROOT/compose" \
     -I "$VENDOR_ROOT" \
     --python_out="$TMP_OUTPUT" \

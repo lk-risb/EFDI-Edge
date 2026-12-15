@@ -8,7 +8,7 @@
 #   ./stop.sh <name>    # stop one named service (admin-control, cert-renewer,
 #                       #   presence, supervisor)
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
 COMPOSE_DIR="$SCRIPT_DIR/compose"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
 MODE="${1:-all}"
@@ -35,11 +35,22 @@ PID_DIR="$POD_STATE_DIR/.pids"
 # shellcheck source=scripts/_zenoh.sh
 . "$SCRIPT_DIR/scripts/_zenoh.sh"
 
+# Canonical form of an absolute path (symlinks resolved, the file need not exist); anything else unchanged. Process paths are
+# compared in this form: a service started before the install folder moved keeps the old path in its command line, and the old
+# path is a symlink to the new one (gateway4, 2026-12-10: /home/gateway4/efdi-router -> /gateway). An exact string match took
+# such a process for a stranger, so start.sh launched a second copy of every service and stop.sh could not stop the first.
+_canon() {
+    if [[ "$1" == /* ]]; then realpath -m -- "$1"; else printf '%s\n' "$1"; fi
+}
+
 is_bridge_pid() {
-    local pid="$1" arg
+    local pid="$1" arg compose script_dir
     [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && [[ -r "/proc/$pid/cmdline" ]] || return 1
+    compose=$(_canon "$COMPOSE_DIR"); script_dir=$(_canon "$SCRIPT_DIR")
     while IFS= read -r -d '' arg; do
-        [[ "$arg" == "$COMPOSE_DIR/"* || "$arg" == "$SCRIPT_DIR/scripts/"* ]] && return 0
+        arg=$(_canon "$arg")
+        # transformer/: routes run compose/../transformer/main.py, outside compose/ once resolved
+        [[ "$arg" == "$compose/"* || "$arg" == "$script_dir/scripts/"* || "$arg" == "$script_dir/transformer/"* ]] && return 0
     done < "/proc/$pid/cmdline"
     return 1
 }

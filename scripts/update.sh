@@ -8,16 +8,17 @@
 #   --os                      also patch the host OS (apt upgrade) AFTER the code update; a failure there only warns
 #   --os-only                 patch the host OS and nothing else (no fetch); the fleet command os_update runs this
 #   --yes (or EFDI_UPDATE_YES=1) skips the question
+#   --force                   rebuild and restart even when nothing changed since the last completed update
 # The OS has its own track (unattended security upgrades, fleet os_update); by default this script moves the code only.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
 ENV_FILE="$ROOT/compose/.env"
 COMPOSE_FILE="$ROOT/compose/docker-compose.yml"
 PYTHON="$ROOT/compose/venv/bin/python3"
 
 ORIG_ARGS=("$@")          # kept for the restart below, when update.sh itself changed
-TARGET_TAG="" ROLLBACK=0 ASSUME_YES="${EFDI_UPDATE_YES:-0}" OS_PATCH=0 OS_ONLY=0
+TARGET_TAG="" ROLLBACK=0 ASSUME_YES="${EFDI_UPDATE_YES:-0}" OS_PATCH=0 OS_ONLY=0 FORCE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --to) [ $# -ge 2 ] || { echo "update.sh: --to needs a tag" >&2; exit 2; }; TARGET_TAG="$2"; shift 2 ;;
@@ -25,7 +26,8 @@ while [ $# -gt 0 ]; do
         --yes|-y) ASSUME_YES=1; shift ;;
         --os) OS_PATCH=1; shift ;;
         --os-only) OS_ONLY=1; shift ;;
-        *) echo "usage: update.sh [--to <tag> | --rollback] [--yes] [--os | --os-only]" >&2; exit 2 ;;
+        --force) FORCE=1; shift ;;
+        *) echo "usage: update.sh [--to <tag> | --rollback] [--yes] [--os | --os-only] [--force]" >&2; exit 2 ;;
     esac
 done
 [ -z "$TARGET_TAG" ] || [ "$ROLLBACK" = 0 ] || { echo "update.sh: use --to or --rollback, not both" >&2; exit 2; }
@@ -257,6 +259,19 @@ else
 fi
 section_done
 
+# Nothing new since the last update that COMPLETED: stop here (no shutdown, rebuild or restart). The marker is written only at the very end, so an
+# update that was interrupted after the pull is finished by the next run instead of being skipped. --force rebuilds anyway.
+_deployed_file="${POD_STATE_DIR}/deployed-commit"
+if [ "$FORCE" = 0 ] && [ -f "$_deployed_file" ] && [ "$(cat "$_deployed_file")" = "$(git rev-parse HEAD)" ]; then
+    if [ "$OS_PATCH" = 1 ]; then
+        section "Host OS patching"
+        os_patch || true
+        section_done
+    fi
+    ok "Nothing to update: services left running on $(git log -1 --format='%h %s') (--force rebuilds anyway)"
+    exit 0
+fi
+
 # After the pull on purpose: when this script itself changed it has been restarted from the new version by now, so a new step runs on the same update.
 section "System packages"
 # Only what is MISSING is installed (one list in _os.sh); nothing is upgraded here. OS patching is --os / --os-only.
@@ -368,6 +383,18 @@ case $? in
     *)  warn "Edge mesh settings not applied: $(cat /tmp/mesh_config.out)" ;;
 esac
 rm -f /tmp/mesh_config.out
+# CRL check (EFDI_CRL_MIRRORS in compose/.env; off while it is empty): refresh the hourly fetch, then keep revocation_list in step with
+# the CRL file (zenohd does not start when the file it names is missing). Same backup-and-restore as above.
+if [ -n "$(_mesh_env EFDI_CRL_MIRRORS)" ]; then
+    "$ROOT/scripts/install-crl-fetch.sh" || warn "CRL fetch not installed (see scripts/install-crl-fetch.sh)"
+fi
+python3 "$ROOT/scripts/crl_config.py" "$ZENOH_CONFIG" > /tmp/crl_config.out 2>&1
+case $? in
+    0)  ;;
+    10) [ -n "$ACL_BACKUP" ] || ACL_BACKUP="$(sed -n 's/.*backup //p' /tmp/crl_config.out)"; ok "CRL check: $(cat /tmp/crl_config.out)" ;;
+    *)  warn "CRL check not applied: $(cat /tmp/crl_config.out)" ;;
+esac
+rm -f /tmp/crl_config.out
 restore_acl() { [ -z "$ACL_BACKUP" ] || { cat "$ACL_BACKUP" > "$ZENOH_CONFIG"; warn "Router did not start with the patched ACL — the previous config was put back"; }; }
 info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then
@@ -390,7 +417,7 @@ section "Router session check"
 # [tcp/127.0.0.1:7448]"). Open a real session the way a service does; if that fails, restart the router and the services once so an
 # update never ends with every feed dark.
 router_session_ok() {
-    PYTHONPATH="$ROOT/compose:$ROOT/compose/control" timeout 20 "$PYTHON" -c \
+    PYTHONPATH="$ROOT/transformer:$ROOT/transformer/control:$ROOT/compose:$ROOT/compose/control" timeout 20 "$PYTHON" -c \
         'from protocols.gateway import open_session; open_session().close()' >/dev/null 2>&1
 }
 router_ok=0
@@ -423,6 +450,7 @@ if [ "$OS_PATCH" = 1 ]; then
     section_done
 fi
 
+git rev-parse HEAD > "${POD_STATE_DIR}/deployed-commit"    # what the next run compares against (see "Nothing to update" above)
 echo -e "\n${G}${_SECTION_RULE}${NC}"
 echo -e "${G}${BOLD}  EFDI-EDGE UPDATE COMPLETED SUCCESSFULLY${NC}"
 echo -e "${G}${_SECTION_RULE}${NC}\n"
