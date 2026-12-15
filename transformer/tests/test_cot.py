@@ -46,6 +46,6 @@ def test_sniff_recognises_a_cot_event_only():
 
 
 def test_the_route_reads_cot_from_a_peer_and_names_the_key_by_domain():
-    import json
-    route = json.loads((pathlib.Path(cot.__file__).with_name("cot.route.json")).read_text())
+    from translator import engine
+    route = engine.load_routes()["cot"]
     assert route["protocol"] == "protocols.vendors.tak.cot" and "{domain}/cot/{affiliation}/{entity}" in route["output"]

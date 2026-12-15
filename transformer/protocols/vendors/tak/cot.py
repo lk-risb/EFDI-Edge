@@ -7,10 +7,15 @@ chat are not. The frame is parsed without resolving entities or DTDs. A frame th
 it cannot come back as a second object. `normalize` is also what the TAK bridge uses for its own inbound feed.
 
 `sniff(data, key, route)` says whether a payload is a CoT event, so the relay can start the route for a peer that sends CoT.
+
+`split_frames(buffer)` takes whole events off a byte stream (TAK Server's stream, a sensor's TCP stream, a datagram with several events).
+`new_decoder(options)`: with the `sensor` option (route `cot-in`, CoT straight from a sensor) the origin is the sensor's name and goes in front of
+every uid, so two sensors that number their tracks alike never share a marker.
 """
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import time
@@ -22,6 +27,8 @@ from defusedxml.common import DefusedXmlException
 
 DEFAULT_DOMAIN = "air"
 _COT_ROOT = re.compile(rb"\s*(<\?xml[^>]*\?>\s*)?<event[\s>]")
+MAX_EVENT_BYTES = 4 * 1024 * 1024                            # a stream with no </event> this long is not CoT: drop it rather than grow
+UNNAMED_SENSOR = "cot-in"                                    # what a sensor with no allow-list name is called: never its address
 
 
 def _base(source: str, uid: str, **fields) -> dict[str, object]:
@@ -293,3 +300,51 @@ def decode(data: bytes, origin: str = "") -> list:
 def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
     """The bytes as this protocol's route reads them when `data` is a CoT event (root element event), else None."""
     return data if _COT_ROOT.match(data[:512]) else None
+
+
+def split_frames(buffer: bytearray) -> list[bytes]:
+    """Whole <event>...</event> frames off the front of a CoT stream buffer, each exactly as received (an XML prolog between events is dropped)."""
+    frames = []
+    while True:
+        start = buffer.find(b"<event")
+        if start < 0:
+            del buffer[:-64]                         # keep a tail that may hold the start of "<event"
+            return frames
+        end = buffer.find(b"</event>", start)
+        if end < 0:
+            del buffer[:start]
+            if len(buffer) > MAX_EVENT_BYTES:
+                del buffer[:]
+            return frames
+        stop = end + len(b"</event>")
+        frames.append(bytes(buffer[start:stop]))
+        del buffer[:stop]
+
+
+def _is_address(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
+class _Decoder:
+    """A route's decoder. Without options it is `decode`. With `sensor` the origin names the sensor (the listener's allow-list name, or the
+    key segment): `_src` is `cot:<name>` and the uid is `<name>-<uid>`. An address is never put in a record: an unnamed sensor is UNNAMED_SENSOR."""
+
+    def __init__(self, options: dict) -> None:
+        self.sensor = str(options.get("sensor", "")).lower() in ("1", "true", "yes")
+
+    def decode(self, data: bytes, origin: str = "") -> list:
+        if not self.sensor:
+            return decode(data, origin)
+        name = origin if origin and not _is_address(origin) else UNNAMED_SENSOR
+        out = decode(data, "cot:" + name)
+        for record, _hints in out:
+            record["uid"] = "{}-{}".format(name, record["uid"])
+        return out
+
+
+def new_decoder(options: dict) -> _Decoder:
+    return _Decoder(options)

@@ -52,13 +52,15 @@ def known_gateways(path: str | None = None) -> list[dict]:
 SIGNERS = set(BASE_SIGNERS) | {g["name"] for g in known_gateways()}
 
 
-GATEWAY_SUFFIX = "-gateway"      # layer naming of certificate names; only the CA can issue one
+# A gateway's certificate name is its host name, gateway<N> (user, 2026-12-14; until then any name ending in -gateway). Only the CA can issue
+# one, and a gateway's other certificates (gateway<N>-router1, gateway<N>-policy1) never match.
+GATEWAY_NAME = re.compile(r"^gateway[0-9]+$")
 
 
 def signers_for(envelope) -> set[str]:
-    """Who this router obeys for this message: the installed names, the gateways it was told about, and ANY certificate whose name ends in
-    -gateway. The last rule is what keeps a router from being locked out when every old gateway is lost and a new one is stood up: the new one
-    needs only a -gateway certificate from the same CA, not a name this router has seen before. The chain to the CA root, the signature, the
+    """Who this router obeys for this message: the installed names, the gateways it was told about, and ANY certificate named gateway<N>.
+    The last rule is what keeps a router from being locked out when every old gateway is lost and a new one is stood up: the new one needs
+    only a gateway<N> certificate from the same CA, not a name this router has seen before. The chain to the CA root, the signature, the
     target and the freshness are still checked by verify()."""
     names = set(SIGNERS)
     try:
@@ -67,7 +69,7 @@ def signers_for(envelope) -> set[str]:
         from cryptography import x509
         from cryptography.x509.oid import NameOID
         leaf = x509.load_pem_x509_certificates(envelope["chain"].encode())[0]
-        names |= {str(a.value) for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if str(a.value).lower().endswith(GATEWAY_SUFFIX)}
+        names |= {str(a.value) for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if GATEWAY_NAME.fullmatch(str(a.value).lower())}
     except Exception:  # noqa: BLE001 - an unreadable message is refused by verify() with its own reason
         pass
     return names

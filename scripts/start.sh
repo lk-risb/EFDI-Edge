@@ -13,7 +13,7 @@ _b="$(dirname "${BASH_SOURCE[0]}")/_banner.sh"
 [[ -f "$_b" ]] && { . "$_b"; os_banner; }
 
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
 COMPOSE_DIR="$SCRIPT_DIR/compose"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
 VENV="$COMPOSE_DIR/venv"
@@ -58,7 +58,7 @@ export POD_STATE_DIR="${POD_STATE_DIR:-$SCRIPT_DIR/compose/state}"
 # Host-launched bridges read the same prefix state file the admin writes.
 export NAMESPACE_PREFIX_FILE="${POD_STATE_DIR}/namespace-prefix"
 export DATA_NAMESPACE_PREFIX_FILE="${POD_STATE_DIR}/data-topic-prefix"
-export PYTHONPATH="$COMPOSE_DIR:$COMPOSE_DIR/control${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$COMPOSE_DIR/../transformer:$COMPOSE_DIR/../transformer/control:$COMPOSE_DIR/generated:$COMPOSE_DIR/generated/protocols:$COMPOSE_DIR:$COMPOSE_DIR/control${PYTHONPATH:+:$PYTHONPATH}"   # transformer/: the program shared with the gateway and partners
 LOG_DIR="$POD_STATE_DIR/logs"
 PID_DIR="$POD_STATE_DIR/.pids"
 . "$SCRIPT_DIR/scripts/_zenoh.sh"
@@ -205,17 +205,30 @@ svc_hint() {
     esac
 }
 
+# Canonical form of an absolute path (symlinks resolved, the file need not exist); anything else unchanged. Process paths are
+# compared in this form: a service started before the install folder moved keeps the old path in its command line, and the old
+# path is a symlink to the new one (gateway4, 2026-12-10: /home/gateway4/efdi-router -> /gateway). An exact string match took
+# such a process for a stranger, so start.sh launched a second copy of every service and stop.sh could not stop the first.
+_canon() {
+    if [[ "$1" == /* ]]; then realpath -m -- "$1"; else printf '%s\n' "$1"; fi
+}
+
 is_bridge_pid() {
-    local pid="$1" expected_script="${2:-}" arg
+    local pid="$1" expected_script="${2:-}" arg compose script_dir want_compose="" want_root=""
     [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && [[ -r "/proc/$pid/cmdline" ]] || return 1
+    compose=$(_canon "$COMPOSE_DIR"); script_dir=$(_canon "${SCRIPT_DIR:-}")
+    # The expected path goes through the same _canon: a transformer route runs compose/../transformer/main.py, which is outside
+    # compose/ once resolved (and the venv python3 resolves to /usr/bin), so both compose/ and transformer/ count as ours.
+    [[ -n "$expected_script" ]] && { want_compose=$(_canon "$COMPOSE_DIR/$expected_script"); want_root=$(_canon "${SCRIPT_DIR:-}/$expected_script"); }
     local efdi_process=1
     while IFS= read -r -d '' arg; do
+        arg=$(_canon "$arg")
         if [[ -n "$expected_script" ]]; then
-            [[ "$arg" == "$COMPOSE_DIR/$expected_script" || "$arg" == "$SCRIPT_DIR/$expected_script" ]] && return 0
-        elif [[ "$arg" == "$COMPOSE_DIR/"* ]]; then
+            [[ "$arg" == "$want_compose" || "$arg" == "$want_root" ]] && return 0
+        elif [[ "$arg" == "$compose/"* || "$arg" == "$script_dir/transformer/"* ]]; then
             return 0
         fi
-        [[ "$arg" == "$COMPOSE_DIR/"* ]] && efdi_process=0
+        [[ "$arg" == "$compose/"* || "$arg" == "$script_dir/transformer/"* ]] && efdi_process=0
     done < "/proc/$pid/cmdline"
     # A service's implementation may change during an upgrade (for example, a
     # service's script moving between layers/ and bridges/). Treat
@@ -487,7 +500,7 @@ launch() {
             EFDI_PROTOC_PYTHON="$PYTHON" "$SCRIPT_DIR/scripts/generate-protobuf.sh" >/dev/null
             for category in $(printf '%s' "${EDGE_TRANSLATE_CATEGORIES:-34,48}" | tr ',' ' '); do
                 [[ "$category" =~ ^[0-9]+$ ]] || continue
-                _start "edge-translate-cat${category}" translator/main.py "cat${category}@zenoh"
+                _start "edge-translate-cat${category}" ../transformer/main.py "cat${category}@zenoh"
             done
             ;;
 

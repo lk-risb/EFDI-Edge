@@ -1,7 +1,10 @@
-# zenoh 1.10.2-pq: the ONE router image of EFDI (swarm, RouterIN, RouterOUT and the gateway; registry name efdi-zenoh-router).
+# zenoh 1.10.2-pq-crl: the ONE router image of EFDI (swarm, RouterIN, RouterOUT, the gateway and the edges; registry name
+# efdi-zenoh-router, tag 1.10.2-pq-crl = upstream 1.10.2 + post-quantum key exchange + CRL check; 1.10.2-pq had no CRL check).
 # zenohd 1.10.2 on Debian 13, built from the upstream tag plus patches/: the rustls aws-lc-rs provider, so every TLS and QUIC
 # link offers hybrid post-quantum key exchange (X25519MLKEM768, SecP256r1MLKEM768) and still falls back to X25519 with a stock zenohd
-# (Edge 1.9.0 and the peers' routers); and the TLS/QUIC accept loops no longer pause on one failed handshake. The tag's
+# (Edge 1.9.0 and the peers' routers); the TLS/QUIC accept loops no longer pause on one failed handshake; and
+# `transport.link.tls.revocation_list` (a PEM file of CRLs) refuses a revoked certificate (leaf or node CA) on every TLS and QUIC link,
+# listen and connect (zenohd-revocation-1.10.2.patch; an issuer without a CRL in the file is accepted). The tag's
 # toolchain is used (rust-toolchain.toml: 1.97.1); cargo runs one job per CPU (router VMs build it on the VM: 4 GB, not measured lower).
 # The storage_manager plugin is built in the same cargo run (a plugin loads only
 # when its rustc, zenoh version and features match zenohd's) and sits in /usr/lib (= /lib, in the gateway's search_dirs); the swarm
@@ -9,7 +12,7 @@
 # Runs as uid 10001: key files must be readable by it. No nc in the image: probe a port with bash (</dev/tcp/127.0.0.1/<port>).
 # Set EFDI_ZENOH_KX_PQ_ONLY=true only when every peer of this router runs a patched zenohd: it refuses classical peers on every link.
 # The source is the GitHub tag archive, pinned by SHA-256 (its tree is the one of commit cc839802639e3b7ebea50990f7a819fe8990b0fe).
-# Byte-identical copies: EFDI-RouterIN and EFDI-RouterOUT docker/zenoh/, EFDI-Gateway compose/zenoh-router/.
+# Byte-identical copies: EFDI-RouterIN and EFDI-RouterOUT docker/zenoh/, EFDI-Gateway and EFDI-Edge compose/zenoh-router/.
 FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*
 ARG ZENOH_TAG=1.10.2

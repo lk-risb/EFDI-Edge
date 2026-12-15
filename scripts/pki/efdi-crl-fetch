@@ -1,0 +1,64 @@
+#!/bin/sh
+# efdi-crl-fetch <out.pem> <root.pem> <container-regex> "<ca names>" <mirror-url>...
+# Keeps <out.pem> = the CRL of every node CA and of the root (PEM, one block each): the file zenohd reads as
+# transport.link.tls.revocation_list (needs zenohd-revocation-1.10.2.patch). Run hourly by a systemd timer. The CRL script of the
+# EFDI Zenoh routers (RouterIN, RouterOUT, the gateway; the swarms do not use it yet). Byte-identical in EFDI-RouterIN and
+# EFDI-RouterOUT (files/) and EFDI-Gateway (scripts/pki/). For each CA name (ca2 ca3 ca4) the mirrors are tried in order: <mirror>/certs/<name>.crt must verify
+# against <root.pem>, and <mirror>/crl/<name>.crl must verify against that certificate (DER, as the pkiN hosts serve them); a name
+# written root:<name> is the root's own CRL and verifies against <root.pem>. The first mirror that passes wins. A CA whose every mirror fails keeps its last good CRL, so a cut-off site keeps checking against what it had (the monitor
+# alerts on CRL expiry). Any node CA renews any router: a revocation must be made on every node CA (guide 2.7.5).
+# The routers whose container name matches <container-regex> restart only when the set of revoked serials changes: the CAs re-issue
+# their CRLs on a schedule, and a restart drops every link of that router for about 10 s.
+set -eu
+[ $# -ge 5 ] || { echo "usage: $0 <out.pem> <root.pem> <container-regex> \"<ca names>\" <mirror-url>..." >&2; exit 2; }
+out=$1 root=$2 match=$3 names=$4
+shift 4
+state=${EFDI_CRL_STATE:-/var/lib/efdi-crl}
+mkdir -p "$state" "$(dirname "$out")"
+tmp=$(mktemp -d)
+trap 'rm -r "$tmp"' EXIT
+fetch() {   # fetch <name> <issuer.pem or empty> <mirror>: empty = <name>.crt from the mirror, checked against <root.pem>
+    issuer=$2
+    if [ -z "$issuer" ]; then
+        curl -fsS --connect-timeout 5 --max-time 15 -o "$tmp/$1.crt" "$3/certs/$1.crt" &&
+        openssl x509 -inform DER -in "$tmp/$1.crt" -out "$tmp/$1.pem" 2>/dev/null &&
+        openssl verify -CAfile "$root" "$tmp/$1.pem" >/dev/null 2>&1 || return 1
+        issuer=$tmp/$1.pem
+    fi
+    curl -fsS --connect-timeout 5 --max-time 15 -o "$tmp/$1.crl" "$3/crl/$1.crl" &&
+    openssl crl -inform DER -in "$tmp/$1.crl" -CAfile "$issuer" -noout -verify 2>/dev/null &&
+    openssl crl -inform DER -in "$tmp/$1.crl" -out "$state/$1.crl.new" 2>/dev/null
+}
+for entry in $names; do
+    name=${entry#root:}
+    issuer=
+    [ "$name" = "$entry" ] || issuer=$root
+    for mirror in "$@"; do
+        if fetch "$name" "$issuer" "$mirror"; then
+            mv "$state/$name.crl.new" "$state/$name.crl.pem"
+            break
+        fi
+        echo "CRL of $name from $mirror: not fetched or not verified, trying the next mirror" >&2
+    done
+done
+: > "$tmp/all.pem"
+for entry in $names; do
+    name=${entry#root:}
+    if [ -f "$state/$name.crl.pem" ]; then cat "$state/$name.crl.pem" >> "$tmp/all.pem"; else echo "no CRL of $name yet" >&2; fi
+done
+[ -s "$tmp/all.pem" ] || { echo "no CRL of any CA: $out not written" >&2; exit 1; }
+if ! cmp -s "$tmp/all.pem" "$out"; then
+    install -m 644 "$tmp/all.pem" "$out.new" && mv "$out.new" "$out"
+fi
+revoked=$(for entry in $names; do
+    name=${entry#root:}
+    [ -f "$state/$name.crl.pem" ] || continue
+    echo "$name: $(openssl crl -in "$state/$name.crl.pem" -noout -text | sed -n 's/^ *Serial Number: *//p' | sort | tr '\n' ' ')"
+done | sha256sum | cut -d' ' -f1)
+before=$(cat "$state/revoked.sha256" 2>/dev/null || true)
+[ "$revoked" = "$before" ] && exit 0
+echo "$revoked" > "$state/revoked.sha256"
+[ -n "$before" ] || exit 0   # first run: the playbook starts the routers after this
+for c in $(docker ps --format '{{.Names}}' | grep -E "$match" || true); do
+    docker restart "$c" >/dev/null && echo "revoked serials changed: restarted $c"
+done

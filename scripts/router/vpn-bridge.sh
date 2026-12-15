@@ -27,7 +27,7 @@
 #   VPN_XAUTH_USER     XAuth user name (IKEv1 dial-up as FortiClient does it; untested here)
 #   VPN_PROPOSALS, VPN_ESP   IKE and ESP proposals (default aes256-sha256-modp2048 and aes256-sha256)
 #   VPN_PUBLISH        NetBird-side services the remote end may start connections to: [tcp:|udp:]<tunnel port>=<NetBird address>:<port>,
-#                      comma-separated (default: none), e.g. 8443=100.64.10.6:443 ; the remote end reaches them at the tunnel's virtual IP
+#                      comma-separated (default: none), e.g. 8443=100.127.5.6:443 ; the remote end reaches them at the tunnel's virtual IP
 #   VPN_NETBIRD_IF     the router's NetBird interface (default wt0)
 #   VPN_SNAT=0         do not source-NAT: the remote side must then have a return route to the networks in VPN_LOCAL_NETS
 #   VPN_DIR            where the config lives (default: next to Docker's data directory, e.g. the eMMC)
@@ -195,7 +195,7 @@ for e in $(echo "$VPN_PUBLISH" | tr ',' ' '); do
     case "$e" in tcp:*|udp:*) e="${e#*:}" ;; esac
     case "$e" in
         [0-9]*=[0-9]*.[0-9]*.[0-9]*.[0-9]*:[0-9]*) ;;
-        *) die "'$e' is not <port>=<address>:<port> (for example 8443=100.64.10.6:443)" ;;
+        *) die "'$e' is not <port>=<address>:<port> (for example 8443=100.127.5.6:443)" ;;
     esac
     case "$e" in *[!0-9.:=]*) die "'$e' is not <port>=<address>:<port>" ;; esac
 done

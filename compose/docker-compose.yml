@@ -15,12 +15,12 @@
 
 services:
   zenoh-router:
-    # zenoh 1.10.2-pq: the one EFDI router image (Debian 13, zenohd 1.10.2 + patches/: hybrid PQ key exchange; storage_manager plugin
+    # zenoh 1.10.2-pq-crl: the one EFDI router image (Debian 13, zenohd 1.10.2 + patches/: hybrid PQ key exchange; storage_manager plugin
     # built with it). compose/zenoh-router/Dockerfile is byte-identical to EFDI-Gateway compose/zenoh-router/ and EFDI-RouterIN/OUT
-    # docker/zenoh/. Registry copies: git.example.org/efdi/efdi-zenoh-router:1.10.2-pq, ghcr.io/lk-risb/efdi-zenoh-router:1.10.2-pq
+    # docker/zenoh/. Registry copies: registry.example.org/efdi/efdi-zenoh-router:1.10.2-pq-crl, ghcr.io/lk-risb/efdi-zenoh-router:1.10.2-pq-crl
     # (set EFDI_ZENOH_ROUTER_TAG to one to pull instead of build).
     build: ./zenoh-router
-    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq}
+    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq-crl}
     container_name: efdi-edge-zenoh-router
     # uid 10001 with gid 10001: the router's files are group 10001 (scripts/update.sh, request-cert.sh).
     user: "10001:10001"

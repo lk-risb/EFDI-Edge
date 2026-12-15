@@ -232,46 +232,74 @@ class RouteRunner:
             sub.undeclare()
 
 
-def peer_allowed(peer: str, rules: list[str]) -> bool:
-    """A listener accepts loopback only, unless rules (addresses or CIDR networks) are given."""
+def _peer_rule(rule: str) -> tuple[str, str]:
+    """(name, address or network) of one allow-list entry: `192.0.2.10`, `192.0.2.0/24`, or with a name, `sensor-a=192.0.2.10`."""
+    name, _, network = rule.rpartition("=")
+    return name.strip(), network.strip()
+
+
+def _peer_match(peer: str, rules: list[str]):
+    """The first allow-list entry (name, network) that holds the address, else None."""
     import ipaddress
-    if not rules:
-        return peer in {"127.0.0.1", "::1"}
-    address = ipaddress.ip_address(peer)
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return None
     for rule in rules:
+        name, network = _peer_rule(rule)
         try:
-            if address in ipaddress.ip_network(rule, strict=False):
-                return True
+            if address in ipaddress.ip_network(network, strict=False):
+                return name, network
         except ValueError:
             continue
-    return False
+    return None
+
+
+def peer_allowed(peer: str, rules: list[str]) -> bool:
+    """A listener accepts loopback only, unless rules (addresses or CIDR networks, each optionally `name=`) are given."""
+    if not rules:
+        return peer in {"127.0.0.1", "::1"}
+    return _peer_match(peer, rules) is not None
+
+
+def peer_name(peer: str, rules: list[str]) -> str:
+    """What the protocol is told a socket sample came from: the name of the allow-list entry that holds the address (`name=address`), else
+    the address. A name keeps addresses out of the records and lets release rules and visibility lists name the sensor."""
+    match = _peer_match(peer, rules)
+    return match[0] if match and match[0] else peer
 
 
 class TcpSource:
     """A route fed from a socket instead of a Zenoh key: `tcp_connect` dials a source and reconnects (and sends the decoder's `keepalive()` every
-    `keepalive_s` seconds when the source spec asks for it), `tcp_listen` accepts sources that dial in (allowed peers only) and may answer them
-    (`reply` outputs), `udp_listen` takes datagrams (one datagram is one message). Bytes go through the same framing, decoder, stages and outputs
-    as the Zenoh source."""
+    `keepalive_s` seconds when the source spec asks for it), `tcp_listen` accepts sources that dial in (allowed peers only, each served in its
+    own thread, at most MAX_PEERS at once) and may answer them (`reply` outputs), `udp_listen` takes datagrams (one datagram is one message).
+    Bytes go through the same framing, decoder, stages and outputs as the Zenoh source. A peer's allow-list name, when it has one, is the
+    origin the protocol sees (`peer_name`)."""
 
     RECONNECT_S = 5
+    MAX_PEERS = 32                                           # sensors one listener serves at once; more are turned away
 
     def __init__(self, session, name: str, route: dict, root: str, io: dict, kind: str) -> None:
+        import threading
         self.session, self.name, self.route, self.root, self.io, self.kind = session, name, route, root, io, kind
         self.spec = route["sources"][kind]
         self.protocol = importlib.import_module(route["protocol"])
         self.message = message_class(route) if "message" in route else None
         self.stages, self.stage_subs = make_stages(route.get("stages", []), root, session, io["subscribe"])
         self.transforms = make_transforms(route.get("transforms", []), root, session)
-        self.timeout = float(os.environ.get(self.spec.get("timeout_env", ""), "") or 60)
+        self.timeout = float(os.environ.get(self.spec.get("timeout_env", ""), "") or self.spec.get("timeout", 60))
+        self.lock = threading.Lock()                         # the stages and transforms are shared by every connection's thread
+        self.peers, self.peers_lock = 0, threading.Lock()
         new_decoder(route, self.protocol)                    # a route whose options are refused fails here, at start, not on every connection
 
     def port(self) -> int:
         return int(os.environ.get(self.spec.get("port_env", ""), "") or self.spec.get("port", 0))
 
     def handle(self, decoder, buffer: bytearray, data: bytes, origin: str, reply) -> None:
-        for frame in frames_of(self.route, self.protocol, buffer, data, decoder, carry=self.kind != "udp_listen"):
-            for topic, record, spec in process(self.route, origin, frame, self.root, self.stages, decoder, specs=True, transforms=self.transforms):
-                publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame, reply=reply)
+        with self.lock:
+            for frame in frames_of(self.route, self.protocol, buffer, data, decoder, carry=self.kind != "udp_listen"):
+                for topic, record, spec in process(self.route, origin, frame, self.root, self.stages, decoder, specs=True, transforms=self.transforms):
+                    publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame, reply=reply)
 
     def feed(self, sock, origin: str, reply) -> None:
         import threading
@@ -311,7 +339,7 @@ class TcpSource:
             if not ((self.spec.get("open") and not rules) or peer_allowed(address[0], rules)):
                 continue
             try:
-                self.handle(decoder, bytearray(), data, address[0], None)
+                self.handle(decoder, bytearray(), data, peer_name(address[0], rules), None)
             except Exception as exc:  # noqa: BLE001 — one bad datagram must not stop the listener
                 print("{} error from {}: {}".format(self.name, address[0], exc), flush=True)
 
@@ -342,6 +370,7 @@ class TcpSource:
         server.bind((bind, self.port()))
         server.listen(16)
         print("{}: listening on {}:{}".format(self.name, bind, self.port()), flush=True)
+        import threading
         while True:
             conn, address = server.accept()
             peer = address[0]
@@ -349,14 +378,27 @@ class TcpSource:
                 print("{}: rejected unapproved peer {}".format(self.name, peer), flush=True)
                 conn.close()
                 continue
-            print("{}: connected from {}".format(self.name, peer), flush=True)
-            conn.settimeout(self.timeout)
-            try:
-                self.feed(conn, peer, conn.sendall if self.spec.get("reply") else None)
-            except (EOFError, OSError, TimeoutError, ValueError) as exc:
-                print("{}: peer {} disconnected: {}".format(self.name, peer, exc), flush=True)
-            finally:
+            with self.peers_lock:
+                full = self.peers >= self.MAX_PEERS
+                self.peers += 0 if full else 1
+            if full:
+                print("{}: turned away {}: {} peers already connected".format(self.name, peer, self.MAX_PEERS), flush=True)
                 conn.close()
+                continue
+            threading.Thread(target=self.serve, args=(conn, peer, peer_name(peer, rules)), name="{}-{}".format(self.name, peer), daemon=True).start()
+
+    def serve(self, conn, peer: str, origin: str) -> None:
+        """One accepted connection, in its own thread, until the peer hangs up or goes quiet for the timeout."""
+        print("{}: connected from {}{}".format(self.name, peer, "" if origin == peer else " (" + origin + ")"), flush=True)
+        try:
+            conn.settimeout(self.timeout)
+            self.feed(conn, origin, conn.sendall if self.spec.get("reply") else None)
+        except (EOFError, OSError, TimeoutError, ValueError) as exc:
+            print("{}: peer {} disconnected: {}".format(self.name, peer, exc), flush=True)
+        finally:
+            conn.close()
+            with self.peers_lock:
+                self.peers -= 1
 
 
 def source_kind(route: dict) -> str:

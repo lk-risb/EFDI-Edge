@@ -64,7 +64,8 @@ else
     # --color=no: a host that forces colour (PY_COLORS/FORCE_COLOR) put codes before SKIPPED, the grep below found nothing, and with
     # pipefail the script ended right there with no message (seen on the gateway, 2026-11-30). The `|| true` keeps the listing from
     # deciding the exit in any case.
-    EFDI_E2E=1 "$py" -m pytest tests -q -rs --color=no -p no:cacheprovider >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
+    test_dirs=(tests); [ -d transformer/tests ] && test_dirs+=(transformer/tests)      # transformer/: the program shared with partners, with its own tests
+    EFDI_E2E=1 "$py" -m pytest "${test_dirs[@]}" -q -rs --color=no -p no:cacheprovider >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
     if grep -qE '[0-9]+ skipped' "$out"; then { grep -E 'SKIPPED' "$out" || true; } | head -n 15 >&2; rm -f "$out"; die "tests were skipped: a skipped test is not a pass (reasons above)"; fi
 fi
 rm -f "$out"

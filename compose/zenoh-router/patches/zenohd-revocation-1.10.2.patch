@@ -1,0 +1,376 @@
+diff --git a/commons/zenoh-config/src/lib.rs b/commons/zenoh-config/src/lib.rs
+index 302932b..f0ca77f 100644
+--- a/commons/zenoh-config/src/lib.rs
++++ b/commons/zenoh-config/src/lib.rs
+@@ -789,6 +789,8 @@ validated_struct::validator! {
+                     connect_certificate: Option<String>,
+                     verify_name_on_connect: Option<bool>,
+                     close_link_on_expiration: Option<bool>,
++                    /// EFDI: PEM file with one or more certificate revocation lists (see link-commons tls.rs).
++                    revocation_list: Option<String>,
+                     /// Configure TCP write buffer size
+                     pub so_sndbuf: Option<u32>,
+                     /// Configure TCP read buffer size
+diff --git a/io/zenoh-link-commons/src/quic/utils.rs b/io/zenoh-link-commons/src/quic/utils.rs
+index 42ddc4e..94c2f93 100644
+--- a/io/zenoh-link-commons/src/quic/utils.rs
++++ b/io/zenoh-link-commons/src/quic/utils.rs
+@@ -23,8 +23,7 @@ use std::{
+ use quinn::{crypto::rustls::HandshakeData, TransportConfig};
+ use rustls::{
+     crypto::CryptoProvider,
+-    pki_types::{CertificateDer, PrivateKeyDer, TrustAnchor},
+-    server::WebPkiClientVerifier,
++    pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer, TrustAnchor},
+     version::TLS13,
+     ClientConfig, RootCertStore, ServerConfig,
+ };
+@@ -44,7 +43,7 @@ use crate::{
+         plaintext::{SkipServerVerification, SELF_SIGNED_CERT},
+         unicast::MultiStreamConfig,
+     },
+-    tls::{config::*, WebPkiVerifierAnyServerName},
++    tls::{client_cert_verifier, config::*, server_cert_verifier, WebPkiVerifierAnyServerName},
+     ConfigurationInspector, LinkAuthId,
+ };
+ 
+@@ -180,6 +179,10 @@ impl ConfigurationInspector<ZenohConfig> for TlsConfigurator {
+             false => ps.push((TLS_CLOSE_LINK_ON_EXPIRATION, "false")),
+         }
+ 
++        if let Some(crl) = c.revocation_list() {
++            ps.push((TLS_REVOCATION_LIST_FILE, crl));
++        }
++
+         Ok(parameters::from_iter(ps.drain(..)))
+     }
+ }
+@@ -276,7 +279,10 @@ impl TlsServerConfig {
+                 || Err(zerror!("Missing root certificates while mTLS is enabled.")),
+                 Ok,
+             )?;
+-            let client_auth = WebPkiClientVerifier::builder(root_cert_store.into()).build()?;
++            let client_auth = client_cert_verifier(
++                root_cert_store,
++                load_crls(config.get(TLS_REVOCATION_LIST_FILE))?,
++            )?;
+             ServerConfig::builder_with_protocol_versions(&[&TLS13])
+                 .with_client_cert_verifier(client_auth)
+                 .with_single_cert(certs, keys.remove(0))
+@@ -407,6 +413,7 @@ impl TlsClientConfig {
+             root_cert_store.extend(custom_root_cert.roots);
+         }
+ 
++        let crls = load_crls(config.get(TLS_REVOCATION_LIST_FILE))?;
+         let cc = if tls_client_server_auth {
+             tracing::debug!("Loading client authentication key and certificate...");
+             let tls_client_private_key = TlsClientConfig::load_tls_private_key(config).await?;
+@@ -445,30 +452,40 @@ impl TlsClientConfig {
+             let builder = ClientConfig::builder_with_protocol_versions(&[&TLS13]);
+ 
+             if tls_server_name_verification {
+-                builder
+-                    .with_root_certificates(root_cert_store)
++                // EFDI: unchanged without CRLs (exactly as 1.10.2-pq); with CRLs the same webpki check plus revocation
++                (if crls.is_empty() {
++                    builder.with_root_certificates(root_cert_store)
++                } else {
++                    builder.with_webpki_verifier(server_cert_verifier(root_cert_store, crls)?)
++                })
+                     .with_client_auth_cert(certs, keys.remove(0))
+             } else {
+                 builder
+                     .dangerous()
+-                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new(
++                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new_with_crls(
+                         root_cert_store,
+-                    )))
++                        crls,
++                    )?))
+                     .with_client_auth_cert(certs, keys.remove(0))
+             }
+             .map_err(|e| zerror!("Bad certificate/key: {}", e))?
+         } else {
+             let builder = ClientConfig::builder();
+             if tls_server_name_verification {
+-                builder
+-                    .with_root_certificates(root_cert_store)
++                // EFDI: unchanged without CRLs (exactly as 1.10.2-pq); with CRLs the same webpki check plus revocation
++                (if crls.is_empty() {
++                    builder.with_root_certificates(root_cert_store)
++                } else {
++                    builder.with_webpki_verifier(server_cert_verifier(root_cert_store, crls)?)
++                })
+                     .with_no_client_auth()
+             } else {
+                 builder
+                     .dangerous()
+-                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new(
++                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new_with_crls(
+                         root_cert_store,
+-                    )))
++                        crls,
++                    )?))
+                     .with_no_client_auth()
+             }
+         };
+@@ -574,6 +591,24 @@ async fn load_tls_certificate(
+     Err(zerror!("Missing tls certificates.").into())
+ }
+ 
++/// EFDI: the CRLs in `revocation_list_file` (PEM, one or more); none when the key is not set. A file that cannot be read or
++/// holds no CRL is an error, so a broken revocation setup never passes silently.
++fn load_crls(path: Option<&str>) -> ZResult<Vec<CertificateRevocationListDer<'static>>> {
++    let Some(path) = path else {
++        return Ok(Vec::new());
++    };
++    let file =
++        File::open(path).map_err(|e| zerror!("Invalid revocation list file {}: {}", path, e))?;
++    let crls: Vec<CertificateRevocationListDer<'static>> =
++        rustls_pemfile::crls(&mut BufReader::new(file))
++            .collect::<Result<_, _>>()
++            .map_err(|e| zerror!("Error reading revocation list {}: {}", path, e))?;
++    if crls.is_empty() {
++        bail!("No CRL found in revocation list file {}", path);
++    }
++    Ok(crls)
++}
++
+ fn load_trust_anchors(config: &Config<'_>) -> ZResult<Option<RootCertStore>> {
+     let mut root_cert_store = RootCertStore::empty();
+     if let Some(value) = config.get(TLS_ROOT_CA_CERTIFICATE_RAW) {
+diff --git a/io/zenoh-link-commons/src/tls.rs b/io/zenoh-link-commons/src/tls.rs
+index b01abdb..ae6071f 100644
+--- a/io/zenoh-link-commons/src/tls.rs
++++ b/io/zenoh-link-commons/src/tls.rs
+@@ -6,7 +6,7 @@ use rustls::{
+         verify_server_cert_signed_by_trust_anchor,
+     },
+     crypto::{verify_tls12_signature, verify_tls13_signature},
+-    pki_types::{CertificateDer, ServerName, UnixTime},
++    pki_types::{CertificateDer, CertificateRevocationListDer, ServerName, UnixTime},
+     server::ParsedCertificate,
+     RootCertStore,
+ };
+@@ -42,6 +42,9 @@ pub mod config {
+     pub const TLS_CLOSE_LINK_ON_EXPIRATION: &str = "close_link_on_expiration";
+     pub const TLS_CLOSE_LINK_ON_EXPIRATION_DEFAULT: bool = false;
+ 
++    /// EFDI: PEM file with one or more certificate revocation lists (CRLs).
++    pub const TLS_REVOCATION_LIST_FILE: &str = "revocation_list_file";
++
+     /// The time duration in milliseconds to wait for the TLS handshake to complete.
+     pub const TLS_HANDSHAKE_TIMEOUT_MS: &str = "tls_handshake_timeout_ms";
+     pub const TLS_HANDSHAKE_TIMEOUT_MS_DEFAULT: u64 = 10_000;
+@@ -59,6 +62,16 @@ impl ServerCertVerifier for WebPkiVerifierAnyServerName {
+         _ocsp_response: &[u8],
+         now: UnixTime,
+     ) -> Result<ServerCertVerified, rustls::Error> {
++        if let Some(v) = &self.crl_verifier {
++            // EFDI: chain and revocation first (WebPkiServerVerifier checks the name last); any server name stays accepted
++            return match v.verify_server_cert(end_entity, intermediates, _server_name, _ocsp_response, now) {
++                Err(rustls::Error::InvalidCertificate(
++                    rustls::CertificateError::NotValidForName
++                    | rustls::CertificateError::NotValidForNameContext { .. },
++                )) => Ok(ServerCertVerified::assertion()),
++                r => r,
++            };
++        }
+         let cert = ParsedCertificate::try_from(end_entity)?;
+         verify_server_cert_signed_by_trust_anchor(
+             &cert,
+@@ -110,6 +123,7 @@ impl ServerCertVerifier for WebPkiVerifierAnyServerName {
+ #[derive(Debug)]
+ pub struct WebPkiVerifierAnyServerName {
+     roots: RootCertStore,
++    crl_verifier: Option<std::sync::Arc<rustls::client::WebPkiServerVerifier>>,
+ }
+ 
+ #[allow(unreachable_pub)]
+@@ -118,8 +132,55 @@ impl WebPkiVerifierAnyServerName {
+     ///
+     /// `roots` is the set of trust anchors to trust for issuing server certs.
+     pub fn new(roots: RootCertStore) -> Self {
+-        Self { roots }
++        Self {
++            roots,
++            crl_verifier: None,
++        }
+     }
++
++    /// EFDI: as `new`, and a revoked certificate of the chain is refused when `crls` is not empty.
++    pub fn new_with_crls(
++        roots: RootCertStore,
++        crls: Vec<CertificateRevocationListDer<'static>>,
++    ) -> Result<Self, rustls::client::VerifierBuilderError> {
++        if crls.is_empty() {
++            return Ok(Self::new(roots));
++        }
++        let crl_verifier = Some(server_cert_verifier(roots.clone(), crls)?);
++        Ok(Self { roots, crl_verifier })
++    }
++}
++
++/// EFDI: the mTLS client-certificate verifier. With CRLs, every certificate of the chain whose issuer has a CRL in the file is
++/// checked (a revoked leaf or a revoked node CA is refused); a certificate whose issuer has no CRL in the file (a partner CA) is
++/// accepted, and a CRL past its next update still counts (a cut-off site keeps working; the monitor alerts on CRL expiry).
++/// A CRL with an issuing distribution point covers only certificates without a CRL distribution point or with the same one.
++pub fn client_cert_verifier(
++    roots: RootCertStore,
++    crls: Vec<CertificateRevocationListDer<'static>>,
++) -> Result<
++    std::sync::Arc<dyn rustls::server::danger::ClientCertVerifier>,
++    rustls::server::VerifierBuilderError,
++> {
++    let builder = rustls::server::WebPkiClientVerifier::builder(roots.into());
++    if crls.is_empty() {
++        return builder.build();
++    }
++    builder
++        .with_crls(crls)
++        .allow_unknown_revocation_status()
++        .build()
++}
++
++/// EFDI: the server-certificate verifier, with the same revocation policy as `client_cert_verifier`.
++pub fn server_cert_verifier(
++    roots: RootCertStore,
++    crls: Vec<CertificateRevocationListDer<'static>>,
++) -> Result<std::sync::Arc<rustls::client::WebPkiServerVerifier>, rustls::client::VerifierBuilderError> {
++    rustls::client::WebPkiServerVerifier::builder(roots.into())
++        .with_crls(crls)
++        .allow_unknown_revocation_status()
++        .build()
+ }
+ 
+ pub mod expiration {
+diff --git a/io/zenoh-links/zenoh-link-tls/src/utils.rs b/io/zenoh-links/zenoh-link-tls/src/utils.rs
+index e09d456..8c8fc3b 100644
+--- a/io/zenoh-links/zenoh-link-tls/src/utils.rs
++++ b/io/zenoh-links/zenoh-link-tls/src/utils.rs
+@@ -22,8 +22,7 @@ use std::{
+ };
+ 
+ use rustls::{
+-    pki_types::{CertificateDer, PrivateKeyDer, TrustAnchor},
+-    server::WebPkiClientVerifier,
++    pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer, TrustAnchor},
+     version::TLS13,
+     ClientConfig, RootCertStore, ServerConfig,
+ };
+@@ -35,8 +34,9 @@ use zenoh_link_commons::{
+     parse_dscp,
+     tcp::TcpSocketConfig,
+     tls::{
++        client_cert_verifier,
+         config::{self, *},
+-        WebPkiVerifierAnyServerName,
++        server_cert_verifier, WebPkiVerifierAnyServerName,
+     },
+     ConfigurationInspector, BIND_INTERFACE, BIND_SOCKET, TCP_SO_RCV_BUF, TCP_SO_SND_BUF,
+ };
+@@ -156,6 +156,10 @@ impl ConfigurationInspector<ZenohConfig> for TlsConfigurator {
+             false => ps.push((TLS_CLOSE_LINK_ON_EXPIRATION, "false")),
+         }
+ 
++        if let Some(crl) = c.revocation_list() {
++            ps.push((TLS_REVOCATION_LIST_FILE, crl));
++        }
++
+         let rx_buffer_size;
+         if let Some(size) = c.so_rcvbuf() {
+             rx_buffer_size = size.to_string();
+@@ -240,7 +244,10 @@ impl<'a> TlsServerConfig<'a> {
+                 || Err(zerror!("Missing root certificates while mTLS is enabled.")),
+                 Ok,
+             )?;
+-            let client_auth = WebPkiClientVerifier::builder(root_cert_store.into()).build()?;
++            let client_auth = client_cert_verifier(
++                root_cert_store,
++                load_crls(config.get(TLS_REVOCATION_LIST_FILE))?,
++            )?;
+             ServerConfig::builder_with_protocol_versions(&[&TLS13])
+                 .with_client_cert_verifier(client_auth)
+                 .with_single_cert(certs, keys.remove(0))
+@@ -367,6 +374,7 @@ impl<'a> TlsClientConfig<'a> {
+             // when there are multiple quic links, and all but the first execution will fail.
+             .ok();
+ 
++        let crls = load_crls(config.get(TLS_REVOCATION_LIST_FILE))?;
+         let cc = if tls_client_server_auth {
+             tracing::debug!("Loading client authentication key and certificate...");
+             let tls_client_private_key = TlsClientConfig::load_tls_private_key(config).await?;
+@@ -405,30 +413,40 @@ impl<'a> TlsClientConfig<'a> {
+             let builder = ClientConfig::builder_with_protocol_versions(&[&TLS13]);
+ 
+             if tls_server_name_verification {
+-                builder
+-                    .with_root_certificates(root_cert_store)
++                // EFDI: unchanged without CRLs (exactly as 1.10.2-pq); with CRLs the same webpki check plus revocation
++                (if crls.is_empty() {
++                    builder.with_root_certificates(root_cert_store)
++                } else {
++                    builder.with_webpki_verifier(server_cert_verifier(root_cert_store, crls)?)
++                })
+                     .with_client_auth_cert(certs, keys.remove(0))
+             } else {
+                 builder
+                     .dangerous()
+-                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new(
++                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new_with_crls(
+                         root_cert_store,
+-                    )))
++                        crls,
++                    )?))
+                     .with_client_auth_cert(certs, keys.remove(0))
+             }
+             .map_err(|e| zerror!("Bad certificate/key: {}", e))?
+         } else {
+             let builder = ClientConfig::builder();
+             if tls_server_name_verification {
+-                builder
+-                    .with_root_certificates(root_cert_store)
++                // EFDI: unchanged without CRLs (exactly as 1.10.2-pq); with CRLs the same webpki check plus revocation
++                (if crls.is_empty() {
++                    builder.with_root_certificates(root_cert_store)
++                } else {
++                    builder.with_webpki_verifier(server_cert_verifier(root_cert_store, crls)?)
++                })
+                     .with_no_client_auth()
+             } else {
+                 builder
+                     .dangerous()
+-                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new(
++                    .with_custom_certificate_verifier(Arc::new(WebPkiVerifierAnyServerName::new_with_crls(
+                         root_cert_store,
+-                    )))
++                        crls,
++                    )?))
+                     .with_no_client_auth()
+             }
+         };
+@@ -554,6 +572,24 @@ async fn load_tls_certificate(
+     Err(zerror!("Missing tls certificates.").into())
+ }
+ 
++/// EFDI: the CRLs in `revocation_list_file` (PEM, one or more); none when the key is not set. A file that cannot be read or
++/// holds no CRL is an error, so a broken revocation setup never passes silently.
++fn load_crls(path: Option<&str>) -> ZResult<Vec<CertificateRevocationListDer<'static>>> {
++    let Some(path) = path else {
++        return Ok(Vec::new());
++    };
++    let file =
++        File::open(path).map_err(|e| zerror!("Invalid revocation list file {}: {}", path, e))?;
++    let crls: Vec<CertificateRevocationListDer<'static>> =
++        rustls_pemfile::crls(&mut BufReader::new(file))
++            .collect::<Result<_, _>>()
++            .map_err(|e| zerror!("Error reading revocation list {}: {}", path, e))?;
++    if crls.is_empty() {
++        bail!("No CRL found in revocation list file {}", path);
++    }
++    Ok(crls)
++}
++
+ fn load_trust_anchors(config: &Config<'_>) -> ZResult<Option<RootCertStore>> {
+     let mut root_cert_store = RootCertStore::empty();
+     if let Some(value) = config.get(TLS_ROOT_CA_CERTIFICATE_RAW) {

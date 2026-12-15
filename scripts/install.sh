@@ -20,8 +20,8 @@ set -euo pipefail
 # with `set -u` that turns every usage below into a hard crash.
 USER="${USER:-$(whoami)}"
 
-REPO_URL="${EFDI_REPO_URL:-https://git.example.org/user/EFDI-Edge.git}"
-INSTALL_DIR="${INSTALL_DIR:-$HOME/efdi-edge}"
+REPO_URL="${EFDI_REPO_URL:-https://github.com/lk-risb/EFDI-Edge.git}"
+INSTALL_DIR="${INSTALL_DIR:-/edge}"   # named after the role (user, 2026-12-10: /gateway, /edge, /router)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd || echo "$PWD")"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
 COMPOSE_FILE="$SCRIPT_DIR/compose/docker-compose.yml"
@@ -64,6 +64,8 @@ if [ ! -f "$COMPOSE_FILE" ]; then
         echo "git is required to install EFDI-Edge and could not be auto-installed (no apt or dnf found)." >&2
         exit 1
     }
+    # a top-level folder needs root once; it then belongs to the installing (service) user
+    [ -d "$INSTALL_DIR" ] || sudo install -d -o "$USER" -g "$(id -gn)" -m 755 "$INSTALL_DIR"
     if [ -d "$INSTALL_DIR/.git" ]; then
         git -C "$INSTALL_DIR" pull --ff-only
     else
@@ -527,6 +529,13 @@ python3 "$SCRIPT_DIR/scripts/mesh_config.py" "${POD_STATE_DIR}/zenoh/config.json
     --peers "$(env_value EDGE_MESH_PEERS)" --keys "$(env_value EDGE_MESH_KEYS)" --state "${POD_STATE_DIR}/mesh.json" --upstream "$(env_value EDGE_MESH_UPSTREAM)" >/dev/null \
     || [ $? -eq 10 ] || warn "Edge mesh settings were not applied (see scripts/mesh_config.py)"
 ok "Zenoh config written: ${POD_STATE_DIR}/zenoh/config.json5 (mTLS, connects to ${ZENOH_FABRIC_ENDPOINT})"
+# CRL check (EFDI_CRL_MIRRORS in compose/.env; off while it is empty): the first fetch now, then revocation_list while a CRL file exists
+# (zenohd does not start when the file it names is missing). update.sh repeats both for routers installed before this.
+if [ -n "${EFDI_CRL_MIRRORS:-}$(env_value EFDI_CRL_MIRRORS)" ]; then
+    "$SCRIPT_DIR/scripts/install-crl-fetch.sh" || warn "CRL fetch not installed (see scripts/install-crl-fetch.sh)"
+fi
+python3 "$SCRIPT_DIR/scripts/crl_config.py" "${POD_STATE_DIR}/zenoh/config.json5" >/dev/null \
+    || [ $? -eq 10 ] || warn "revocation_list not set in the router config (see scripts/crl_config.py)"
 section_done
 
 # ── Local control agent secret ────────────────────────────────────────────────

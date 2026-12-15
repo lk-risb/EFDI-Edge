@@ -4,7 +4,7 @@
 # there is one place to change them. Needs sudo and internet; on a host without either it says so and leaves the tools alone.
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
 DOCKERFILE="$ROOT/docker/pod/Dockerfile"
 SUDO=""
 [[ "$(id -u)" -eq 0 ]] || SUDO="sudo -n"

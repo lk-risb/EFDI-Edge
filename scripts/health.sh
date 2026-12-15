@@ -5,7 +5,7 @@
 # infra-only equivalent.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
 ENV_FILE="$ROOT/compose/.env"
 COMPOSE_FILE="$ROOT/compose/docker-compose.yml"
 PYTHON="$ROOT/compose/venv/bin/python3"
@@ -27,7 +27,7 @@ _HEALTH_FAILED=0
 
 info "Python compile checks"
 mapfile -t python_files < <(
-    find "$ROOT/compose/control" "$ROOT/compose/protocols" -type f -name '*.py' -print | sort
+    find "$ROOT/compose/control" "$ROOT/compose/protocols" "$ROOT/transformer" -type f -name '*.py' -not -path '*/__pycache__/*' -print | sort
 )
 if "$PYTHON" -m py_compile "${python_files[@]}"; then
     ok "Python modules compile"

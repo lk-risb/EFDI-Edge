@@ -9,12 +9,12 @@ uv tool install ansible-core            # or: pipx install ansible-core
 cp inventory/hosts.example.yml inventory/hosts.yml           # one line per router; names end in -edge
 cp inventory/group_vars/edges/vault.example.yml inventory/group_vars/edges/vault.yml
 ```
-Fill in `vault.yml` (NetBird setup key, a read-only Forgejo token), then `ansible-vault encrypt inventory/group_vars/edges/vault.yml`. Check the two lines marked "check" in `inventory/group_vars/edges/main.yml` (gateway WebUI URL, NetBird management URL).
+Fill in `vault.yml` (NetBird setup key, a read-only Forgejo token), then `ansible-vault encrypt inventory/group_vars/edges/vault.yml`. Put your site's values (gateway WebUI URL and fabric endpoint, step-ca URL and root fingerprint, NetBird management URL, repository URL) in `inventory/group_vars/edges/site.yml`: Ansible reads it after `main.yml`, whose values are neutral defaults.
 
 ## For each batch of routers
 1. **Tokens (the CA holder, on `ca1`).** Put the batch's names in a file, then:
    ```bash
-   scripts/pki/make-fleet-tokens.sh https://ca1.example.org:9000 3bc3e1825c3cd9b8c8687afe04ccb6c73271121ff8223d5e4dc9fa4b5d07b305 names.txt > tokens.yml
+   scripts/pki/make-fleet-tokens.sh https://ca1.example.org:9000 '<root CA fingerprint>' names.txt > tokens.yml
    ```
    It asks the provisioner password once (hidden). Paste the `vault_step_tokens:` block into `vault.yml`, re-encrypt. Tokens last about 5 minutes and work once, so do step 2 straight after, and make them **per batch**, not for the whole fleet. `EFDI_TOKEN_TTL=30m` before the script asks for a longer life: the step CLI supports it, but I have **not** verified that step-ca accepts a long-lived token, so test one router and see how long its token really stays valid before relying on it.
 2. **Run.**

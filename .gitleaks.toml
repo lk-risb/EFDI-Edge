@@ -29,3 +29,9 @@ paths = ['''tests/test_fetch_deploy_credentials\.py''']
 description = "route files name environment variables, they do not hold keys"
 paths = ['''.*\.route\.json$''']
 regexes = ['''"key_source_env":\s*"[A-Z0-9_]+"''']
+
+# Upstream Zenoh PR 2910 copied byte for byte (identical in EFDI-Gateway and EFDI-RouterIN/OUT docker/zenoh/patches/): its test code embeds
+# zenoh's own throwaway self-signed `localhost` certificate and key, never used by a router here.
+[[allowlists]]
+description = "zenoh's own throwaway localhost test key inside an upstream patch"
+paths = ['''compose/zenoh-router/patches/upstream-2910-tls-stream-mutex-1\.10\.2\.patch''']

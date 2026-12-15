@@ -11,6 +11,8 @@ STUBS = 'ok(){ echo "OK $*"; }; warn(){ echo "WARN $*"; }; spin_start(){ :; }; s
 
 
 def _run(script, tmp_path, path_extra=""):
+    if not (tmp_path / "sudo").exists():           # never the real sudo: its secure_path skips the fakes and ran a real apt upgrade on a gateway once
+        _fake(tmp_path, "sudo", 'echo "sudo refused in tests: $*" >&2; exit 1')
     return subprocess.run(["bash", "-c", STUBS + ". {}/scripts/_os.sh\n{}".format(ROOT, script)], capture_output=True, text=True,
                           env={"PATH": str(tmp_path) + ":" + "/usr/bin:/bin", "EFDI_APT_PACKAGES": "pkg-one pkg-two", "HOME": str(tmp_path)})
 
@@ -23,6 +25,7 @@ def _fake(tmp_path, name, body):
 
 def test_a_failing_apt_only_warns_and_the_script_goes_on(tmp_path):
     _fake(tmp_path, "apt-get", "exit 100")
+    _fake(tmp_path, "id", "echo 0")                 # as root, so the fake apt-get is the one that runs
     out = _run("os_patch; echo rc=$?", tmp_path)
     assert "WARN OS patching failed" in out.stdout and "rc=1" in out.stdout
 
