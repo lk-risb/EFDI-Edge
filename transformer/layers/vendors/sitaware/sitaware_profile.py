@@ -21,7 +21,9 @@ PROFILES = {
     },
     "6.22": {
         "SITAWARE_TAK_INDIVIDUAL_SCHEME": "app06",      # untested guess; "2525d" is the other candidate; "app6d" drew a ? on 6.21
-        "SITAWARE_TAK_USERS_NVG": "true",
+        # blank, as 6.21: with an FFI or NFFI feed configured the TAK users go only that way, never also in the NVG feed (they were
+        # drawn twice on the 6.22 HQ, 2026-12-16); the FFI layer carries the APP-6(D) person symbol
+        "SITAWARE_TAK_USERS_NVG": "",
     },
 }
 
