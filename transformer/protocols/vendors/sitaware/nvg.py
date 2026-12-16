@@ -318,6 +318,7 @@ def parse_nvg(body: bytes, source: str, now: float | None = None,
             tracks.append({"_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": uid, "type": "nvg_mark", "sidc": "",
                            "callsign": (_own_label(element) or _standard_name(element) or "SitaWare point")[:80],
                            "lat_deg": round(lat, 6), "lon_deg": round(lon, 6),
+                           "shape_stroke": _IDENTITY_STROKE.get(_topic_sidc(code).upper()[1:2], "#FFFF00"),   # affiliation colour
                            "stale_s": SHAPE_STALE_S})
             continue
         track = {

@@ -1762,6 +1762,13 @@ def track_to_cot(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> st
         icon_b64 = _COT_ICON_B64.get(cot_type)
         if icon_b64:
             ET.SubElement(detail, "usericon", {"b64image": icon_b64})
+    if track.get("type") in ("nvg_text", "nvg_mark"):
+        # A bare b-m-p-s-m drew as iTAK's default yellow spot icon (2026-12-16). Name the spot-map icon: a text is a label with no
+        # icon (ATAK's "Label" spot), a tactical point a dot in its affiliation colour.
+        argb = -1 if track["type"] == "nvg_text" else _overlay_style(track)[0]
+        icon = "LABEL" if track["type"] == "nvg_text" else str(argb)
+        ET.SubElement(detail, "usericon", {"iconsetpath": "COT_MAPPING_SPOTMAP/b-m-p-s-m/" + icon})
+        ET.SubElement(detail, "color", {"argb": str(argb)})
     ET.SubElement(detail, "contact", {"callsign": cs})
     spd_cot = _speed_ms(track)
     crs_cot = _course(track)
@@ -1853,11 +1860,11 @@ def _terminal_view(key: str) -> str:
 
 def _track_stale_s(track: dict, default: float) -> float:
     """A publisher may ask for a longer stale time for something it re-sends rarely (zones,
-    unit markers); anything not a number between 1 s and 1 h is ignored."""
+    unit markers, border lines re-sent every 30 min); anything not a number between 1 s and 3 h is ignored."""
     try:
         wanted = float(track.get("stale_s"))
     except (TypeError, ValueError):
         return default
-    return wanted if math.isfinite(wanted) and 1 <= wanted <= 3600 else default
+    return wanted if math.isfinite(wanted) and 1 <= wanted <= 10800 else default
 
 
