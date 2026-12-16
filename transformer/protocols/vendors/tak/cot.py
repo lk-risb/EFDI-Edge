@@ -162,10 +162,21 @@ def _entity_from_cot(domain: str, cot_type: str, detail: dict[str, object]) -> s
             return "uav"
         return "aircraft"
     if domain == "land":
+        # what TAK says the thing is: a device (phone, drone tablet, WinTAK laptop) is an "eud" unless its role or own type says HQ or
+        # vehicle; a placed marker goes by its type (2525B: G-U-H HQ component, G-E-V vehicle, G-E-S sensor, G-E equipment, G-I installation)
+        parts = cot_upper.split("-")
+        if parts[2:5] == ["G", "U", "H"] or str(detail.get("tak_role") or "").strip().lower() == "hq":
+            return "hq"
         if "-E-V" in cot_upper or "VEHICLE" in json.dumps(detail).upper():
             return "vehicle"
+        if any(detail.get(key) for key in ("tak_platform", "tak_device", "tak_team", "tak_role")):
+            return "eud"
         if "-E-S" in cot_upper or "SENSOR" in json.dumps(detail).upper():
             return "sensor"
+        if parts[2:4] == ["G", "E"]:
+            return "equipment"
+        if parts[2:4] == ["G", "I"]:
+            return "installation"
         return "unit"
     if domain == "sea":
         return "vessel"
