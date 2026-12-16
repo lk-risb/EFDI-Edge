@@ -50,7 +50,6 @@ from layers.vendors.tak.tak_layer import (
 )
 from namespace_prefix import topic_root
 from protocols.vendors.random import edge_raw
-from layers.vendors.sitaware import sitaware_profile
 from layers.vendors.tak import radar_marker
 from protocols.vendors.random import ground_unit
 from protocols.vendors.random.airframe import is_rotorcraft, military_role
@@ -126,19 +125,9 @@ def _resolve_sidc(resolver, track: dict) -> str:
 # including a bare topic with no view suffix, is the flat JSON payload.
 _NON_JSON_VIEWS = frozenset({"sapient", "proto", "raw", "asterix"})
 
-# The NVG scheme tag of the APP-6D dismounted-individual symbols of TAK clients. SitaWare 6.21 drew "app6d:" as a "?", so it is off until a
-# scheme it draws is found: set SITAWARE_TAK_INDIVIDUAL_SCHEME (candidates to measure on 6.22: app06, 2525d) to send the 20-digit SIDC under that tag; empty
-# draws a TAK client as a unit frame with the Team/Crew echelon.
-_INDIVIDUAL_SCHEME = sitaware_profile.setting("SITAWARE_TAK_INDIVIDUAL_SCHEME").lower()
-
-
 def _friendly_unit_sidc(track: dict) -> str:
-    """NFFI units keep the unspecified frame. A TAK client is drawn as the APP-6D dismounted individual (a person icon) with the entity of
-    its role (medic, RTO, sniper, forward observer) or type. Any other TAK marker is a unit frame with the Team/Crew echelon (A) and the
-    function of its type when ground_unit knows one."""
-    if _INDIVIDUAL_SCHEME and track.get("_ingress") == "tak_server" and ground_unit.is_tak_client(track):
-        # a TAK client (it reports its device) is one person: the APP-6D dismounted individual, numeric SIDC
-        return ground_unit.tak_individual_sidc(track.get("cot_type"), track.get("tak_role"))
+    """NFFI units keep the unspecified frame. A TAK marker is a unit frame with the Team/Crew echelon (A) and the function of its type when
+    ground_unit knows one. (A TAK user never reaches this feed: force tracking goes to SitaWare through NFFI/FFI only, _left_out_of_nvg.)"""
     if track.get("_ingress") == "tak_server":
         fallback = "UCI---" if ground_unit.is_tak_client(track) else "U-----"       # a user is infantry (as in the NFFI feed), a marker is a plain unit
         return "SFGP{}*{}***".format(ground_unit.tak_function(track.get("cot_type"), track.get("tak_role")) or fallback,
@@ -200,6 +189,16 @@ _TOPIC_SIDC = {
     "land/**/hostile/unit/**":       _ground_unit_sidc("H"),   # DeepState units etc.: combat unit, function from its name
     "land/**/neutral/unit/**":       "SNGPU-----*****",
     "land/**/unknown/unit/**":       _ground_unit_sidc("U"),
+    # TAK's own things by what TAK says they are (cot.py _entity_from_cot): a device is drawn like a TAK user, an HQ as the 2525B HQ
+    # component (UH), equipment and installations with their own frame
+    "land/**/friendly/eud/**":       _friendly_unit_sidc,
+    "land/**/hostile/eud/**":        _ground_unit_sidc("H"),
+    "land/**/neutral/eud/**":        "SNGPU-----*****",
+    "land/**/unknown/eud/**":        _ground_unit_sidc("U"),
+    **{"land/**/{}/{}/**".format(side, entity): "S{}GP{}*****".format(side[0].upper(), code)
+       for side in ("friendly", "hostile", "neutral", "unknown")
+       for entity, code in (("hq", "UH----"), ("vehicle", "EV----"), ("sensor", "ES----"), ("equipment", "E-----"),
+                            ("installation", "I-----"))},
     # NFFI's friendly/unit entity, routed off "land" by its unitSymbol SIDC's
     # Battle Dimension (see nffi.py's OUTPUT_TOPICS). Air/Sea/Space have no
     # Unit/Equipment/Installation split in the standard the way Ground does
@@ -213,6 +212,7 @@ _TOPIC_SIDC = {
     "land/**/unknown/vehicle/**":    "SUGPEV----*****",
     "land/**/unknown/person/**":     "SUGPUCI---*****",
     "land/**/unknown/sensor/**":     "SUGPES----*****",
+    "land/**/unknown/overlay/**":    "SUGP------*****",  # a drawing from the other C2: drawn by its geometry, never as a symbol
     "land/**/neutral/zone/**":       "SNGPES----*****",
     # a strike (dronestrikemap_bridge.py, geoconfirmed_bridge.py), side = the striker: Stability Operations (coding scheme O),
     # Violent Activities, Explosion (2525C list; SitaWare drew the former S?GPIE---- as an unknown "?")
@@ -820,7 +820,7 @@ def track_to_nvg_item(
 
     point_attrs = {
         "uri":    "urn:efdi:" + urllib.parse.quote(uid, safe="-._~"),
-        "symbol": ((_INDIVIDUAL_SCHEME or "app06") if sidc.isdigit() else symbol_scheme) + ":" + sidc,   # a 20-digit SIDC is APP-6D
+        "symbol": ("app06" if sidc.isdigit() else symbol_scheme) + ":" + sidc,   # a 20-digit SIDC is APP-6D
         "label":  label,
         "modifiers": _nvg_modifiers(track, label),
         "x":      str(round(lon, 6)),
@@ -958,6 +958,7 @@ _TOPIC_STALE_S = {
     "env/weather/station/**": 7200.0,
     "land/**/neutral/radar/**": RADAR_STALE_S,
     "land/**/friendly/radar/**": RADAR_STALE_S,
+    "land/**/unknown/overlay/**": 120.0,     # a TAK drawing is re-sent every 30 s (TAK_INGEST_REPUBLISH_S) and asks for a day
 }
 _HQ_SYMBOL_SCHEME = "2525b"
 _ACCESS_LOG_INTERVAL_S = 60.0
@@ -1141,19 +1142,11 @@ class NVGFeedCache:
         return body, count
 
 
-# Two ways to put a TAK user into SitaWare force tracking. NFFI (nffi_layer.py) is the one SitaWare 6.21 accepts: it draws the user from
-# a 15-character letter SIDC. The NVG feed here can carry the APP-6D dismounted individual (SITAWARE_TAK_INDIVIDUAL_SCHEME) for a
-# SitaWare that draws it, 6.22 or later perhaps. SITAWARE_TAK_USERS_NVG=true|false chooses whether this feed draws the TAK users; unset,
-# it draws them unless the NFFI or FFI feed is configured (NFFI_LAYER_* or FFI_LAYER_CONNECT / FFI_LAYER_PORT), so a user is not drawn twice.
-_NFFI_ON = any(os.environ.get(key, "").strip() for key in ("NFFI_LAYER_CONNECT", "NFFI_LAYER_PORT", "FFI_LAYER_CONNECT", "FFI_LAYER_PORT"))
-_TAK_USERS_NVG = (sitaware_profile.setting("SITAWARE_TAK_USERS_NVG").lower() in ("1", "true", "yes", "on")
-                  if sitaware_profile.setting("SITAWARE_TAK_USERS_NVG") else not _NFFI_ON)
-
-
+# Force tracking reaches SitaWare only through NFFI/FFI (nffi_layer.py, ffi_layer.py), never through this NVG feed, so a TAK user is never
+# drawn twice or on two layers (user, 2026-12-16). The NVG route for TAK users was removed, not switched off: on SitaWare 6.22 its APP-6D
+# person symbol drew a "?" under the "app06" tag (measured 2026-12-16; 6.21 drew "app6d" as "?" too), and there is no setting to bring it back.
 def _left_out_of_nvg(track: dict) -> bool:
-    """A TAK client (ground_unit.is_tak_client, the same test as the NFFI and FFI layers) when the NVG
-    feed is not to draw the TAK users."""
-    return (not _TAK_USERS_NVG and track.get("_ingress") == "tak_server"
-            and ground_unit.is_tak_client(track))
+    """A TAK client (ground_unit.is_tak_client, the same test as the NFFI and FFI layers): force tracking, never in the NVG feed."""
+    return track.get("_ingress") == "tak_server" and ground_unit.is_tak_client(track)
 
 

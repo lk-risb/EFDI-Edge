@@ -114,17 +114,103 @@ def _shape_track(element, kind: str, source: str, namespace: str, now: float) ->
 
 
 def _round_track(element, kind: str, source: str, namespace: str, now: float) -> dict | None:
-    """A track for an NVG circle (cx, cy, r in metres) or ellipse (cx, cy, rx, ry, rotation): a closed ring, because not every C2
+    """A track for an NVG arc (an open line), circle (cx, cy, r in metres) or ellipse (cx, cy, rx, ry, rotation): a closed ring, because not every C2
     draws a circle (TAK's drawing-tool polygon is what WinTAK draws reliably)."""
-    from protocols.vendors.random.shapes import ellipse_ring
+    from protocols.vendors.random.shapes import ellipse_arc, ellipse_ring
     cx, cy = _finite(element.get("cx")), _finite(element.get("cy"))
+    if kind == "arc":                       # an open line along part of an ellipse (SitaWare's drawn line)
+        values = [_finite(element.get(key)) for key in ("rx", "ry", "startangle", "endangle")]
+        line = ellipse_arc(cx, cy, values[0], values[1], _finite(element.get("rotation")) or 0.0, values[2], values[3]) \
+            if None not in (cx, cy, *values) else None
+        return None if line is None else _overlay(element, {"type": "LineString", "coordinates": line}, source, namespace, now)
+    if kind == "arcband":                   # a ring sector between minr and maxr
+        from protocols.vendors.random.shapes import band_ring
+        values = [_finite(element.get(key)) for key in ("maxr", "startangle", "endangle")]
+        ring = band_ring(cx, cy, _finite(element.get("minr")) or 0.0, values[0], values[1], values[2]) \
+            if None not in (cx, cy, *values) else None
+        return None if ring is None else _overlay(element, {"type": "Polygon", "coordinates": [ring]}, source, namespace, now)
     if kind == "circle":
         semi_major = semi_minor = _finite(element.get("r"))
         rotation = 0.0
     else:
-        semi_major, semi_minor, rotation = _finite(element.get("rx")), _finite(element.get("ry")), _finite(element.get("rotation")) or 0.0
+        # as for its arc: SitaWare's ry lies along the rotation bearing and rx across it
+        semi_major, semi_minor, rotation = _finite(element.get("ry")), _finite(element.get("rx")), _finite(element.get("rotation")) or 0.0
     ring = ellipse_ring(cx, cy, semi_major, semi_minor, rotation) if None not in (cx, cy, semi_major, semi_minor) else None
     return None if ring is None else _overlay(element, {"type": "Polygon", "coordinates": [ring]}, source, namespace, now)
+
+
+_SHAPE_WORD = {"circle": "circle", "ellipse": "ellipse"}
+
+
+def _shape_name(element, polygon: bool) -> str:
+    """What a C2 shows as the shape's name: its NVG label, else the title in its metadata, else the kind of shape. Never the object URI
+    (SitaWare's is an internal id such as systematic:default:<uuid>#<uuid>; it stays only in the uid)."""
+    title = next((child.text for child in element.iter() if _local(child.tag) == "title" and (child.text or "").strip()), "")
+    word = _SHAPE_WORD.get(_local(element.tag), "area" if polygon else "line")
+    return (_own_label(element) or title.strip() or _standard_name(element) or "SitaWare " + word)[:80]
+
+
+def _standard_name(element) -> str:
+    """The APP-6(D) name of a control measure (symbol set 25) from its entity code: "Fix", "Target Reference Point"; "" otherwise."""
+    from protocols.vendors.sitaware.app6d_control_measures import NAMES
+    code = element.get("symbol", "").split(":", 1)[-1].strip()
+    return NAMES.get(code[10:16], "") if len(code) >= 20 and code.isdigit() and code[4:6] == "25" else ""
+
+
+def _is_control_measure(code: str) -> bool:
+    """An APP-6(D) control measure (symbol set 25) or a 2525B/C tactical graphic (scheme letter G): drawn, not a unit or a track."""
+    code = (code or "").strip().upper()
+    return (len(code) >= 20 and code.isdigit() and code[4:6] == "25") or (len(code) >= 10 and code[0] == "G")
+
+
+def _own_label(element) -> str:
+    """The element's label, unless SitaWare only copied its symbol code there (an unnamed tactical graphic)."""
+    label = element.get("label", "").strip()
+    return "" if label and (label == element.get("symbol", "").strip() or label.split(":", 1)[0] in ("app06", "2525b", "2525c", "2525d", "app6a", "app6b")) else label
+
+
+# The line colour of an APP-6 tactical graphic that carries no style of its own, by its standard identity (friend, hostile, neutral, other)
+_IDENTITY_STROKE = {"F": "#0080FF", "H": "#FF0000", "N": "#00A000"}
+
+
+def _graphic_track(element, source: str, namespace: str, now: float) -> dict | None:
+    """A track for an NVG multipoint: an APP-6 tactical graphic (SitaWare's Fix, Axis of Advance and the like) as its control points.
+    TAK cannot draw the graphic itself, so it is a line through those points, named after it, in its affiliation colour."""
+    points = _points(element.get("points", ""))
+    if len(points) < 2:
+        return None
+    return _overlay(element, {"type": "LineString", "coordinates": points}, source, namespace, now)
+
+
+def _corridor_track(element, source: str, namespace: str, now: float) -> dict | None:
+    """A track for an NVG corridor (a centre line and its total width in metres): its outline as a closed shape."""
+    from protocols.vendors.random.shapes import corridor_ring
+    ring = corridor_ring(_points(element.get("points", "")), _finite(element.get("width")))
+    return None if ring is None else _overlay(element, {"type": "Polygon", "coordinates": [ring]}, source, namespace, now)
+
+
+def _text_track(element, source: str, namespace: str, now: float) -> dict | None:
+    """A track for an NVG text (SitaWare's Text Area): its words at its point, drawn in TAK as a text label, not as a symbol."""
+    lon, lat = _finite(element.get("x")), _finite(element.get("y"))
+    raw_id = element.get("uri", "") or element.get("label", "")
+    words = " ".join("".join(child.itertext()) for child in element if _local(child.tag) == "content").strip()
+    words = words or element.get("label", "").strip()
+    if lon is None or lat is None or not -180 <= lon <= 180 or not -90 <= lat <= 90 or not raw_id or not words:
+        return None
+    return {"_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": "{}:{}".format(namespace, raw_id), "callsign": words[:80],
+            "type": "nvg_text", "sidc": "", "lat_deg": round(lat, 6), "lon_deg": round(lon, 6), "stale_s": SHAPE_STALE_S}
+
+
+def _drawn(root):
+    """The drawn items of an NVG document, a composite (SitaWare's Route: its line and its Start/End points) opened into its parts."""
+    for element in root:
+        if _local(element.tag) == "composite":
+            for part in element:
+                if _local(part.tag) == "point" and not part.get("symbol"):
+                    continue                    # a route's Start/End point: the line shows the route
+                yield part
+        else:
+            yield element
 
 
 def _overlay(element, geometry: dict, source: str, namespace: str, now: float) -> dict | None:
@@ -138,11 +224,17 @@ def _overlay(element, geometry: dict, source: str, namespace: str, now: float) -
     anchor = centre(geometry["coordinates"][0] if polygon else geometry["coordinates"])
     track = {
         "_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": "{}:{}".format(namespace, raw_id),
-        "callsign": element.get("label", "").strip() or raw_id, "type": "nvg_overlay", "sidc": "",
+        "callsign": _shape_name(element, polygon), "type": "nvg_overlay", "sidc": "",
         "lon_deg": round(anchor[0], 6), "lat_deg": round(anchor[1], 6), "geometry": geometry,
         "shape_style": "overlay", "stale_s": SHAPE_STALE_S,
     }
     stroke = _hex_color(css.get("stroke"))
+    if not stroke and element.get("symbol"):        # a tactical graphic with no style of its own: its affiliation colour, and the
+        stroke = _IDENTITY_STROKE.get(_topic_sidc(element.get("symbol", "").split(":", 1)[-1]).upper()[1:2], "#FFFF00")
+        if _finite(css.get("stroke-width")) is None:  # thin line SitaWare draws it with (TAK's own fallback is 2, too thick in iTAK)
+            track["shape_stroke_width"] = 1.0
+    if not stroke and not element.get("style"):      # no style and no symbol (SitaWare's Axis of Advance): SitaWare's default blue
+        stroke = _IDENTITY_STROKE["F"]
     if stroke:
         track["shape_stroke"] = stroke
     fill, fill_opacity = (_hex_color(css.get("fill")), _finite(css.get("fill-opacity"))) if polygon else (None, None)
@@ -172,23 +264,26 @@ def parse_nvg(body: bytes, source: str, now: float | None = None,
     root = SafeET.fromstring(body)
     counts = {"objects": 0, "points": 0, "shapes": 0, "echo": 0, "other_shapes": 0, "bad": 0}
     tracks: list[dict] = []
-    for element in root:
+    for element in _drawn(root):
         kind = _local(element.tag)
         if kind == "metadata":
             continue
         counts["objects"] += 1
-        if kind in ("polygon", "polyline") and shapes:
+        if kind in ("polygon", "polyline", "arrow", "text", "corridor", "multipoint") and shapes:
             if element.get("uri", "").startswith(skip_prefixes):
                 counts["echo"] += 1
                 continue
-            shape = _shape_track(element, kind, source, namespace, now)
+            shape = (_text_track(element, source, namespace, now) if kind == "text" else
+                     _corridor_track(element, source, namespace, now) if kind == "corridor" else
+                     _graphic_track(element, source, namespace, now) if kind == "multipoint" else   # an arrow is drawn as its line
+                     _shape_track(element, "polygon" if kind == "polygon" else "polyline", source, namespace, now))
             if shape is None:
                 counts["bad"] += 1
             else:
                 counts["shapes"] += 1
                 tracks.append(shape)
             continue
-        if kind in ("circle", "ellipse") and shapes:
+        if kind in ("circle", "ellipse", "arc", "arcband") and shapes:
             if element.get("uri", "").startswith(skip_prefixes):
                 counts["echo"] += 1
                 continue
@@ -219,8 +314,14 @@ def parse_nvg(body: bytes, source: str, now: float | None = None,
             counts["bad"] += 1
             continue
         uid = "{}:{}".format(namespace, raw_id)
+        if shapes and _is_control_measure(code):    # a tactical point (Coordinating Point, TRP): a named mark, not a unit
+            tracks.append({"_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": uid, "type": "nvg_mark", "sidc": "",
+                           "callsign": (_own_label(element) or _standard_name(element) or "SitaWare point")[:80],
+                           "lat_deg": round(lat, 6), "lon_deg": round(lon, 6),
+                           "stale_s": SHAPE_STALE_S})
+            continue
         track = {
-            "_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": uid, "callsign": label or raw_id,
+            "_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": uid, "callsign": _own_label(element) or raw_id,
             "lat_deg": round(lat, 6), "lon_deg": round(lon, 6), "sidc": code,
         }
         course = _finite(element.get("course"))
@@ -234,7 +335,7 @@ def parse_nvg(body: bytes, source: str, now: float | None = None,
 
 def hints_for(track: dict) -> dict:
     """What a track says about itself for the object key: domain, affiliation and entity from its symbol (an overlay is a land `overlay`)."""
-    if track.get("type") == "nvg_overlay":
+    if track.get("type") in ("nvg_overlay", "nvg_text", "nvg_mark"):
         return {"domain": "land", "affiliation": "unknown", "entity": "overlay"}
     sidc = _topic_sidc(track.get("sidc", "")).upper().replace("*", "-").replace("-", "")
     if len(sidc) < 3:

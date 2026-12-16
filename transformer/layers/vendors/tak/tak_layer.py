@@ -234,6 +234,12 @@ def _is_unfused_sensor_track(track: dict, key: str) -> bool:
 # NOTE: air/trackfusion/fused/** is caught by the broad air/** wildcards below —
 # no separate fused entries needed. They also catch SAPIENT, which
 # do not go through the radar fusion path.
+def _tak_type(default: str):
+    """The CoT type a TAK track arrived with (a-x-G-..., checked), else the default."""
+    return lambda track: (track.get("cot_type") if re.fullmatch(r"a-[fhnu]-G(-[A-Za-z0-9]+)*", str(track.get("cot_type") or ""))
+                          else default)
+
+
 _TOPIC_COT = {
     # AIR — affiliation slot drives CoT type. Covers fused tracks
     # (air/trackfusion/fused/**) + SAPIENT.
@@ -248,6 +254,11 @@ _TOPIC_COT = {
     "land/**/hostile/unit/**":   (lambda track: "a-h-G-U-C" + ground_unit.cot_suffix(track.get("arm")), LAND_STALE_S),   # DeepState units: the arm of service when known, else the generic Combat unit
     "land/**/neutral/unit/**":   ("a-n-G-U-C",   LAND_STALE_S),
     "land/**/unknown/unit/**":   ("a-u-G-U-C",   LAND_STALE_S),
+    # TAK's own things relayed to another TAK server keep the type TAK gave them (cot.py _entity_from_cot names the topic by it)
+    **{"land/**/{}/{}/**".format(side, entity): (_tak_type("a-{}-G-{}".format(side[0], code)), LAND_STALE_S)
+       for side in ("friendly", "hostile", "neutral", "unknown")
+       for entity, code in (("eud", "U-C"), ("hq", "U-H"), ("vehicle", "E-V"), ("sensor", "E-S"), ("equipment", "E"),
+                            ("installation", "I"))},
     # NFFI's friendly/unit entity, routed off "land" by its unitSymbol SIDC's
     # Battle Dimension (see nffi.py's OUTPUT_TOPICS). CoT has no Air/Sea/Space
     # equivalent of Ground's "-U-C" (Unit, Combat) — confirmed against a real
@@ -261,6 +272,9 @@ _TOPIC_COT = {
     "land/**/unknown/vehicle/**":("a-u-G-E-V",   LAND_STALE_S),
     "land/**/unknown/person/**": ("a-u-G-U-C-I", LAND_STALE_S),
     "land/**/unknown/sensor/**": ("a-u-G-E-S",   LAND_STALE_S),
+    # a drawing from the other C2 (cot.drawing from TAK, nvg.py from SitaWare): drawn as a drawing-tool shape by its geometry;
+    # TakEchoGuard keeps a TAK drawing out of the TAK it came from
+    "land/**/unknown/overlay/**": ("u-d-f",     LAND_STALE_S),
     "land/**/neutral/zone/**":   ("a-n-G-I-R",    LAND_STALE_S),
     # A place hit (dronestrikemap_bridge.py): the 2525B incident "Explosion" (SxGPIE----), which ATAK/WinTAK
     # resolve from the type's function letters like the a-n-G-E-S-E sensor above. The side is the striker's:
@@ -1458,6 +1472,9 @@ def _course(track: dict) -> float:
     return 0.0
 
 
+DELETE_STALE_S = 20.0
+
+
 def _delete_point_cot(uid: str, ts: float | None = None, link_type: str = "a-u-G") -> str:
     """Standard CoT "delete point" event (type t-x-d-d) — tells a TAK client
     to remove the marker for this uid immediately, whatever its real type
@@ -1465,16 +1482,19 @@ def _delete_point_cot(uid: str, ts: float | None = None, link_type: str = "a-u-G
     timestamp): ATAK/WinTAK act on uid+type for this specific message, which
     is why it works for a bare {"uid", "_delete": true} tombstone that never
     carries a real lat/lon at all — unlike track_to_cot(), which requires one."""
-    now = ts if ts is not None and math.isfinite(ts) else time.time()
+    # Sent now and stale 20 s later, as ATAK/iTAK send their own deletes: a delete that is already stale on arrival (stale = start, or
+    # the time of an older sample) was dropped by ATAK and iTAK, so a SitaWare drawing deleted there stayed in TAK (2026-12-16). `ts` is
+    # kept for the callers and not used.
+    now = time.time()
     uid = _cot_uid(uid)
     event = ET.Element("event", {
         "version": "2.0",
         "uid":     uid,
         "type":    "t-x-d-d",
-        "how":     "m-g",
+        "how":     "h-g-i-g-o",
         "time":    _ts(now),
         "start":   _ts(now),
-        "stale":   _ts(now),
+        "stale":   _ts(now + DELETE_STALE_S),
     })
     ET.SubElement(event, "point", {"lat": "0.0", "lon": "0.0", "hae": "0.0", "ce": "9999999.0", "le": "9999999.0"})
     detail = ET.SubElement(event, "detail")
@@ -1568,6 +1588,8 @@ def _shape_colors(track: dict) -> dict:
 
 
 def track_to_cot(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> str | None:
+    if track.get("type") in ("nvg_text", "nvg_mark"):
+        cot_type = "b-m-p-s-m"      # a SitaWare Text Area or tactical point: a TAK spot marker with its name, not a unit symbol
     lat = track.get("lat_deg")
     lon = track.get("lon_deg")
     if lat is None or lon is None:
