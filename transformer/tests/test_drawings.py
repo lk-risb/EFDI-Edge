@@ -213,7 +213,9 @@ def test_sitaware_text_arrow_arcband_and_route_reach_tak():
     tracks, counts = nvg.parse_nvg(doc, "sitaware_nvg:hq", shapes=True)
     by = {t["uid"].split(":")[-1]: t for t in tracks}
     assert counts["other_shapes"] == 0 and sorted(by) == ["a1", "b1", "r1", "t1"]          # the route's Start/End points are not markers
-    assert by["t1"]["callsign"] == "Hold here" and 'type="b-m-p-s-m"' in tak_layer.track_to_cot(by["t1"], "a-u-G-U-C")
+    text_cot = tak_layer.track_to_cot(by["t1"], "a-u-G-U-C")
+    assert by["t1"]["callsign"] == "Hold here" and 'type="b-m-p-s-m"' in text_cot
+    assert 'iconsetpath="COT_MAPPING_SPOTMAP/b-m-p-s-m/LABEL"' in text_cot                    # the words only, no icon
     band = by["b1"]["geometry"]
     assert band["type"] == "Polygon" and band["coordinates"][0][0] == band["coordinates"][0][-1]
     lats = [p[1] for p in band["coordinates"][0]]
@@ -271,7 +273,12 @@ def test_sitaware_tactical_graphics_as_exported_cross_named_and_coloured():
     assert drawn["shape_stroke_width"] == 2.0                                                  # a drawing keeps its own width
     point = by["p1"]
     assert point["type"] == "nvg_mark" and point["callsign"] == "Target Reference Point" and not point["sidc"]
-    assert 'type="b-m-p-s-m"' in tak_layer.track_to_cot(point, "a-f-G-U-C")                   # a mark, not a friendly unit
+    cot = tak_layer.track_to_cot(point, "a-f-G-U-C")
+    assert 'type="b-m-p-s-m"' in cot                                                           # a mark, not a friendly unit
+    blue = tak_layer._argb(0xFF, 0x0080FF)
+    assert point["shape_stroke"] == "#0080FF"                                                  # a dot in its affiliation colour,
+    assert 'iconsetpath="COT_MAPPING_SPOTMAP/b-m-p-s-m/{}"'.format(blue) in cot                # not iTAK's default yellow spot
+    assert '<color argb="{}"'.format(blue) in cot
     unit = nvg.parse_nvg(('<nvg xmlns="{0}"><point label="1 Coy" symbol="2525b:SFGPUCI----D---" uri="sw:u1" x="10" y="50"/></nvg>')
                          .format(NS).encode(), "sitaware_nvg:hq", shapes=True)[0][0]
     assert unit.get("type") != "nvg_mark" and unit["sidc"] == "SFGPUCI----D---"                # a unit stays a unit
