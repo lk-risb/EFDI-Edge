@@ -730,9 +730,39 @@ _NVG_COLORS = {"red": "#FF2020", "orange": "#FF8C00", "yellow": "#FFD000", "blue
 _NVG_FILL_OPACITY = {"white": "0.1", "yellow": "0.15", "orange": "0.15", "red": "0.2"}
 
 
+_HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _overlay_css(track: dict) -> str | None:
+    """The NVG style of a shape_style "overlay" track (a drawing from another C2: TAK, or a partner's NVG), in the colours it came
+    with. Strict, as tak_layer._overlay_style: a colour is #RRGGBB, an opacity 0-1, a width 1-8; anything else is left out."""
+    def number(key, low, high):
+        try:
+            value = float(track.get(key))
+        except (TypeError, ValueError):
+            return None
+        return round(value, 3) if math.isfinite(value) and low <= value <= high else None
+    stroke, fill = track.get("shape_stroke"), track.get("shape_fill")
+    parts = []
+    if isinstance(stroke, str) and _HEX_COLOR.match(stroke):
+        parts.append("stroke:{}".format(stroke.upper()))
+        for key, css, low, high in (("shape_stroke_opacity", "stroke-opacity", 0, 1), ("shape_stroke_width", "stroke-width", 1, 8)):
+            if number(key, low, high) is not None:
+                parts.append("{}:{}".format(css, number(key, low, high)))
+    if isinstance(fill, str) and _HEX_COLOR.match(fill):
+        parts.append("fill:{}".format(fill.upper()))
+        if number("shape_fill_opacity", 0, 1) is not None:
+            parts.append("fill-opacity:{}".format(number("shape_fill_opacity", 0, 1)))
+    else:
+        parts.append("fill:none")
+    return ";".join(parts) if len(parts) > 1 else None
+
+
 def _nvg_shape_style(track: dict) -> str | None:
     if os.environ.get("NVG_SHAPE_STYLE_ENABLE", "1") in {"0", "false", "no"}:
         return None
+    if track.get("shape_style") == "overlay":
+        return _overlay_css(track)
     level = str(track.get("shape_color") or "").lower()
     color = _NVG_COLORS.get(level)
     if color is None:

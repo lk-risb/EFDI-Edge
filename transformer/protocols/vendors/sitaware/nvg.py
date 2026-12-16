@@ -104,29 +104,48 @@ def _points(attr: str) -> list:
 
 def _shape_track(element, kind: str, source: str, namespace: str, now: float) -> dict | None:
     """A track for an NVG polygon or polyline: geometry and the partner's own style, no marker symbol."""
-    raw_id = element.get("uri", "") or element.get("label", "")
     points = _points(element.get("points", ""))
-    if not raw_id or len(points) < (3 if kind == "polygon" else 2):
+    if len(points) < (3 if kind == "polygon" else 2):
         return None
-    css = _css(element.get("style", ""))
     if kind == "polygon":
         ring = points + [points[0]] if points[0] != points[-1] else points
-        geometry = {"type": "Polygon", "coordinates": [ring]}
-        centre = [sum(p[0] for p in ring[:-1]) / (len(ring) - 1), sum(p[1] for p in ring[:-1]) / (len(ring) - 1)]
-        fill, fill_opacity = _hex_color(css.get("fill")), _finite(css.get("fill-opacity"))
+        return _overlay(element, {"type": "Polygon", "coordinates": [ring]}, source, namespace, now)
+    return _overlay(element, {"type": "LineString", "coordinates": points}, source, namespace, now)
+
+
+def _round_track(element, kind: str, source: str, namespace: str, now: float) -> dict | None:
+    """A track for an NVG circle (cx, cy, r in metres) or ellipse (cx, cy, rx, ry, rotation): a closed ring, because not every C2
+    draws a circle (TAK's drawing-tool polygon is what WinTAK draws reliably)."""
+    from protocols.vendors.random.shapes import ellipse_ring
+    cx, cy = _finite(element.get("cx")), _finite(element.get("cy"))
+    if kind == "circle":
+        semi_major = semi_minor = _finite(element.get("r"))
+        rotation = 0.0
     else:
-        geometry = {"type": "LineString", "coordinates": points}
-        centre = points[len(points) // 2]
-        fill, fill_opacity = None, None
+        semi_major, semi_minor, rotation = _finite(element.get("rx")), _finite(element.get("ry")), _finite(element.get("rotation")) or 0.0
+    ring = ellipse_ring(cx, cy, semi_major, semi_minor, rotation) if None not in (cx, cy, semi_major, semi_minor) else None
+    return None if ring is None else _overlay(element, {"type": "Polygon", "coordinates": [ring]}, source, namespace, now)
+
+
+def _overlay(element, geometry: dict, source: str, namespace: str, now: float) -> dict | None:
+    """The overlay track of one drawn NVG shape: its geometry and the partner's own stroke and fill (a line has no fill)."""
+    from protocols.vendors.random.shapes import centre
+    raw_id = element.get("uri", "") or element.get("label", "")
+    if not raw_id:
+        return None
+    css = _css(element.get("style", ""))
+    polygon = geometry["type"] == "Polygon"
+    anchor = centre(geometry["coordinates"][0] if polygon else geometry["coordinates"])
     track = {
         "_ts": now, "_src": source, "_ingress": INGRESS_TAG, "uid": "{}:{}".format(namespace, raw_id),
         "callsign": element.get("label", "").strip() or raw_id, "type": "nvg_overlay", "sidc": "",
-        "lon_deg": round(centre[0], 6), "lat_deg": round(centre[1], 6), "geometry": geometry,
+        "lon_deg": round(anchor[0], 6), "lat_deg": round(anchor[1], 6), "geometry": geometry,
         "shape_style": "overlay", "stale_s": SHAPE_STALE_S,
     }
     stroke = _hex_color(css.get("stroke"))
     if stroke:
         track["shape_stroke"] = stroke
+    fill, fill_opacity = (_hex_color(css.get("fill")), _finite(css.get("fill-opacity"))) if polygon else (None, None)
     for key, value in (("shape_stroke_opacity", _finite(css.get("stroke-opacity"))),
                        ("shape_stroke_width", _finite(css.get("stroke-width"))),
                        ("shape_fill", fill), ("shape_fill_opacity", fill_opacity)):
@@ -163,6 +182,17 @@ def parse_nvg(body: bytes, source: str, now: float | None = None,
                 counts["echo"] += 1
                 continue
             shape = _shape_track(element, kind, source, namespace, now)
+            if shape is None:
+                counts["bad"] += 1
+            else:
+                counts["shapes"] += 1
+                tracks.append(shape)
+            continue
+        if kind in ("circle", "ellipse") and shapes:
+            if element.get("uri", "").startswith(skip_prefixes):
+                counts["echo"] += 1
+                continue
+            shape = _round_track(element, kind, source, namespace, now)
             if shape is None:
                 counts["bad"] += 1
             else:

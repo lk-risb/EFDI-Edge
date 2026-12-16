@@ -3,7 +3,7 @@
 
 `decode(data, origin)` is the translator contract: one CoT event in, `[(record, hints)]` out (hints: domain, affiliation, entity, which the route
 turns into the object key). Only atoms (a-<affiliation>-...: a position or a marker) with a real position are tracks; tasking, deletion, drawings and
-chat are not. The frame is parsed without resolving entities or DTDs. A frame this pod itself exported (detail/efdi role fabric-export) is dropped so
+chat are not. `drawing(event)` (opt-in, the TAK bridge's own feed) reads a drawing-tool shape as an overlay track and `deleted_uid(event)` a delete. The frame is parsed without resolving entities or DTDs. A frame this pod itself exported (detail/efdi role fabric-export) is dropped so
 it cannot come back as a second object. `normalize` is also what the TAK bridge uses for its own inbound feed.
 
 `sniff(data, key, route)` says whether a payload is a CoT event, so the relay can start the route for a peer that sends CoT.
@@ -284,6 +284,103 @@ def normalize(event: ET.Element, source: str = "cot", ingress: str = "cot", defa
     record["cot_entity"] = entity
 
     return record
+
+
+DRAWING_TYPES = ("u-d-f", "u-d-r", "u-d-c-c", "u-d-c-e")     # line/polygon/freehand, rectangle, circle, ellipse (u-d-f-m is a u-d-f)
+OVERLAY_HINTS = {"domain": "land", "affiliation": "unknown", "entity": "overlay"}
+DRAWING_LIFE_S = 86400.0      # a drawing lives until it is deleted: TAK's stale is not its life (iTAK sends start + 2 min, already past)
+
+
+def _argb(value: str | None) -> tuple[str | None, float | None]:
+    """TAK's colour (a signed 32-bit ARGB integer) as (#RRGGBB, opacity 0-1), or (None, None)."""
+    try:
+        number = int(float(value)) & 0xFFFFFFFF
+    except (TypeError, ValueError, OverflowError):
+        return None, None
+    return "#{:06X}".format(number & 0xFFFFFF), round(((number >> 24) & 0xFF) / 255, 3)
+
+
+def _link_points(detail: ET.Element | None) -> list:
+    from protocols.vendors.random.shapes import thin, valid_point
+    points = []
+    for item in detail if detail is not None else []:
+        if _local_name(item.tag) != "link" or not item.get("point"):
+            continue
+        parts = item.get("point", "").split(",")
+        lat, lon = _to_float(parts[0]), _to_float(parts[1]) if len(parts) > 1 else None
+        if valid_point(lon, lat):
+            points.append([round(lon, 6), round(lat, 6)])
+    return thin(points)
+
+
+def drawing(event: ET.Element, source: str = "tak", ingress: str = "tak_server") -> dict[str, object] | None:
+    """A TAK drawing-tool shape (DRAWING_TYPES) as an overlay track: the same record the NVG import makes for a SitaWare drawing
+    (`geometry`, `shape_style: overlay`, the user's own `shape_*` colours), so both C2s draw it with no new code in the layers. A
+    circle, ellipse or rectangle becomes a closed ring. None for anything else, and for a drawing this system itself exported (the
+    fabric-export marker), so EFDI's own zones and borders never come back. Opt-in: `decode` still reads atoms only."""
+    from protocols.vendors.random.shapes import centre, ellipse_ring, valid_point
+    if _is_fabric_reflection(event):
+        return None
+    cot_type = _text(event.get("type")) or ""
+    if not (cot_type.startswith("u-d-f") or cot_type in DRAWING_TYPES):
+        return None
+    uid = _text(event.get("uid"))
+    if not uid:
+        return None
+    detail = _child(event, "detail")
+    if cot_type.startswith("u-d-c-"):
+        point, ellipse = _child(event, "point"), _child(_child(detail, "shape"), "ellipse")
+        if point is None or ellipse is None:
+            return None
+        lat, lon = _to_float(point.get("lat")), _to_float(point.get("lon"))
+        major, minor = _to_float(ellipse.get("major")), _to_float(ellipse.get("minor"))
+        ring = ellipse_ring(lon, lat, major, minor if minor else major, _to_float(ellipse.get("angle")) or 0.0) \
+            if valid_point(lon, lat) and major else None
+        if ring is None:
+            return None
+        geometry = {"type": "Polygon", "coordinates": [ring]}
+    else:
+        points = _link_points(detail)
+        closed = cot_type == "u-d-r" or (len(points) >= 4 and points[0] == points[-1])
+        if closed and len(points) >= 3:
+            ring = points if points[0] == points[-1] else points + [points[0]]
+            geometry = {"type": "Polygon", "coordinates": [ring]}
+        elif len(points) >= 2 and not closed:
+            geometry = {"type": "LineString", "coordinates": points}
+        else:
+            return None
+    coordinates = geometry["coordinates"][0] if geometry["type"] == "Polygon" else geometry["coordinates"]
+    anchor = centre(coordinates)
+    detail_map = _describe_detail(detail)
+    record = _base(source, uid, _ingress=ingress, type="tak_overlay", sidc="", cot_type=cot_type,
+                   callsign=_text(str(detail_map.get("callsign") or ""), 128) or uid,
+                   lon_deg=anchor[0], lat_deg=anchor[1], geometry=geometry, shape_style="overlay")
+    stale = _parse_time(_text(event.get("stale")))
+    record["stale_s"] = max(DRAWING_LIFE_S, (stale - time.time()) if stale else 0.0)
+    for name, colour_key, opacity_key in (("strokeColor", "shape_stroke", "shape_stroke_opacity"),
+                                          ("fillColor", "shape_fill", "shape_fill_opacity")):
+        element = _child(detail, name)
+        colour, opacity = _argb(element.get("value")) if element is not None else (None, None)
+        if name == "strokeColor" and colour and opacity == 0:
+            opacity = 1.0                          # iTAK sends its default black as 0: a line the user sees, never an invisible one
+        if colour and opacity and (geometry["type"] == "Polygon" or name == "strokeColor"):   # a line, or a 0 fill, has no fill
+            record[colour_key], record[opacity_key] = colour, opacity
+    element = _child(detail, "strokeWeight")
+    weight = _to_float(element.get("value")) if element is not None else None
+    if weight is not None and 0 < weight <= 50:
+        record["shape_stroke_width"] = round(weight, 1)
+    return record
+
+
+def deleted_uid(event: ET.Element) -> str | None:
+    """The uid a TAK delete (t-x-d-d) removes, or None: the link that names it, as a TAK client sends when a user deletes a shape."""
+    if (_text(event.get("type")) or "") != "t-x-d-d":
+        return None
+    detail = _child(event, "detail")
+    for item in detail if detail is not None else []:
+        if _local_name(item.tag) == "link" and item.get("uid"):
+            return _text(item.get("uid"))
+    return None
 
 
 def decode(data: bytes, origin: str = "") -> list:
