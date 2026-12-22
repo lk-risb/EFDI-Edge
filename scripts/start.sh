@@ -349,6 +349,9 @@ _prompt_secret() {
     printf -v "$value_var" '%s' "$value"
 }
 
+# The services see the program read-only (confine.sh) and so cannot keep compiled files themselves: do it here (0.1 s when nothing changed).
+"$PYTHON" -m compileall -q "$COMPOSE_DIR"/{bridges,protocols,control,generated} "$SCRIPT_DIR/transformer" >/dev/null 2>&1 || true
+
 # ── Launch helpers ─────────────────────────────────────────────────────────
 # Nearly every registered service opens a Zenoh session within its first few
 # lines (protocols.gateway.open_session()) and, until this existed, each one
@@ -386,26 +389,7 @@ _start() {   # _start <name> <rel-script-path> [args…]
     fi
     rm -f "$pid_file"
     _wait_for_zenoh
-    ( exec setsid "$PYTHON" "$COMPOSE_DIR/$script" "$@" >> "$LOG_DIR/$name.log" 2>&1 ) &
-    echo $! > "$pid_file"
-    printf "  ${GREEN}[start]${R} %-16s pid %s\n" "$name" "$!"
-}
-
-# Same as _start but execs a native binary directly — no Python interpreter.
-# is_bridge_pid() only checks that "$COMPOSE_DIR/$script" appears literally in
-# the process's argv, so this is a drop-in for any registered service whose
-# implementation isn't a Python script.
-_start_bin() {   # _start_bin <name> <rel-binary-path> [args…]
-    local name="$1"; shift
-    local script="$1"; shift
-    local pid_file="$PID_DIR/$name.pid"
-    if is_running "$name" "$script" "$@"; then
-        printf "  ${DIM}[skip]${R}  %-16s already running (pid %s)\n" "$name" "$(cat "$pid_file")"
-        return
-    fi
-    rm -f "$pid_file"
-    _wait_for_zenoh
-    ( cd "$(dirname "$COMPOSE_DIR/$script")" && exec setsid "$COMPOSE_DIR/$script" "$@" >> "$LOG_DIR/$name.log" 2>&1 ) &
+    ( exec setsid "$SCRIPT_DIR/scripts/confine.sh" "$name" "$PYTHON" "$COMPOSE_DIR/$script" "$@" >> "$LOG_DIR/$name.log" 2>&1 ) &
     echo $! > "$pid_file"
     printf "  ${GREEN}[start]${R} %-16s pid %s\n" "$name" "$!"
 }

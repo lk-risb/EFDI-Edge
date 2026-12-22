@@ -93,7 +93,7 @@ def test_the_launcher_says_what_is_switched_off():
 
 def test_nothing_on_the_router_listens_for_commands_on_a_port():
     for path in [*(ROOT / "compose" / "control").glob("*.py"), *(ROOT / "scripts").glob("*.sh"), ROOT / "compose" / ".env.example"]:
-        text = "".join(line for line in path.read_text(encoding="utf-8").splitlines(True) if not line.startswith("RETIRED_KEYS="))
+        text = "".join(line for line in path.read_text(encoding="utf-8").splitlines(True) if not line.startswith("RETIRED_KEYS=") and " unset " not in line)      # these two lines take them away
         assert not re.search(r"HTTPServer|socketserver|EFDI_CONTROL_|EFDI_SHELL_CONTROL|ZENOH_ADMIN_SECRET_KEY", text), path.name
 
 

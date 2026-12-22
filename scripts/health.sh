@@ -134,6 +134,26 @@ else
     dim "cert-renewer not running (fine if EFDI_STEP_CA_URL isn't configured yet)"
 fi
 
+if [ "$(zenoh_mode)" = docker ]; then      # in the pod container there is no Docker to reach, and no user namespaces to use
+info "Services cut off from Docker and sudo (scripts/confine.sh)"
+_open_services=""
+for _pid_file in "$PID_DIR"/*.pid; do
+    [ -f "$_pid_file" ] || continue
+    _name="$(basename "$_pid_file" .pid)"
+    case "$_name" in admin-control|supervisor|router-watchdog|cert-renewer|swarm-cert-renewer|edge-control) continue ;; esac
+    _process="/proc/$(cat "$_pid_file")"
+    [ -r "$_process/status" ] || continue
+    # Another user namespace is what hides Docker; compare with this shell's own.
+    [ "$(readlink "$_process/ns/user" 2>/dev/null)" != "$(readlink /proc/self/ns/user)" ] || _open_services="$_open_services $_name"
+done
+if [ -n "$_open_services" ]; then
+    warn "Not cut off:$_open_services. Restart them (scripts/stop.sh, then scripts/start.sh --restore); if it stays, see their log"
+    _HEALTH_FAILED=1
+else
+    ok "Every running service is cut off"
+fi
+fi
+
 info "NetBird mesh"
 if command -v netbird >/dev/null 2>&1; then
     if netbird status 2>/dev/null | grep -qi "connected"; then
