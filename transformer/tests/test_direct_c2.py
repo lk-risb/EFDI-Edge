@@ -272,25 +272,48 @@ def test_export_url_file_must_be_private(tmp_path):
     assert read_export_url(str(path)).startswith("http://192.0.2.10/")
 
 
-def test_nvg_feed_validates_against_the_nvg_2_0_schema():
-    """Only when NVG_XSD names nvg.2.0.xsd (vendor material, never copied here) and lxml is installed."""
+_POLYGON = {"type": "Polygon", "coordinates": [[[25, 54], [25.2, 54.1], [25.1, 54.4], [25, 54]]]}
+_LINE = {"type": "LineString", "coordinates": [[25, 54], [25.2, 54.1]]}
+_LINES = {"type": "MultiLineString", "coordinates": [_LINE["coordinates"], [[26, 54], [26.2, 54.1]]]}
+_COLOURS = {"shape_stroke": "#ff0000", "shape_fill": "#00ff00", "shape_stroke_width": 3, "shape_fill_opacity": .3}
+NVG_ITEMS = {      # what we draw: topic, track, the NVG elements expected
+    "hostile unit": ("land/ingest/hostile/unit", {"callsign": "A <&> \"x\" \u0104"}, {"point"}),
+    "TAK user": ("land/tak/friendly/unit", {"_ingress": "tak_server", "callsign": "ALPHA"}, {"point"}),
+    "aircraft": ("air/x/civ/aircraft", {"icao24": "4ca7b1", "geo_alt_m": 9000, "speed_ms": 200, "heading_deg": 90}, {"point"}),
+    "drone": ("air/x/remote_id/unknown/uav", {"target_type": "uas", "uas_serial": "SN-1", "alt_m": 120, "alt_agl_m": 80}, {"point"}),
+    "vessel": ("sea/x/neutral/vessel", {"mmsi": "277000001", "speed_ms": 5, "heading_deg": 10}, {"point"}),
+    "radar": ("land/x/friendly/radar/a/b", {"msg_type": "north_marker", "sensor_type": "radar", "sac": 7, "sic": 9, "rotation_s": 4}, {"point"}),
+    "drawn area": ("land/x/unknown/overlay", {"geometry": _POLYGON, "shape_style": "overlay", **_COLOURS}, {"polygon"}),
+    "drawn line": ("land/x/unknown/overlay", {"geometry": _LINE, "shape_style": "overlay", **_COLOURS}, {"polyline"}),
+    "drawn circle": ("land/x/unknown/overlay", {"geometry": {"type": "Circle", "center": [25.3, 54.7], "radius_km": 5}, "shape_style": "overlay"}, {"point", "circle"}),
+    "zone": ("land/x/neutral/zone", {"geometry": _POLYGON}, {"polygon"}),
+    "border": ("land/x/neutral/zone", {"geometry": _LINES, "shape_style": "border"}, {"polyline"}),
+    "trail": ("air/x/trail/y", {"geometry": _LINE, "shape_style": "trail"}, {"polyline"}),
+}
+
+
+@pytest.mark.parametrize("name", NVG_ITEMS)
+def test_every_kind_of_item_is_valid_nvg_2_0(name):
+    """Only when NVG_XSD names nvg.2.0.xsd (never copied here) and lxml is installed. The schema lets an unknown attribute pass, so each one we
+    write must also be declared there."""
     xsd = pathlib.Path(os.environ.get("NVG_XSD", "/nonexistent/nvg.2.0.xsd"))
     if not xsd.exists():
         pytest.skip("NVG 2.0 schema not available (set NVG_XSD)")
     lxml_etree = pytest.importorskip("lxml.etree")
     from translator.c2.sitaware import NvgSink
+    topic, track, elements = NVG_ITEMS[name]
     sink = NvgSink(port=0, allow_anonymous=True)
     try:
-        sink.offer("land/ingest/hostile/unit", {"uid": "INGEST-T1", "callsign": "HOSTILE-1", "lat_deg": 54.1, "lon_deg": 25.2, "_ts": time.time()})
-        sink.offer("land/tak/friendly/unit", {"uid": "TAK-USER-1", "callsign": "ALPHA", "lat_deg": 54.2, "lon_deg": 25.3, "_ts": time.time(),
-                                              "_ingress": "tak_server"})
-        document, count = sink.cache.document()
+        sink.offer(topic, {"uid": "TEST-1", "lat_deg": 54.1, "lon_deg": 25.2, "_ts": time.time(), **track})
+        document, _ = sink.cache.document()
     finally:
         sink.close()
-    assert count == 2
-    schema = lxml_etree.XMLSchema(lxml_etree.parse(str(xsd)))
     tree = lxml_etree.fromstring(document)
+    assert {lxml_etree.QName(item).localname for item in tree} == elements
+    schema = lxml_etree.XMLSchema(lxml_etree.parse(str(xsd)))
     assert schema.validate(tree), [str(e.message)[:160] for e in schema.error_log][:3]
+    declared = {a.get("name") for part in xsd.parent.glob("nvg.*.xsd") for a in lxml_etree.parse(str(part)).iter("{http://www.w3.org/2001/XMLSchema}attribute")}
+    assert {name for item in tree.iter() if isinstance(item.tag, str) for name in item.attrib} <= declared
 
 
 def test_direct_mode_never_imports_zenoh():

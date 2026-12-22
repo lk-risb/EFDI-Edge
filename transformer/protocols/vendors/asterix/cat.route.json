@@ -595,6 +595,24 @@
     },
     {
       "vars": {
+        "N": "129",
+        "PORT": "50129"
+      },
+      "name": "cat129",
+      "outputs": {
+        "track": {
+          "key": "{root}/air/{source}/remote_id/unknown/uav",
+          "publish": "dual",
+          "message": "protocols.vendors.random.proto.cat_pb2:AsterixCat129Track",
+          "native": {
+            "protocol": "asterix",
+            "profile": "cat129"
+          }
+        }
+      }
+    },
+    {
+      "vars": {
         "N": "150",
         "PORT": "50150"
       },

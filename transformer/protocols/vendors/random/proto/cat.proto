@@ -1581,6 +1581,28 @@ message AsterixCat150Status {
   optional uint32 number_of_plans = 31;
 }
 
+// Matches EUROCONTROL CAT-129 Ed.1.2 UAS Identification Reports: what a drone says of itself.
+message AsterixCat129Track {
+  efdi.data.v2.NormalizedTrack track = 1;
+  optional uint32 sac = 2;
+  optional uint32 sic = 3;
+  optional uint32 dest_sac = 4;
+  optional uint32 dest_sic = 5;
+  optional string uas_manufacturer = 6;
+  optional string uas_model = 7;
+  optional string uas_serial = 8;
+  optional string uas_registration_country = 9;
+  optional double tod_s = 10;
+  optional double alt_m = 11;
+  optional double alt_agl_m = 12;
+  optional uint32 gnss_cep50_m = 13;
+  optional double position_accuracy_m = 14;
+  optional string uas_category = 15;
+  optional uint32 air_risk_class = 16;
+  optional uint32 airspace_encounter_category = 17;
+  optional string target_type = 18;
+}
+
 // Matches EUROCONTROL CAT-205 Ed.1.0 Radio Direction Finder Reports (RDF
 // network triangulating a radio transmitter's position, typically an
 // aircraft's VHF radio). contributing_sensors is nested — JSON-only, see

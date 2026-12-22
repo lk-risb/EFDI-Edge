@@ -580,7 +580,7 @@ def _ts(ts: float) -> str:
 
 
 # Fields the two layers compute with, read as text, or iterate. A foreign or relayed record can hold anything in them.
-_NUMBER_FIELDS = frozenset("""_ts airspeed_ms alt_km alt_m apparent_temperature_c azimuth_deg baro_vr_fpm beam_m cleared_fl cloud_cover_pct
+_NUMBER_FIELDS = frozenset("""_ts airspeed_ms alt_agl_m alt_km alt_m apparent_temperature_c azimuth_deg baro_vr_fpm beam_m cleared_fl cloud_cover_pct
     cog_deg collimation_az_deg collimation_rng_nm current_fl doppler_kt draft_m elevation_deg feels_like_c final_alt_ft geo_vr_fpm ground_speed_kts
     heading_deg ias_kt last_detection_ts lat_deg length_m lon_deg mach mag_hdg_deg online_since position_ce_m precipitation_mm
     pressure_hpa radar_clock_s radar_range_m radius_km range_nm relative_humidity_pct roll_deg rotation_s rssi_db rssi_dbfs
@@ -590,7 +590,8 @@ _NUMBER_FIELDS = frozenset("""_ts airspeed_ms alt_km alt_m apparent_temperature_
 _TEXT_FIELDS = frozenset("""_src aircraft_stand aircraft_type antenna_type arm callsign cot_type echelon shape_color shape_style sidc tak_role tak_team type unit_type departure_icao destination destination_icao
     detection_type emergency_str emitter_category_str flight_gat flight_rules icao24 iff label mds_status name nav_status operating_as
     painted_as peer_icao24 peer_registration place_code place_name preprog_msg psr_polarization psr_status registration rvsm
-    sat_name selected_alt_source sensor_name ship_name sid ssr_status star track_sensor transponder_status vertical_trend""".split())
+    sat_name selected_alt_source sensor_name ship_name sid ssr_status star track_sensor transponder_status uas_manufacturer uas_model
+    uas_registration_country uas_serial vertical_trend""".split())
 _LIST_FIELDS = frozenset(("also_reported_by", "link_tech", "mlat_receivers"))
 _AGE_FIELD = re.compile(r"(?:track|data)_age_\w+_s")
 
@@ -750,6 +751,9 @@ def _build_remarks_base(track: dict, cot_type: str) -> str:
         _r("OPR (operator)",  opr or None, ident_l)
         _r("ROUTE",           track.get("route"),    ident_l)
         _r("UAV Type",        track.get("mav_type"), ident_l)
+        _r("DRONE MAKER / MODEL", " / ".join(str(track[k]) for k in ("uas_manufacturer", "uas_model") if track.get(k)), ident_l)
+        _r("DRONE SERIAL",    track.get("uas_serial"), ident_l)
+        _r("DRONE COUNTRY",   track.get("uas_registration_country"), ident_l)
 
         # ── IFF / MODES ──
         m1 = track.get("mode1")
@@ -821,6 +825,8 @@ def _build_remarks_base(track: dict, cot_type: str) -> str:
             alt_line = "ALT (Altitude): {}  ({} ft / {} m)".format(alt_fl, alt_ft, int(alt_m))
             if h_src: alt_line += "  [{}]".format(h_src)
             kinem_l.append(alt_line)
+        if track.get("alt_agl_m") is not None:
+            kinem_l.append("HEIGHT ABOVE GROUND: {:.1f} m".format(track["alt_agl_m"]))
         baro_vr = track.get("baro_vr_fpm")
         geo_vr  = track.get("geo_vr_fpm")
         vr_ms   = track.get("vertical_rate_ms")
