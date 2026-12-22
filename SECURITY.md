@@ -44,3 +44,5 @@ itself, Docker) or in the gateway's console: report those to their own projects.
   CSRs to the parent).
 - Nothing on the router listens for commands on a port. The gateway sends signed commands
   over the fabric to `edge-control`, which checks the signature and its own list of actions.
+- Services that read data from outside (`edge-udp-ingress`, `edge-translate`) and `presence` start through `scripts/confine.sh`:
+  no Docker, no `sudo`, no keys, a read-only disk. See `docs/06-standing-up-an-edge-router.md`.
