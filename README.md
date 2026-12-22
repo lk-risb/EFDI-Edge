@@ -23,7 +23,6 @@ sensors --UDP--> [ edge router: zenohd + services ] --mTLS 7447--> gateway
 | `edge-udp-ingress` | Publishes every datagram from the UDP dump port (default 50000) |
 | `edge-control` | Runs signed gateway commands and pulls the gateway's settings and releases |
 | `edge-translate` | Optional ASTERIX translation on the router ([08](docs/08-translation-and-router-features.md)) |
-| `admin-control` | Local HTTP control agent, bound to loopback |
 | `presence` | Declares liveliness tokens for the running services |
 | `supervisor` | Restarts a crashed service |
 | `router-watchdog` | Restarts a router that stops accepting sessions |

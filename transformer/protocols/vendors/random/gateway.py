@@ -29,13 +29,7 @@ ZError = zenoh.ZError
 
 ORG = os.environ.get("PARTNER_NAMESPACE", "")
 TOPIC_ROOT = topic_root()
-# Anchored off protocols/__init__.py, not this file's own __file__ — this
-# module has already moved once (protocols/gateway.py -> here) and a
-# __file__-relative default silently breaks on the next move. Always
-# overridden by EFDI_CERT_DIR in every real launch (start.sh/run.sh both
-# export it unconditionally); this only matters for an ad-hoc/interactive
-# run, where it should still resolve to this file's original home
-# (compose/protocols/), not wherever it happens to live today.
+# Only for a run by hand: start.sh always sets EFDI_CERT_DIR. Taken from the package, not from this file, so that a move of the file changes nothing.
 HERE = os.path.dirname(os.path.abspath(_protocols_pkg.__file__))
 CERT_DIR = os.environ.get("EFDI_CERT_DIR", HERE)
 ENDPOINT = os.environ.get("ZENOH_LOCAL_ENDPOINT", "tcp/127.0.0.1:7448")

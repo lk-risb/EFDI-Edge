@@ -34,10 +34,6 @@ if [[ -f "$ENV_FILE" ]]; then
     done < "$ENV_FILE"
 fi
 
-if [[ -z "${EFDI_CONTROL_TOKEN:-}" && -n "${ZENOH_ADMIN_SECRET_KEY:-}" ]]; then
-    EFDI_CONTROL_TOKEN="$(printf 'efdi-control-v1:%s' "$ZENOH_ADMIN_SECRET_KEY" | sha256sum | awk '{print $1}')"
-    export EFDI_CONTROL_TOKEN
-fi
 
 export ZENOH_LOCAL_ENDPOINT="${ZENOH_LOCAL_ENDPOINT:-tcp/127.0.0.1:7448}"
 # Exported (not just used to derive EFDI_CERT_DIR) so native Python bridges and
@@ -106,7 +102,6 @@ fi
 # parent zenoh-gateway configure and restart it with signed commands.
 SERVICES=(
     zenoh
-    admin-control
     cert-renewer supervisor presence router-watchdog
     edge-udp-ingress edge-control
     edge-translate
@@ -157,7 +152,6 @@ fi
 
 declare -A SVC_CAT=(
     [zenoh]="Infrastructure"
-    [admin-control]="Infrastructure"
     [cert-renewer]="Infrastructure"
     [supervisor]="Infrastructure"
     [presence]="Infrastructure"
@@ -169,9 +163,8 @@ declare -A SVC_CAT=(
 
 declare -A SVC_DESC=(
     [zenoh]="Zenoh message router (Docker, or native zenohd on a Teltonika pod)"
-    [admin-control]="Local HTTP control agent (loopback by default)"
     [cert-renewer]="Automatic short-lived transport certificate renewal"
-    [supervisor]="Auto-restarts a crashed control-plane process"
+    [supervisor]="Restarts a crashed service"
     [presence]="Liveliness presence tokens (fabric node visibility in panoscope)"
     [router-watchdog]="Restarts the local Zenoh router if it stops accepting clients (on unless ROUTER_WATCHDOG=0)"
     [edge-udp-ingress]="UDP dump port: every datagram on one LAN port goes into Zenoh unchanged (raw/udp/ingress)"
@@ -183,7 +176,6 @@ declare -A SVC_DESC=(
 svc_ready() {
     case "$1" in
         zenoh) return 0 ;;
-        admin-control) [[ -n "${ZENOH_ADMIN_SECRET_KEY:-}" || -n "${EFDI_CONTROL_TOKEN:-}" ]] ;;
         cert-renewer)
             [[ -n "${EFDI_STEP_CA_URL:-}" &&
                "${EFDI_STEP_CA_URL}" == https://* &&
@@ -447,22 +439,6 @@ launch() {
             fi
             ;;
 
-        admin-control)
-            if [[ -z "${ZENOH_ADMIN_SECRET_KEY:-}" && -z "${EFDI_CONTROL_TOKEN:-}" ]]; then
-                printf "  ${YELLOW}[skip]${R}  admin-control requires ZENOH_ADMIN_SECRET_KEY or EFDI_CONTROL_TOKEN\n"
-                return 1
-            fi
-            if is_running "admin-control" "control/admin_control.py"; then
-                printf "  ${DIM}[skip]${R}  %-16s already running (pid %s)\n" "admin-control" "$(cat "$PID_DIR/admin-control.pid")"
-                return
-            fi
-            rm -f "$PID_DIR/admin-control.pid"
-            ( exec setsid "$PYTHON" "$COMPOSE_DIR/control/admin_control.py" \
-                >> "$LOG_DIR/admin-control.log" 2>&1 ) &
-            echo $! > "$PID_DIR/admin-control.pid"
-            printf "  ${GREEN}[start]${R} %-16s pid %s\n" "admin-control" "$!"
-            ;;
-
         supervisor)
             if is_running "supervisor" "control/supervisor.py"; then
                 printf "  ${DIM}[skip]${R}  %-16s already running (pid %s)\n" "supervisor" "$(cat "$PID_DIR/supervisor.pid")"
@@ -530,15 +506,7 @@ launch() {
     esac
 }
 
-# Prerequisite report for the admin-control agent, one line per service:
-#
-#   <name><TAB>ready|blocked<TAB><hint>
-#
-# The web UI needs to know that a service cannot start BEFORE offering a Start
-# button, otherwise an unconfigured service spawns, exits immediately and shows
-# up as CRASHED with no reason. That answer lives in svc_ready/svc_hint, and
-# re-implementing those tables in Python would leave two copies to drift apart,
-# so the agent asks this script instead. Reporting only — starts nothing.
+# For supervisor.py, one line for each service: <name><TAB>ready|blocked<TAB><hint>. Starts nothing.
 if [[ "${1:-}" == "--check-all" ]]; then
     for svc in "${SERVICES[@]}"; do
         if svc_ready "$svc"; then
@@ -550,9 +518,7 @@ if [[ "${1:-}" == "--check-all" ]]; then
     exit 0
 fi
 
-# Non-interactive entrypoint used by the localhost admin-control agent.  It
-# reuses the exact same launch table as the human menu, including environment
-# validation and PID handling, without opening a terminal prompt.
+# Start one service, without the menu.
 if [[ "${1:-}" == "--service" ]]; then
     requested="${2:-}"
     for svc in "${SERVICES[@]}"; do
@@ -592,7 +558,7 @@ if [[ -n "$REMEMBERED_SERVICES" ]]; then
         done
     done
 fi
-# A previous `run.sh all` or manual native-process start may have launched
+# A previous run or a manual native-process start may have launched
 # services that are not yet present in launcher memory. Show those processes as
 # selected too, then persist the merged set after this run. This keeps the menu
 # faithful to the actual PID-managed runtime instead of merely labeling an
@@ -608,9 +574,7 @@ if (( restored == 0 )); then
         sel[$svc]=1
     done
 fi
-# The web UI's native-process control plane is always kept selected so an old
-# launcher-state file cannot leave Runtime Control disconnected after upgrade.
-sel[admin-control]=1
+# Always on, whatever an old selection says.
 sel[supervisor]=1
 svc_ready cert-renewer && sel[cert-renewer]=1 || true
 

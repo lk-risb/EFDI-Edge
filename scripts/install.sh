@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # install.sh — EFDI-Edge router installer
 # Configures compose/.env, Python venv, enrolls this router with a parent
-# zenoh-gateway/SCOUT, and starts the Zenoh router + local control plane.
+# EFDI gateway, and starts the Zenoh router + local control plane.
 # Run as the deployment user (not root) on bare-metal Debian.
 #
 # Unattended (Ansible, scripts): EFDI_INSTALL_UNATTENDED=1 stops every prompt reading the terminal; each answers from the environment
@@ -380,8 +380,8 @@ section_done
 # ── and control this router ───────────────────────────────────────────────
 # No private key ever leaves this box: scripts/pki/enroll-router.sh generates
 # its CA/transport/policy-signer keys locally, sends only CSRs to the
-# parent's zenoh-admin WebUI (its /api/pki/enroll route — NOT the
-# local admin-control agent's port), and receives back signed certificates.
+# parent's zenoh-admin WebUI (its /api/pki/enroll route), and receives back
+# signed certificates.
 # Remote control comes later, as signed commands over Zenoh (edge-control).
 section "Enrollment with the parent zenoh-gateway"
 echo "  This router needs a one-time enrollment token from whoever manages"
@@ -472,7 +472,7 @@ section_done
 # ── its config ────────────────────────────────────────────────────────────
 # docker-compose.yml bind-mounts ${POD_STATE_DIR}/zenoh/tls into the
 # container at /etc/zenoh/tls — NOT compose/certs/efdi (that's for
-# host-side Python processes and admin-control, via EFDI_CERT_DIR). The
+# host-side Python processes, via EFDI_CERT_DIR). The
 # enrolled identity is copied here so the router config below can
 # reference container-internal paths.
 section "Rendering Zenoh router config"
@@ -483,7 +483,6 @@ install -m 600 "$BUNDLE_DIR/efdi/${PARTNER_NAMESPACE}-key.pem" "${POD_STATE_DIR}
 chgrp 10001 "${POD_STATE_DIR}/zenoh/tls/router-key.pem" 2>/dev/null && chmod 640 "${POD_STATE_DIR}/zenoh/tls/router-key.pem"
 install -m 644 "$BUNDLE_DIR/efdi/efdi-ca-root.pem" "${POD_STATE_DIR}/zenoh/tls/ca-root.pem"
 
-NAMESPACE_ROOT="${NAMESPACE_PREFIX%%/*}"
 DATA_TOPIC_ROOT="${NAMESPACE_PREFIX}/${PARTNER_NAMESPACE}"
 # The inbound namespace is authorized by the parent's signed delegation
 # grant (${POD_STATE_DIR}/pki/delegation.json, written by
@@ -512,7 +511,7 @@ ZENOH_CONNECT_ENDPOINTS="[\"${ZENOH_FABRIC_ENDPOINT}\"]"
 ZENOH_PLUGINS_LOADING_ENABLED="true"
 export ZENOH_LISTEN_PORT="${ZENOH_LISTEN_PORT:-7447}"
 export ZENOH_LOCAL_TCP_PORT="${ZENOH_LOCAL_TCP_PORT:-7448}"
-export ZENOH_CONNECT_ENDPOINTS PARTNER_NAMESPACE INBOUND_NAMESPACE NAMESPACE_PREFIX NAMESPACE_ROOT DATA_TOPIC_ROOT
+export ZENOH_CONNECT_ENDPOINTS PARTNER_NAMESPACE INBOUND_NAMESPACE NAMESPACE_PREFIX DATA_TOPIC_ROOT
 export ZENOH_PLUGINS_LOADING_ENABLED
 # Docker mounts the TLS directory at /etc/zenoh/tls; the native zenohd reads it where it is.
 _ZENOH_TLS_DIR="/etc/zenoh/tls"
@@ -542,16 +541,8 @@ python3 "$SCRIPT_DIR/scripts/crl_config.py" "${POD_STATE_DIR}/zenoh/config.json5
     || [ $? -eq 10 ] || warn "revocation_list not set in the router config (see scripts/crl_config.py)"
 section_done
 
-# ── Local control agent secret ────────────────────────────────────────────────
-section "Local control agent"
 UDP_INGRESS_PORT="$(env_value UDP_INGRESS_PORT)"
 UDP_INGRESS_PORT="${UDP_INGRESS_PORT:-50000}"
-EFDI_CONTROL_TOKEN="$(env_value EFDI_CONTROL_TOKEN)"
-EFDI_CONTROL_TOKEN="${EFDI_CONTROL_TOKEN:-$(openssl rand -hex 32)}"
-ZENOH_ADMIN_SECRET_KEY="$(env_value ZENOH_ADMIN_SECRET_KEY)"
-ZENOH_ADMIN_SECRET_KEY="${ZENOH_ADMIN_SECRET_KEY:-$(openssl rand -hex 32)}"
-ok "Generated the token of the local admin-control agent."
-section_done
 
 # ── Summary ────────────────────────────────────────────────────────────────────
 echo ""
@@ -573,12 +564,13 @@ printf '%s\n' "${NAMESPACE_PREFIX}" > "${POD_STATE_DIR}/data-topic-prefix"
 section "Writing compose/.env"
 
 EXTRA_LINES=""
+# Settings of the HTTP control agent that routers had until 22 December 2026, two of them secrets: taken out of an old compose/.env. Same line in update.sh.
+RETIRED_KEYS="EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_TOKEN|EFDI_SHELL_CONTROL_HOST|EFDI_SHELL_CONTROL_PORT|ZENOH_ADMIN_SECRET_KEY"
 if [ -f "$ENV_FILE" ]; then
     MANAGED_KEYS="POD_STATE_DIR|PARTNER_NAMESPACE|NAMESPACE_PREFIX|DATA_NAMESPACE_PREFIX|POD_ID"
     MANAGED_KEYS+="|BUNDLE_DIR|EFDI_CERT_DIR|GATEWAY_WEBUI_URL"
     MANAGED_KEYS+="|ZENOH_LOCAL_ENDPOINT|ZENOH_LISTEN_PORT|ZENOH_LOCAL_TCP_PORT|ZENOH_LOG|ZENOH_FABRIC_ENDPOINT"
-    MANAGED_KEYS+="|EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_TOKEN"
-    MANAGED_KEYS+="|EFDI_SHELL_CONTROL_HOST|EFDI_SHELL_CONTROL_PORT|ZENOH_ADMIN_SECRET_KEY"
+    MANAGED_KEYS+="|$RETIRED_KEYS"
     MANAGED_KEYS+="|UDP_INGRESS_PORT|UDP_INGRESS_DISPATCH|UDP_INGRESS_BIND|UDP_INGRESS_ALLOW_SOURCE|EFDI_STEP_CA_URL|EFDI_STEP_RENEW_ROOT_PATH"
     EXTRA_LINES=$(grep -Ev "^(#|[[:space:]]*$)" "$ENV_FILE" 2>/dev/null \
                   | grep -Ev "^(${MANAGED_KEYS})=" || true)
@@ -620,14 +612,6 @@ fi
     echo "UDP_INGRESS_ALLOW_SOURCE=${UDP_INGRESS_ALLOW_SOURCE}"
     echo "UDP_INGRESS_DISPATCH=asterix,cot,nvg"
     echo ""
-    echo "# ── Local control agent (the parent gateway talks to this) ─────────────"
-    echo "EFDI_CONTROL_BIND=127.0.0.1"
-    echo "EFDI_CONTROL_PORT=18896"
-    echo "EFDI_CONTROL_URL=http://127.0.0.1:18896"
-    echo "EFDI_CONTROL_TOKEN=${EFDI_CONTROL_TOKEN}"
-    echo "EFDI_SHELL_CONTROL_HOST=127.0.0.1"
-    echo "EFDI_SHELL_CONTROL_PORT=18897"
-    echo "ZENOH_ADMIN_SECRET_KEY=${ZENOH_ADMIN_SECRET_KEY}"
     if [ -n "$EXTRA_LINES" ]; then
         echo ""
         echo "# ── Preserved from prior .env ────────────────────────────────────────"

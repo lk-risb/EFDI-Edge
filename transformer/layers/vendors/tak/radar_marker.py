@@ -15,6 +15,8 @@ import os
 import threading
 import time
 
+from protocols.vendors.random import finite
+
 SILENT_ROTATIONS = 3          # no north marker for this many rotations: the beam is not drawn
 # How long a radar that stopped reporting stays on the map as a site marker. One setting for every C2 layer: TAK stops repeating the
 # marker after it, SitaWare gives the marker this lifetime. A mobile radar that went quiet is not drawn where it used to be for days.
@@ -54,12 +56,12 @@ class RadarMarkers:
                 except (TypeError, ValueError):
                     pass
             out["online_since"] = entry["first"]
-            lat, lon = status.get("lat_deg"), status.get("lon_deg")
+            lat, lon = finite.number(status.get("lat_deg")), finite.number(status.get("lon_deg"))
             if lat is not None and lon is not None:
                 previous = entry.get("position")
                 if previous and 0 < now - previous[0] < 3600:
                     north = (lat - previous[1]) * 111320.0
-                    east = (lon - previous[2]) * 111320.0 * math.cos(math.radians(lat))
+                    east = ((lon - previous[2] + 180) % 360 - 180) * 111320.0 * math.cos(math.radians(lat))   # the short way round
                     distance = math.hypot(north, east)
                     out["speed_ms"] = round(distance / (now - previous[0]), 2)
                     if distance > 1.0:
@@ -75,6 +77,12 @@ class RadarMarkers:
         """The site is no longer shown: nothing to keep alive or sweep."""
         with self._lock:
             self._radars.pop(radar_key(status), None)
+
+    def forget_where(self, matches) -> None:
+        """Forget every radar whose last shown status `matches`: a delete may name it by uid only."""
+        with self._lock:
+            for key in [k for k, entry in self._radars.items() if entry.get("status") and matches(entry["status"])]:
+                del self._radars[key]
 
     def azimuth(self, key: str, now: float | None = None) -> float | None:
         """Where the beam points now, in degrees from north; None when it cannot be known (no period, no marker, radar silent)."""

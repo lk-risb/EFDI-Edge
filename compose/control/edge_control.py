@@ -96,7 +96,7 @@ def apply_gateways(gateways: list, path: str | None = None) -> dict:
     SIGNERS.update(BASE_SIGNERS | {g["name"] for g in clean})
     return {"ok": True, "gateways": len(clean)}
 # zenoh is the link the command arrived on; edge-control is this process.
-RESTARTABLE = {"admin-control", "cert-renewer", "presence", "supervisor", "router-watchdog", "edge-udp-ingress", "edge-translate"}
+RESTARTABLE = {"cert-renewer", "presence", "supervisor", "router-watchdog", "edge-udp-ingress", "edge-translate"}
 
 # What the gateway may change in this router's compose/.env, and nothing else: no addresses, ports, certificates, credentials or ACLs.
 # key -> (kind, low, high, service to restart afterwards). A command naming any other key, or a bad value, is refused as a whole.

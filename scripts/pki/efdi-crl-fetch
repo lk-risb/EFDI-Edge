@@ -80,9 +80,14 @@ revoked=$(for entry in $names; do
 done | sha256sum | cut -d' ' -f1)
 before=$(cat "$state/revoked.sha256" 2>/dev/null || true)
 [ "$revoked" = "$before" ] && exit "$rc"
-echo "$revoked" > "$state/revoked.sha256"
-[ -n "$before" ] || exit "$rc"   # first run: the playbook starts the routers after this
-for c in $(docker ps --format '{{.Names}}' | grep -E "$match" || true); do
-    docker restart "$c" >/dev/null && echo "revoked serials changed: restarted $c"
-done
+if [ -n "$before" ]; then   # first run: the playbook starts the routers after this
+    running=$(docker ps --format '{{.Names}}')
+    failed=
+    for c in $(printf '%s\n' "$running" | grep -E "$match" || true); do
+        if docker restart "$c" >/dev/null; then echo "revoked serials changed: restarted $c"
+        else echo "$c did not restart, tried again on the next run" >&2; failed=1; fi
+    done
+    [ -z "$failed" ] || exit 1
+fi
+echo "$revoked" > "$state/revoked.sha256"   # only now: a failed restart is repeated
 exit "$rc"

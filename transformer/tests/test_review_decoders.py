@@ -252,13 +252,6 @@ def test_4609_a_flipped_bit_is_refused_and_two_places_are_not_mixed():
     assert decoder.decode(mixed, "x")[0][0]["lon_deg"] == pytest.approx(25.0, abs=1e-4)
 
 
-def test_a_direction_finder_is_not_taken_for_the_mlat_that_fusion_redraws():
-    """"ASTERIX CAT-20" is also how "ASTERIX CAT-205" begins: its positions reached no map."""
-    from layers.vendors.tak import tak_layer
-    held = [n for n in (20, 48, 205, 21, 62) if tak_layer._is_unfused_sensor_track({"_src": "ASTERIX CAT-{} Ed.1.0".format(n)}, "air/r/x")]
-    assert held == [20, 48]
-
-
 @pytest.mark.parametrize("kind", [1, 5, 13], ids=["mission", "job definition", "platform location"])
 def test_4607_a_cut_off_extra_segment_does_not_drop_the_targets(kind):
     dwell = {"dwell_index": 1, "dwell_time_s": 1.0, "sensor_lat_deg": 54.0, "sensor_lon_deg": 25.0, "sensor_alt_m": 9000.0, "dwell_area_center_lat_deg": 54.0,

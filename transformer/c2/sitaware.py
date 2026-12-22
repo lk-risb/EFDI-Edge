@@ -1,8 +1,8 @@
 """Direct mode and SitaWare HQ, both ways, with no Zenoh.
 
-Out (`NvgSink`): the NVG 2.0 feed that SitaWare PULLS (an "NVG Import Subscription" in HQ). Every record becomes an NVG item through the gateway's
+Out (`NvgSink`): the NVG 2.0 feed that SitaWare PULLS (an "NVG Import Subscription" in HQ). Every record becomes an NVG item through the
 own layer (layers/vendors/sitaware/sitaware_layer.py, unchanged: `NVGFeedCache`, `track_to_nvg_item`, the SIDC table); the HTTP server and its
-rules are those of the gateway's `sitaware_bridge.py --direction out` (that file imports Zenoh, so it is not copied): loopback by default, Basic
+rules are those of any NVG feed server here: loopback by default, Basic
 auth unless anonymous is asked for, a non-loopback plain-HTTP feed refused unless the operator says it is an isolated lab, optional TLS,
 `/healthz`, no Zenoh, fusion, feed lease, release rules or edge documents. A record that came from SitaWare (`_ingress: sitaware_nvg`) is never
 served back to it; nor are SitaWare's own force tracks read back over NFFI/FFI (`_src` nffi/ffi).
@@ -20,7 +20,6 @@ import base64
 import hashlib
 import hmac
 import json
-import math
 import os
 import ssl
 import stat
@@ -35,6 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from layers.vendors.sitaware.sitaware_layer import (
     _ACCESS_LOG_INTERVAL_S, _TOPIC_SIDC, _TOPIC_STALE_S, NVGFeedCache, _left_out_of_nvg, _radar_markers, _resolve_sidc,
 )
+from layers.vendors.tak.tak_layer import _track_stale_s
 from protocols.vendors.sitaware import nvg
 from translator import engine
 from translator.c2 import first_match
@@ -54,7 +54,7 @@ def basic_authorized(header: str | None, username: str, password: str) -> bool:
 
 def check_feed_settings(bind: str, port: int, path: str, user: str, password: str, allow_anonymous: bool, allow_insecure_http: bool,
                         tls_cert: str, tls_key: str) -> None:
-    """The gateway's refusals (sitaware_bridge._validate_args), with the same setting names."""
+    """The settings that are refused."""
     if not path.startswith("/") or "?" in path or "#" in path:
         raise SystemExit("SITAWARE_HQ_NVG_PATH must be an absolute path without query/fragment")
     if not (0 <= port <= 65535):
@@ -195,14 +195,9 @@ class NvgSink:
                 return
         pattern = first_match(_TOPIC_SIDC, topic)
         if pattern is None:
-            return                                   # no SIDC for this kind of object: the gateway would not serve it either
+            return                                   # no SIDC for this kind of object: a routed deployment does not serve it either
         item_stale_s = max(self.stale_s, _TOPIC_STALE_S.get(pattern, self.stale_s))
-        try:                                         # a publisher may ask for longer for what it re-sends rarely
-            wanted = float(track.get("stale_s"))
-            if math.isfinite(wanted) and 1 <= wanted <= 3600:
-                item_stale_s = wanted
-        except (TypeError, ValueError):
-            pass
+        item_stale_s = _track_stale_s(track, item_stale_s)     # a publisher may ask for longer for what it re-sends rarely
         uid = self.cache.upsert(track, _resolve_sidc(_TOPIC_SIDC[pattern], track), stale_s=item_stale_s)
         if self.verbose and uid:
             print("NVG feed cached {}".format(uid), flush=True)
@@ -234,7 +229,7 @@ def export_host(url: str) -> str:
 
 
 def fetch(url: str, ca_file: str | None = None, allow_http: bool = False) -> bytes:
-    """GET the export, as the gateway's sitaware_nvg_bridge.fetch does. Errors name the reason, never the address. The server certificate is
+    """GET the export, for one poll. Errors name the reason, never the address. The server certificate is
     always verified (against `ca_file` when SitaWare's CA is not in the system store); there is no switch to turn that off."""
     if not (url.startswith("https://") or (allow_http and url.startswith("http://"))):
         raise RuntimeError("the URL must use https://")

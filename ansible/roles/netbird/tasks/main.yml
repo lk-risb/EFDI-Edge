@@ -78,7 +78,7 @@
   changed_when: false
 
 # A machine that already had a NetBird identity (a cloned RutOS backup, reused hardware) has a wt0 address, so the join above is skipped and the
-# setup key is never spent: it keeps its old name and groups with no error. Check who we really are. (Pattern from the moon-pod bring-up notes.)
+# setup key is never spent: it keeps its old name and groups with no error. Check who we really are.
 - name: Read NetBird status
   become: true
   ansible.builtin.command: netbird status

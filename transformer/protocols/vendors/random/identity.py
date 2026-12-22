@@ -10,6 +10,16 @@ _ICAO = re.compile(r"(?:icao(?:24)?|hex|mode-?s)?[\s:_=-]*(?:0x)?([0-9a-f]{1,6})
 _NO_ICAO = {"000000", "ffffff"}              # what a transponder or a decoder sends when it has no address: many aircraft at once
 _MMSI = re.compile(r"(?:mmsi)?[\s:_=-]*(\d{1,9})(?:\.0)?", re.I)
 _FLIGHT = re.compile(r"([A-Z]{2,3})0+(\d+[A-Z]{0,2})")
+# What XML 1.0 cannot carry: control characters (not tab, line feed, carriage return), lone surrogates, U+FFFE and U+FFFF.
+XML_FORBIDDEN = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def clean_text(track: dict) -> dict:
+    """Drop from every text of `track` (in place, and returned) the characters no XML or JSON output can carry: the track keeps, they go."""
+    for key, value in track.items():
+        if isinstance(value, str) and XML_FORBIDDEN.search(value):
+            track[key] = XML_FORBIDDEN.sub("", value)
+    return track
 
 
 def icao(value) -> str:
@@ -48,6 +58,7 @@ def name_key(value) -> str:
 
 def normalize(track: dict) -> dict:
     """Rewrite the identifiers of `track` in place (and return it). Call signs keep their spelling, only filler at the ends goes."""
+    clean_text(track)
     raw = track.get("icao24")
     if raw not in (None, ""):
         address = icao(raw)

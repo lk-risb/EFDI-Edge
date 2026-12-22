@@ -28,6 +28,8 @@ import json
 import re
 import time
 
+from protocols.vendors.random import finite
+
 
 # (lat, lon) — approximate site coordinates, not the camera's exact mount
 # point (not published, and not needed at this zoom level).
@@ -50,7 +52,7 @@ def normalize(payload: dict, key: str) -> dict | None:
     if not isinstance(payload, dict):
         return None
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    num_detections = data.get("num_detections")
+    num_detections = finite.number(data.get("num_detections"))
     lat, lon = coords
 
     record = {
@@ -64,7 +66,7 @@ def normalize(payload: dict, key: str) -> dict | None:
         "lon_deg": lon,
         "is_online": True,
     }
-    if isinstance(num_detections, (int, float)) and num_detections > 0:
+    if num_detections and num_detections > 0:
         record["last_detection_ts"] = time.time()
         record["detection_count"] = int(num_detections)
     return record

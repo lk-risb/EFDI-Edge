@@ -210,3 +210,17 @@ def test_mode_c_height_skips_the_two_spare_bits(fspec, read, code, feet):
     """I020/100 and I048/100 are the same item: V, G, two spare bits, then the twelve pulses."""
     record, end = read(bytes.fromhex(fspec + "0102" + "%04x" % code + "0000"))
     assert record["mode_c_alt_ft"] == feet and end == len(fspec) // 2 + 6
+
+
+def test_a_block_of_another_edition_is_not_read_as_targets():
+    """An older CAT-062 has other items behind the same field numbers. Read with this layout, its time of day is past midnight and its positions are
+    nonsense that can still fall on the map. Seen in recorded traffic that no decoder at hand could read."""
+    from protocols.vendors.asterix import cat
+
+    def block(time_of_day: float) -> bytes:
+        body = bytes([0b10111000, 25, 100, 1]) + int(time_of_day * 128).to_bytes(3, "big") + int(54.0 / (180 / 2 ** 25)).to_bytes(4, "big") + int(25.0 / (180 / 2 ** 25)).to_bytes(4, "big")
+        return bytes([62]) + (len(body) + 3).to_bytes(2, "big") + body
+
+    decoder = cat.new_decoder({"category": "62"})
+    assert len(decoder.decode(block(46000.0), "x")) == 1
+    assert decoder.decode(block(122880.0), "x") == []

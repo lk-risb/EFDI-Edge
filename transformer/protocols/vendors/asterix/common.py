@@ -169,7 +169,7 @@ def decode_bds30(mb: bytes) -> dict:
 
 
 # BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
+# bds17.py (github.com/junzis/pyModeS) — see docs/references/asterix-specs/ASTERIX.md.
 def decode_bds10(mb: bytes) -> dict:
     """BDS 1,0 Data Link Capability Report."""
     v = int.from_bytes(mb[:7], "big")

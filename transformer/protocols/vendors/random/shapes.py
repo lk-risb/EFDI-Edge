@@ -18,6 +18,11 @@ def valid_point(lon, lat) -> bool:
             and -180 <= lon <= 180 and -90 <= lat <= 90)
 
 
+def wrap_lon(lon: float) -> float:
+    """A longitude past the date line, brought back into -180..180; one already inside is returned as it is."""
+    return lon if -180 <= lon <= 180 else (lon + 180) % 360 - 180
+
+
 def thin(points: list) -> list:
     """At most MAX_SHAPE_VERTICES points, first and last kept."""
     if len(points) <= MAX_SHAPE_VERTICES:
@@ -43,7 +48,7 @@ def ellipse_ring(lon: float, lat: float, semi_major_m: float, semi_minor_m: floa
         along, across = a * math.cos(t), b * math.sin(t)          # along the major axis, then across it
         north = along * math.cos(rot) - across * math.sin(rot)
         east = along * math.sin(rot) + across * math.cos(rot)
-        ring.append([round(lon + math.degrees(east / (EARTH_RADIUS_M * cos_lat)), 6),
+        ring.append([round(wrap_lon(lon + math.degrees(east / (EARTH_RADIUS_M * cos_lat))), 6),
                      round(lat + math.degrees(north / EARTH_RADIUS_M), 6)])
     ring.append(ring[0])
     return ring
@@ -67,7 +72,7 @@ def ellipse_arc(lon: float, lat: float, rx_m: float, ry_m: float, rotation_deg: 
         t = math.radians(start + span * i / steps)
         r = a * b / math.hypot(b * math.sin(t), a * math.cos(t))          # the ellipse's distance at that bearing
         bearing = t + math.radians(rot)
-        line.append([round(lon + math.degrees(r * math.sin(bearing) / (EARTH_RADIUS_M * cos_lat)), 6),
+        line.append([round(wrap_lon(lon + math.degrees(r * math.sin(bearing) / (EARTH_RADIUS_M * cos_lat))), 6),
                      round(lat + math.degrees(r * math.cos(bearing) / EARTH_RADIUS_M), 6)])
     return line
 
@@ -130,5 +135,8 @@ def centre(points: list) -> list:
     """The mean of a ring's vertices (its repeated closing point left out) or a line's middle vertex: where the shape's anchor sits."""
     if len(points) > 2 and points[0] == points[-1]:
         body = points[:-1]
-        return [round(sum(p[0] for p in body) / len(body), 6), round(sum(p[1] for p in body) / len(body), 6)]
+        lons = [p[0] for p in body]
+        if max(lons) - min(lons) > 180:                    # across the date line: average on one side of it
+            lons = [x + 360 if x < 0 else x for x in lons]
+        return [round(wrap_lon(sum(lons) / len(body)), 6), round(sum(p[1] for p in body) / len(body), 6)]
     return points[len(points) // 2]

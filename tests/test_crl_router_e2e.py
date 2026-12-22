@@ -98,7 +98,7 @@ def test_a_revoked_certificate_is_refused_and_a_valid_one_connects():
         for src, dst in (("test-edge.pem", "router-cert.pem"), ("test-edge-key.pem", "router-key.pem"), ("ca.pem", "ca-root.pem")):
             shutil.copy(d / src, tls / dst)
         env = dict(os.environ, ZENOH_LISTEN_PORT=str(EDGE_TLS), ZENOH_LOCAL_TCP_PORT=str(EDGE_LOCAL), ZENOH_CONNECT_ENDPOINTS="[]",
-                   PARTNER_NAMESPACE="test-edge", INBOUND_NAMESPACE="xx/org/test-edge", NAMESPACE_PREFIX="xx/org", NAMESPACE_ROOT="xx",
+                   PARTNER_NAMESPACE="test-edge", INBOUND_NAMESPACE="xx/org/test-edge", NAMESPACE_PREFIX="xx/org",
                    DATA_TOPIC_ROOT="xx/org/test-edge", POD_STATE_DIR=str(d), LISTEN_CERT_PEM="/etc/zenoh/tls/router-cert.pem",
                    LISTEN_KEY_PEM="/etc/zenoh/tls/router-key.pem", CONNECT_CERT_PEM="/etc/zenoh/tls/router-cert.pem",
                    CONNECT_KEY_PEM="/etc/zenoh/tls/router-key.pem", CA_ROOTS_PEM="/etc/zenoh/tls/ca-root.pem",

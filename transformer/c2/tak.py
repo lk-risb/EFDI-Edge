@@ -1,16 +1,16 @@
 """Direct mode and TAK Server, both ways, with no Zenoh.
 
-Out (`TakSink`): every record the routes decode becomes CoT through the gateway's own layer (layers/vendors/tak/tak_layer.py, unchanged) and goes
-to TAK Server over the gateway's own writer (protocols/vendors/random/tak_transport.py: plain TCP, or TLS with a client certificate, one writer
-thread, reconnect, bounded queue). What the gateway's `tak_bridge.py --direction out` does around the layer is repeated here, without its Zenoh
-subscriptions, fusion, twin hold-back, feed lease, release rules and latency report (that file imports Zenoh, so it is not copied):
+Out (`TakSink`): every record the routes decode becomes CoT through the TAK layer (layers/vendors/tak/tak_layer.py) and goes
+to TAK Server over the TAK writer (protocols/vendors/random/tak_transport.py: plain TCP, or TLS with a client certificate, one writer
+thread, reconnect, bounded queue). What a routed deployment does around the layer is repeated here, without Zenoh
+subscriptions, fusion, twin hold-back, feed lease, release rules and latency report:
 a delete (`_delete`) becomes a CoT delete (a drawing-tool type for a shape or trail), a trail goes when its marker has not been sent for
 TAK_TRAIL_ORPHAN_S, a moving marker is dead-reckoned between reports, a radar site status becomes the site marker and its beam. The UID is
 percent-encoded at the CoT output by tak_layer (WinTAK 5.8 breaks on an apostrophe). A record that came from TAK itself (`_ingress: tak_server`)
-is never sent back. Raw CAT-48/CAT-20 tracks are NOT held back as the gateway does (it waits for its fusion to re-key them): direct mode has
-no fusion, so holding them back would hide every radar track for good.
+is never sent back. Raw CAT-48/CAT-20 tracks are not held back to wait for a fusion service to re-key them: direct mode has none, so holding
+them back would hide every radar track for good.
 
-In (`TakSource`): a second connection to TAK Server's streaming port, as the gateway's `--direction in`. The bytes are cut into whole
+In (`TakSource`): a second connection to TAK Server's streaming port, for reading. The bytes are cut into whole
 <event> frames and decoded by the `cot` route (protocols/vendors/tak/cot.py) through the engine, so its checks run as on any source; every
 record is stamped `_ingress: tak_server`. CoT this system sent that TAK reflects back is dropped by cot.py (detail/efdi role fabric-export).
 """
@@ -25,17 +25,18 @@ import time
 
 from layers.vendors.tak import radar_marker
 from layers.vendors.tak.tak_layer import (
-    LAND_STALE_S, _DR_MIN_MS, _DR_TICK_S, _RADAR_COT_TYPE, _TOPIC_COT,
-    _course, _delete_point_cot, _extrapolate_pos, _is_adsb_surface_vehicle, _is_ground_station,
-    _radar_cot_type, _radar_status, _radar_status_lock, _speed_ms, _track_stale_s, _uid, shape_cots, track_to_cot,
+    LAND_STALE_S, _DR_MIN_MS, _DR_TICK_S, _TOPIC_COT,
+    _course, _delete_point_cot, _extrapolate_pos, cot_type_for,
+    _radar_cot_type, _radar_status, _radar_status_lock, _speed_ms, _uid, shape_cots, track_to_cot,
 )
+from protocols.vendors.random import finite
 from protocols.vendors.random.tak_transport import TcpSender, _enable_keepalive
 from protocols.vendors.tak import cot
 from translator import engine
 from translator.c2 import first_match, key_matches
 
 TRAIL_SUFFIX = "-TRAIL"
-RADAR_STATUS_KEY = "land/*/radar/*/radar/**"                 # the gateway's radar status subscription, relative to the root
+RADAR_STATUS_KEY = "land/*/radar/*/radar/**"                 # radar status keys, relative to the root
 
 
 def _env_float(name: str, default: float) -> float:
@@ -72,21 +73,15 @@ class TakSink:
     def offer(self, topic: str, track: dict) -> None:
         if track.get("_ingress") == "tak_server":
             return                                   # came from this TAK Server: never back into it
-        if key_matches(RADAR_STATUS_KEY, topic):
-            return self._radar_site(topic, track)
         if track.get("_delete"):
             return self._delete(track)
+        if key_matches(RADAR_STATUS_KEY, topic):
+            return self._radar_site(topic, track)
         pattern = first_match(_TOPIC_COT, topic)
         if pattern is None:
-            return                                   # no layer entry for this kind of object: the gateway would not send it either
+            return                                   # no layer entry for this kind of object: a routed deployment does not send it either
         cot_type_or_fn, stale_s = _TOPIC_COT[pattern]
-        if _is_adsb_surface_vehicle(track):
-            cot_type, stale_used = "a-n-G-E-V", LAND_STALE_S
-        elif _is_ground_station(track):
-            cot_type, stale_used = _RADAR_COT_TYPE, LAND_STALE_S
-        else:
-            cot_type = cot_type_or_fn(track) if callable(cot_type_or_fn) else cot_type_or_fn
-            stale_used = _track_stale_s(track, stale_s)
+        cot_type, stale_used = cot_type_for(track, cot_type_or_fn, stale_s)
         events = shape_cots(track, cot_type, stale_s=stale_used)
         if not events:
             return
@@ -103,7 +98,7 @@ class TakSink:
                 self.marker_seen[uid] = now
             lat, lon = track.get("lat_deg"), track.get("lon_deg")
             if lat is not None and lon is not None and not track.get("_extrap") and track.get("_src") != "AARTOS":
-                self.dr[uid] = {"track": track, "cot_type": cot_type, "stale_s": stale_used, "base_ts": float(track.get("_ts", now)),
+                self.dr[uid] = {"track": track, "cot_type": cot_type, "stale_s": stale_used, "base_ts": finite.number(track.get("_ts")) or now,
                                 "base_lat": lat, "base_lon": lon}
         if self.verbose:
             print("CoT {} uid={} src={}".format(cot_type, uid, track.get("_src", "?")), flush=True)
@@ -117,6 +112,8 @@ class TakSink:
             self.marker_seen.pop(uid, None)
             trail = self.trail_sent.pop(uid + TRAIL_SUFFIX, None) is not None
             self.drawn.discard(uid + TRAIL_SUFFIX)
+        # or the keepalive would draw a deleted site again; a delete may name it by its bare uid only
+        self.radar.forget_where(lambda status: _uid(status) == uid or (track.get("uid") and status.get("uid") == track["uid"]))
         self.sender.send(_delete_point_cot(uid, track.get("_ts"), "u-d-f" if drawn else "a-u-G"))
         if trail:                                    # the trail goes with its marker
             self.sender.send(_delete_point_cot(uid + TRAIL_SUFFIX, track.get("_ts"), "u-d-f"))
@@ -124,7 +121,7 @@ class TakSink:
             print("CoT deleted {}".format(uid), flush=True)
 
     def _radar_site(self, topic: str, track: dict) -> None:
-        """A radar status: the site marker (only when the route's radar_privacy left it a position) and the beam, as the gateway draws them."""
+        """A radar status: the site marker (only when the route's radar_privacy left it a position) and the beam, as they are drawn everywhere."""
         civil = "/radar/neutral/radar" in "/" + topic
         sac, sic = track.get("sac"), track.get("sic")
         track = self.radar.update(track)
@@ -221,7 +218,7 @@ class CotStream:
 
 
 def open_tak(host: str, port: int, tls: bool, cert: str | None, key: str | None, ca: str | None, server_name: str | None) -> socket.socket:
-    """A connection to TAK Server for reading, set up as the gateway's tak_bridge does (keepalive, TLS with the server name checked)."""
+    """A connection to TAK Server for reading, with keepalive, and TLS with the server name checked."""
     raw = socket.create_connection((host, port), timeout=30)
     _enable_keepalive(raw)
     if not tls:

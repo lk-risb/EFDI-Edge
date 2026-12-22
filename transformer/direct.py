@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""direct.py: the transformer straight to the C2 systems, TAK Server and SitaWare HQ, with no Zenoh and no gateway in the path.
+"""direct.py: the transformer straight to the C2 systems, TAK Server and SitaWare HQ, with no Zenoh and no router in the path.
 
     direct.py [ROUTE@SOURCE ...] --to tak,sitaware [--from tak,sitaware] [--merge] [-v]
 
@@ -11,8 +11,9 @@ datagram (or one read from a TCP connection) is one message, so send JSON over U
 
 --to names where every decoded record goes: `tak` (CoT to TAK Server) and/or `sitaware` (the NVG 2.0 feed SitaWare pulls).
 --from adds the C2 systems as sources: `tak` (TAK Server's stream, through the `cot` route) and/or `sitaware` (SitaWare's NVG export,
-through the `nvg` route), so TAK -> SitaWare and SitaWare -> TAK work without anything else. A record never goes back to the C2 system it
-came from. --merge draws one marker for one object: two radars that see the same target, and radar with ADS-B by ICAO address or squawk
+through the `nvg` route), so SitaWare -> TAK and TAK markers -> SitaWare work without anything else. A record never goes back to the C2 system
+it came from. TAK users (devices with a position) do NOT reach SitaWare in direct mode: SitaWare takes force tracking over NFFI/FFI, which direct
+mode does not have. --merge draws one marker for one object: two radars that see the same target, and radar with ADS-B by ICAO address or squawk
 (fusion/track_merge.py). The settings (environment) are listed in README.md, "Direct to TAK and SitaWare".
 
 Zenoh is never imported: the engine's sources and outputs are given a `c2.Fanout` in place of a session, and translator/fabric.py loads

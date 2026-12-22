@@ -1,4 +1,4 @@
-"""Polygon helpers shared by the bridges that draw regions (dangausakis zones, deepstate)."""
+"""Polygon helpers for whatever draws large regions."""
 
 
 def _perp(p, a, b):

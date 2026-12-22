@@ -27,7 +27,7 @@ A vector says what `decode()` must return for one input. Two kinds, named in eac
 - **Cross-checked with an independent decoder (2026-11-16)**: `tools/asterix-cross-check.py` parses every ASTERIX vector with the `asterix_decoder`
   package (scratch venv). It reads the items of cats 2, 8, 10, 11, 15, 19, 20, 21, 23, 25, 32, 34, 48, 62, 63, 65, 205, 247; for the hand-built CAT-021,
   CAT-048 and CAT-034 and the round-trip CAT-010/011/020/062 frames the values (position, time, altitude, track number, address, speed, heading) equal the
-  ones in the vectors (its CAT-034 position differs in the 7th digit: it rounds the 180/2^23 constant). It reads nothing from the frames of cats 9, 16, 17, 18 and 150 because the package has no definition for them (earlier text here said the standard does not define those layouts: that was wrong; the specification files do).
+  ones in the vectors (its CAT-034 position differs in the 7th digit: it rounds the 180/2^23 constant). It reads nothing from the frames of cats 9, 16, 17, 18 and 150 because the package has no definition for them.
 - CAT-001 and CAT-007 give no record without a radar site (`site_lat`/`site_lon`, `CAT1_RADAR_LAT/LON`): a plot is never given an invented position
   (vectors `polar-plot-without-a-site-is-not-a-track`); CAT-034 emits one status per rotation, on the north marker only.
 
@@ -37,7 +37,7 @@ A vector says what `decode()` must return for one input. Two kinds, named in eac
   needs a profile (`env` in the vector sets `STANAG4586_PROFILE=legacy_ed3_approx`, an approximation: a real VSM needs its own ICD).
 - `tests/test_protocol_vectors.py::test_every_route_has_a_vector` fails when a route has no vector, so a new protocol cannot be added without one.
 
-- **Built from the specification files (2026-11-16)**: `tools/asterix-spec-vectors.py --specs ~/Projects/EFDI-Allies/docs/references/asterix-specs --write` reads the
+- **Built from the specification files (2026-11-16)**: `tools/asterix-spec-vectors.py --specs docs/references/asterix-specs --write` reads the
   `.ast` file of each category (UAP, item sizes, scale factors), builds one record from the simple fixed items with a distinct raw value per field, and pins every
   field the decoder reports back with the value the specification gives (raw * scale; a factor for the unit the decoder converts to). 22 categories:
   2, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 23, 25, 32, 48, 62, 63, 65, 150, 205, 240, 247. The tool lists what the decoder did not report (message-type tables

@@ -1,27 +1,24 @@
 """Shared TAK Server TCP/TLS transport — used by any layer that streams CoT
-or GeoChat events to TAK (tak_layer.py, tak_alert_layer.py, ...).
+or GeoChat events to TAK (markers, shapes, chat).
 """
 
 import os
 import queue
-import re
 import socket
 import ssl
 import sys
 import threading
 
+from protocols.vendors.random.identity import XML_FORBIDDEN as _XML_FORBIDDEN
 from protocols.vendors.random.data_stats import record_out
 
-# one stats file per sender process (tak_layer, tak_alert_layer): processes sharing a file would overwrite each other
+# one stats file per sender process (one per kind of output): processes sharing a file would overwrite each other
 # one counter file per process: TAK server rows run the same script once per row (TAK_ROW), and the files are overwritten, not summed
 _STATS_KEY = "egress-c2-tak-push-" + os.path.basename(sys.argv[0]).removesuffix(".py") + ("-" + os.environ["TAK_ROW"] if os.environ.get("TAK_ROW") else "")
 RECONNECT_S    = 5
 SEND_TIMEOUT_S = 10
 TAK_QUEUE_MAX  = 10000   # bounded CoT backlog; drops oldest when a link stalls
 TAK_QUEUE_MAX_BYTES = int(os.environ.get("TAK_QUEUE_MAX_BYTES", str(64 * 1024 * 1024)))   # a count alone is not a memory bound: drawings run to hundreds of KB
-# Characters XML 1.0 forbids (and lone surrogates, which UTF-8 cannot encode): a track string from any source may carry them, and one such
-# event must not fail the encode below, which used to close the socket and leave TAK without data for every user.
-_XML_FORBIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _enable_keepalive(sock: socket.socket) -> None:
@@ -76,8 +73,8 @@ class TcpSender:
         self._cafile   = cafile
         self._server_name = server_name
         self.drop_tak_ingress = True
-        self.peer_fingerprint = None          # sha256 of the TAK Server's TLS certificate once connected: the same from every gateway, whatever address it dials
-        self.gate = None                      # callable -> bool; False = another gateway feeds this TAK Server now (feed_lease.py), so nothing is queued
+        self.peer_fingerprint = None          # sha256 of the TAK Server's TLS certificate once connected: the same for every sender, whatever address it dials
+        self.gate = None                      # callable -> bool; False = another instance feeds this TAK Server now, so nothing is queued
         self._q: "queue.Queue[str]" = queue.Queue(maxsize=TAK_QUEUE_MAX)
         self._bytes = 0                       # bytes waiting in _q
         self._bytes_lock = threading.Lock()

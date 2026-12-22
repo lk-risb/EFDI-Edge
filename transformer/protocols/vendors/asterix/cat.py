@@ -2131,12 +2131,7 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
 # INCS: passive/multi-static "non-cooperative" surveillance (e.g. passive
 # coherent location off illuminators of opportunity) — a genuine radar-like
 # track/plot for targets that carry no transponder. Single UAP, 26 FRNs.
-# Unlike every other category this session, the full spec text (not just an
-# AI-summarized fetch) was pulled directly into this repo and read verbatim
-# before implementing — see docs/references/asterix-specs/cat015/cat-1.2.ast
-# and docs/references/ASTERIX.md. No real captured traffic to validate
-# against; same "unverified against live feed" caveat as every other
-# category added this session.
+# Written from the specification file docs/references/asterix-specs/cat015/cat-1.2.ast. Not checked against real traffic.
 #
 # Position can arrive two ways: I015/600's P84 (WGS-84 lat/lon, itself
 # presence-gated INSIDE the compound — it can be absent even when FRN13 is
@@ -7063,6 +7058,8 @@ class Decoder:
             return []
         out = []
         for record, hints in self.records(frame[3:], self.options, self.state):
+            if record.get("tod_s", 0) > 86400:
+                return []                                 # no such time of day: the sender uses another edition, so nothing in the block can be trusted
             _keep_valid(record)
             if hints["event"] in ("track", "air", "ground") and not self._remember(record):
                 continue

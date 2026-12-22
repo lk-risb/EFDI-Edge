@@ -50,7 +50,7 @@ def test_two_objects_with_a_similar_name_stay_two(first, second):
 
 
 def test_one_object_named_by_two_feeds_is_still_one():
-    assert hidden((track("minerva:deltaquad-5"), AIR), (track("telemetry:deltaquad-5"), About(source="b", dimension="air"))) == {"telemetry:deltaquad-5"}
+    assert hidden((track("sim:deltaquad-5"), AIR), (track("telemetry:deltaquad-5"), About(source="b", dimension="air"))) == {"telemetry:deltaquad-5"}
 
 
 @pytest.mark.parametrize("record, about", [

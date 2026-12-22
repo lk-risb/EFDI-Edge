@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Load a KEY=VALUE settings file WITHOUT letting the shell run what is in a value (`$(...)`, a backtick, `;`): the console writes compose/.env, so a
-# value is data, never a command (same rule as the loader in start.sh; goat changelog 2026-11-13 fixed the same class). One pair of surrounding
+# value is data, never a command (same rule as the loader in start.sh). One pair of surrounding
 # quotes is removed so a hand-edited `KEY="a b"` still works. Usage: efdi_load_env <file>   (variables are exported)
 efdi_load_env() {
     local file="$1" line key val

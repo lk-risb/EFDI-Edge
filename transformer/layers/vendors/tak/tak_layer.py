@@ -1,34 +1,12 @@
 #!/usr/bin/env python3
-"""tak_layer.py — Zenoh EFDI track topics → TAK Server / ATAK CoT bridge.
+"""tak_layer.py — how a track looks in TAK: topic track records to Cursor-on-Target (CoT) XML. Look only: whoever uses it (c2/tak.py in
+direct mode) has the connection to TAK Server.
 
-Subscribes to all EFDI track topics and forwards position updates as
-Cursor-on-Target (CoT) XML to a TAK Server over TCP.
-All connected ATAK / iTAK / TAKX / WinTAK devices see the tracks automatically
-through the server — no per-device configuration, no multicast required.
+Send over mutual TLS to TAK Server's streaming port (8089). Do NOT use port 8087: that is the anonymous `stdtcp` input, TAK Server accepts
+every byte written to it but does not distribute those events to the 8089 subscribers, so nothing reaches WinTAK/ATAK.
 
-Transport — mutual TLS on the official TAK Server streaming port 8089:
-  --host <ip> --port 8089 --tls --cert cert.pem --key key.pem --ca ca.pem
-  Generate certs with: make add-service NAME=efdi-pod  (in the TAK repo)
-
-Do NOT use port 8087. That is the anonymous `stdtcp` input: TAK Server accepts
-and ACKs every byte written to it, but does not distribute those events to the
-8089 subscribers, so nothing ever reaches WinTAK/ATAK. Only an authenticated
-8089 connection lands in the __ANON__ group the clients are subscribed to.
-Plaintext TCP to another port stays supported (omit --tls) for a local relay.
-
-Zenoh topics consumed (5 main categories):
-  AIR:   <ORG>/air/civ/json/tracks    → CoT a-f-A-C-F / a-h-A-C-F (civil, hostile if RU/BY)
-         <ORG>/air/mil/json/tracks    → CoT a-n-A-M-F / a-h-A-M-F (military, hostile if RU/BY)
-         <ORG>/air/radar/json/tracks  → CoT a-u-A     (radar return, unidentified)
-         <ORG>/air/sapient/fused/json/tracks→ CoT a-u-A     (SAPIENT sensor track)
-  LAND:  <ORG>/land/civ/json/tracks   → CoT a-f-G-E-V-C (friendly ground vehicle)
-         <ORG>/land/nffi/json/tracks  → CoT a-f-G-U-C (NATO NFFI friendly forces)
-  SEA:   <ORG>/sea/civ/json/tracks    → CoT a-f-S-X-L / a-h-S-X-L (hostile if RU/BY MMSI)
-  SPACE: <ORG>/space/json/tracks      → CoT a-f-P     (satellite)
-
-Run:
-    venv/bin/python3 tak_layer.py --host 100.64.x.x --port 8089 --tls       # mTLS → official TAK Server
-        --cert cert.pem --key key.pem --ca ca.pem
+Which keys are drawn, and as what, is _TOPIC_COT below: <domain>/<source>/.../<affiliation>/<entity>/... under the topic root, for the
+air, land, sea, space and env domains. sitaware_layer.py has the same keys for SitaWare.
 """
 
 import base64
@@ -46,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 
 from namespace_prefix import topic_root
-from protocols.vendors.random import ground_unit, identity
+from protocols.vendors.random import finite, ground_unit, identity, shapes
 from protocols.vendors.random.airframe import is_rotorcraft
 
 
@@ -59,16 +37,15 @@ except Exception:
     _MGRS_RE = None
 
 TOPIC_ROOT = topic_root()
-# Prefer the local router (plaintext, no TLS handshake over relay) when running
-# inside the compose stack. Falls back to the remote router for standalone use.
 
-# Base lifetime for high-rate sources.
+# How long a marker lives without a new report, the same in TAK and SitaWare (sitaware_layer takes its longer ones from _TOPIC_COT).
+# The one exception is a radar site: TAK repeats it (keepalive), SitaWare gives it radar_marker.SILENT_HOLD_S.
 AIR_STALE_S    = 120
 SEA_STALE_S    = 300     # vessels: Class B sends every 30-180s; 5 min covers worst case
 LAND_STALE_S   = 120     # ground vehicles
 COT_STALE_S    = AIR_STALE_S  # default (air)
 SAT_STALE_S    = 300     # satellites: polled every 60s, 5 min gives 5× margin
-ENV_STALE_S    = 3600    # weather stations: polled every 15–30 min, 1 h gives plenty of margin
+ENV_STALE_S    = 7200    # weather stations: polled every 15–30 min
 
 # A drawn shape (zone, trail) is cut to this many vertices; the bridges simplify below it.
 MAX_SHAPE_POINTS = 20000
@@ -83,7 +60,7 @@ _DR_MIN_MS   = 5.15  # don't extrapolate below ~10 kt (5.15 m/s)
 
 # Emergency squawk codes (ICAO Annex 10) — labels the track's own CoT remarks
 # text (_build_remarks below). Broadcasting a GeoChat alert to every TAK
-# client on these conditions is a separate concern; see layers/tak_alert_layer.py.
+# client on these conditions is a separate concern; a separate concern from drawing.
 _EMERGENCY_SQUAWK = {"7500": "HIJACK", "7600": "COMMS FAILURE", "7700": "MAYDAY"}
 
 # CAT-48 I048/020 target report descriptor TYP subfield (cat.py's _TYP048) —
@@ -169,69 +146,33 @@ def _unknown_air_type(track: dict) -> str:
     if any(token in object_class for token in ("drone", "uas", "uav", "quadcopter")):
         return "a-u-A-M-F-Q"
     if track.get("icao24") or track.get("peer_icao24"):
-        # Mode-S traffic with no declared affiliation, from a partner feed: the same aircraft that
-        # dangausakis reports as civil. One type for it, or the marker flips between the two feeds.
-        return _CIV_AIR_TYPE
+        # Mode-S traffic with no declared affiliation, from a partner feed: the same aircraft another feed
+        # reports as civil. One type for it, or the marker flips between the two feeds.
+        return _wing(_CIV_AIR_TYPE)(track)
     # No ICAO address, no class: a plain unknown air track (`a-u-A`, the client draws the generic unknown air frame). Not "civil fixed wing"
     # (-C-F): nothing in the source says so, and an aircraft with its transponder off is exactly an unidentified one.
     return "a-u-A"
 
 _CIV_SEA_TYPE = "a-n-S-X-L"
 
-# Ground sensor site alert coloring — same icon (G-E-S) throughout, only the
-# MIL-STD-2525C affiliation letter changes based on how recently a detection
-# was reported at that sensor. Used by dronuradaras.lt: no separate drone
-# marker exists, the sensor's own marker recolors instead (there's no reliable
-# drone position, only "sensor X heard something just now").
-#
-# The cooling-down state used to be "u" (unknown — 2525's own yellow
-# convention), but ATAK/WinTAK's CoT-type dictionary doesn't have a clean
-# "Equipment > Sensor" category entry for a-u-G-E-S the way it does for
-# a-n/a-h-G-E-S — confirmed live: some dronuradaras markers were categorized
-# correctly and others weren't, with the yellow (cooling-down) ones the odd
-# ones out. Using "n" (neutral) for cooling-down too keeps the marker typed
-# correctly at the cost of green and yellow sharing one CoT type; the
-# "[COOLING DOWN — ...]" remarks text (below) still carries that state, it's
-# just not a distinct icon color anymore.
+# Ground sensor site alert colouring: the same icon (G-E-S), only the affiliation letter changes with how long ago the sensor reported a
+# detection (the sensor's own marker recolours; there is no position of the thing it heard). Red, then yellow, then back to neutral.
 _SENSOR_ALERT_HOT_S  = 60    # red  — detection within the last minute
-_SENSOR_ALERT_WARM_S = 300   # cooling down, matches the bridge's DETECT_WINDOW_S
+_SENSOR_ALERT_WARM_S = 300   # yellow — cooling down
+
+
+def _sensor_alert_side(track: dict) -> str:
+    """h, u or n: the affiliation letter of an acoustic sensor now (both C2s)."""
+    ts = finite.number(track.get("last_detection_ts"))
+    if not ts:
+        return "n"
+    age = time.time() - ts
+    return "h" if age <= _SENSOR_ALERT_HOT_S else "u" if age <= _SENSOR_ALERT_WARM_S else "n"
+
 
 def _sensor_alert_cot_type(track: dict) -> str:
-    ts = track.get("last_detection_ts")
-    if not ts:
-        return "a-n-G-E-S"   # neutral — no alert on record
-    age = time.time() - float(ts)
-    if age <= _SENSOR_ALERT_HOT_S:
-        return "a-h-G-E-S"   # red — active
-    if age <= _SENSOR_ALERT_WARM_S:
-        return "a-u-G-E-S"   # yellow — cooling down (bug: this branch was
-                              # missing entirely, so every sensor jumped
-                              # straight from red to green with no cooldown
-                              # color despite dronuradaras_bridge.py's own
-                              # decay-tick comment describing "red → yellow →
-                              # green"; _SENSOR_ALERT_WARM_S was defined but
-                              # never read anywhere until now)
-    return "a-n-G-E-S"       # neutral — reverted
+    return "a-{}-G-E-S".format(_sensor_alert_side(track))
 
-
-# Sources that must NOT reach ATAK directly — they must pass through
-# fusion (compose/protocols/fusion.py) first so the marker contains merged data.
-#
-# ADS-B relay sources: identity-only enrichment inputs, blocked until fused.
-# Raw sensor sources: kinematics are good but no identity; fusion adds
-# REG/ICAO/SQWK. Blocked here because fusion re-keys them — a CAT-48 track is
-# EFDI-RAD-<sac/sic/num> raw but EFDI-ICAO-<hex> once identified, so letting
-# both through really would draw the same contact twice.
-#
-_RAW_SENSOR_SOURCE_PREFIXES = ("ASTERIX CAT-48 ", "ASTERIX CAT-20 ")       # with the space: CAT-205 is another category
-
-
-def _is_unfused_sensor_track(track: dict, key: str) -> bool:
-    """True for a raw radar/MLAT track that must first pass through fusion."""
-    if "/fused/" in key:
-        return False
-    source = str(track.get("_src", ""))
-    return any(source.startswith(prefix) for prefix in _RAW_SENSOR_SOURCE_PREFIXES)
 
 # Schema: {domain}/{source}/{modality}/{affiliation}/{entity}/{type}/{id}/{view}
 # Wildcards: ** matches zero-or-more segments, so air/**/civ/aircraft/** catches
@@ -240,18 +181,21 @@ def _is_unfused_sensor_track(track: dict, key: str) -> bool:
 # NOTE: air/trackfusion/fused/** is caught by the broad air/** wildcards below —
 # no separate fused entries needed. They also catch SAPIENT, which
 # do not go through the radar fusion path.
-def _tak_type(default: str):
-    """The kind a TAK track arrived with (a-x-G-..., checked), on the default's side: suspect, joker and faker are drawn as hostile."""
+def _tak_type(default: str, otherwise=None):
+    """The kind a TAK track arrived with (a-x-G-..., checked), on the default's side: suspect, joker and faker are drawn as hostile.
+    A track without one is drawn as `otherwise` (a resolver), else as `default`."""
     def resolve(track):
         kind = re.fullmatch(r"a-[a-z]-(G(?:-[A-Za-z0-9]+)*)", str(track.get("cot_type") or ""))
-        return default[:4] + kind.group(1) if kind else default
+        if kind:
+            return default[:4] + kind.group(1)
+        return otherwise(track) if otherwise else default
     return resolve
 
 
 _TOPIC_COT = {
     # AIR — affiliation slot drives CoT type. Covers fused tracks
     # (air/trackfusion/fused/**) + SAPIENT.
-    # Raw CAT-48 / CAT-20 are dropped by _RAW_SENSOR_SOURCES check in make_handler.
+    # Raw CAT-48 and CAT-20 tracks match too; the gateway's output gate holds them until fusion has seen them.
     "air/**/civ/aircraft/**":    (_wing(_CIV_AIR_TYPE),  AIR_STALE_S),
     "air/**/mil/aircraft/**":    (_wing(_MIL_AIR_TYPE),  AIR_STALE_S),
     # The side is the second or third segment. `**` would also match a TYPE that is unknown, and draw hostile and friendly aircraft as unknown too.
@@ -260,10 +204,10 @@ _TOPIC_COT = {
     # LAND — full affiliation matrix for SitaWare / NFFI
     "land/**/civ/vehicle/**":    ("a-f-G-E-V-C", LAND_STALE_S),
     "land/**/neutral/station/**":("a-n-G-E-S",   LAND_STALE_S),   # ground sensor equipment, as sitaware_layer's SNGPES
-    "land/**/friendly/unit/**":  (lambda track: ground_unit.friendly_unit_cot_type(track.get("unit_type") or track.get("sidc")), LAND_STALE_S),   # NFFI/FFI and SitaWare NVG: by the symbol
-    "land/**/hostile/unit/**":   (lambda track: "a-h-G-U-C" + ground_unit.cot_suffix(track.get("arm")), LAND_STALE_S),   # DeepState units: the arm of service when known, else the generic Combat unit
-    "land/**/neutral/unit/**":   ("a-n-G-U-C",   LAND_STALE_S),
-    "land/**/unknown/unit/**":   ("a-u-G-U-C",   LAND_STALE_S),
+    "land/**/friendly/unit/**":  (_tak_type("a-f-G", lambda track: ground_unit.friendly_unit_cot_type(track.get("unit_type") or track.get("sidc"))), LAND_STALE_S),   # NFFI/FFI and SitaWare NVG: by the symbol
+    "land/**/hostile/unit/**":   (_tak_type("a-h-G", lambda track: "a-h-G-U-C" + ground_unit.cot_suffix(track.get("arm"))), LAND_STALE_S),   # the arm of service when known, else the generic Combat unit
+    "land/**/neutral/unit/**":   (_tak_type("a-n-G-U-C"), LAND_STALE_S),
+    "land/**/unknown/unit/**":   (_tak_type("a-u-G-U-C"), LAND_STALE_S),
     # TAK's own things relayed to another TAK server keep the type TAK gave them (cot.py _entity_from_cot names the topic by it)
     **{"land/**/{}/{}/**".format(side, entity): (_tak_type("a-{}-G-{}".format(side[0], code)), LAND_STALE_S)
        for side in ("friendly", "hostile", "neutral", "unknown")
@@ -279,31 +223,40 @@ _TOPIC_COT = {
     "air/**/friendly/unit/**":   (_friendly_air_type, AIR_STALE_S),
     "sea/**/friendly/unit/**":   ("a-f-S",       SEA_STALE_S),  # covers subsurface too — see nffi.py's S/U -> "sea" note
     "space/**/friendly/unit/**":("a-f-P",        SAT_STALE_S),
-    "land/**/unknown/vehicle/**":("a-u-G-E-V",   LAND_STALE_S),
-    "land/**/unknown/person/**": ("a-u-G-U-C-I", LAND_STALE_S),
-    "land/**/unknown/sensor/**": ("a-u-G-E-S",   LAND_STALE_S),
+    "land/**/unknown/vehicle/**":(_tak_type("a-u-G-E-V"),   LAND_STALE_S),
+    "land/**/unknown/person/**": (_tak_type("a-u-G-U-C-I"), LAND_STALE_S),
+    "land/**/unknown/sensor/**": (_tak_type("a-u-G-E-S"),   LAND_STALE_S),
+    **{"land/**/{}/person/**".format(side): ("a-{}-G-U-C-I".format(side[0]), LAND_STALE_S) for side in ("friendly", "hostile", "neutral")},
+    # A record that names no kind (generic JSON: entity `unit`): the side and the dimension, nothing more. Land, friendly air and sea
+    # units have entries of their own; unknown air falls under air/*/unknown.
+    **{"{}/**/{}/unit/**".format(domain, side): ("a-{}-{}".format(side[0], letter), stale)
+       for domain, letter, stale, sides in (("air", "A", AIR_STALE_S, ("hostile", "neutral")),
+                                            ("sea", "S", SEA_STALE_S, ("hostile", "neutral", "unknown")),
+                                            ("space", "P", SAT_STALE_S, ("hostile", "neutral", "unknown")))
+       for side in sides},
     # a drawing from the other C2 (cot.drawing from TAK, nvg.py from SitaWare): drawn as a drawing-tool shape by its geometry;
     # TakEchoGuard keeps a TAK drawing out of the TAK it came from
     "land/**/unknown/overlay/**": ("u-d-f",     LAND_STALE_S),
     "land/**/neutral/zone/**":   ("a-n-G-I-R",    LAND_STALE_S),
-    # A place hit (dronestrikemap_bridge.py): the 2525B incident "Explosion" (SxGPIE----), which ATAK/WinTAK
+    # A place hit: the 2525B incident "Explosion" (SxGPIE----), which ATAK/WinTAK
     # resolve from the type's function letters like the a-n-G-E-S-E sensor above. The side is the striker's:
     # friendly = a Ukrainian strike (a place in Russia or Russian-held Ukraine), hostile = a Russian one.
     # The track asks for its own stale time.
     "land/**/hostile/incident/**":  ("a-h-G-I-E",  LAND_STALE_S),
     "land/**/friendly/incident/**": ("a-f-G-I-E",  LAND_STALE_S),
-    "land/**/neutral/incident/**":  ("a-n-G-I-E",  LAND_STALE_S),     # geoconfirmed_bridge.py: civilian and neutral events
+    "land/**/neutral/incident/**":  ("a-n-G-I-E",  LAND_STALE_S),     # civilian and neutral events
     "land/**/unknown/incident/**":  ("a-u-G-I-E",  LAND_STALE_S),
     "land/**/neutral/alert/**":  ("a-n-G-I-R",    LAND_STALE_S),
     # AIR — full affiliation matrix
     "air/**/friendly/aircraft/**": (_wing("a-f-A-M-F"),   AIR_STALE_S),
     "air/**/friendly/uav/**":      ("a-f-A-M-F-Q", AIR_STALE_S),
+    "air/**/neutral/uav/**":       ("a-n-A-M-F-Q", AIR_STALE_S),
     "air/**/hostile/aircraft/**":  (_wing("a-h-A-M-F"),   AIR_STALE_S),
     "air/**/neutral/aircraft/**":  (_wing("a-n-A-M-F"),   AIR_STALE_S),
     "air/**/hostile/uav/**":       ("a-h-A-M-F-Q", AIR_STALE_S),
-    "air/**/hostile/missile/**":   ("a-h-A-W-M",   AIR_STALE_S),   # NEPTUN missiles
-    "air/**/hostile/bomb/**":      ("a-h-A-W-B",   AIR_STALE_S),   # NEPTUN guided (glide) bombs
-    "air/**/trail/**":             ("a-h-A",       AIR_STALE_S),   # NEPTUN threat paths (drawn as a line, not a marker)
+    "air/**/hostile/missile/**":   ("a-h-A-W-M",   AIR_STALE_S),   # missiles
+    "air/**/hostile/bomb/**":      ("a-h-A-W-B",   AIR_STALE_S),   # guided (glide) bombs
+    "air/**/trail/**":             ("a-h-A",       AIR_STALE_S),   # threat paths (drawn as a line, not a marker)
     # SEA — full affiliation matrix
     "sea/**/civ/vessel/**":      (_CIV_SEA_TYPE,  SEA_STALE_S),
     "sea/**/mil/vessel/**":      ("a-n-S-W-C",   SEA_STALE_S),
@@ -321,7 +274,7 @@ _TOPIC_COT = {
     "env/weather/station/**":    ("a-n-G-E-S-E", ENV_STALE_S),    # emplaced ground sensor, as sitaware_layer's SNGPESE
     # ACOUSTIC / RF SENSOR SITES — sensor box; recolors green/yellow/red by
     # last_detection_ts (see _sensor_alert_cot_type), same icon throughout
-    "land/**/neutral/sensor/**": (_sensor_alert_cot_type, LAND_STALE_S * 2),
+    "land/**/neutral/sensor/**": (_tak_type("a-n-G-E-S", _sensor_alert_cot_type), LAND_STALE_S * 2),
 }
 
 # CAT-34 radar status has a dedicated subscriber below because it also updates
@@ -335,7 +288,7 @@ _RADAR_COT_TYPE = "a-n-G-E-S-R"
 # listen) gets the standard CoT type for that, distinct from an emitting
 # radar. See CoTtypes.xml's G-U-U-M-S-E subtree (SIGINT/Electronic Warfare).
 _RADAR_COT_TYPE_PASSIVE = "a-n-G-U-U-M-S-E-D"
-# A radar site publishes on .../radar/<friendly|neutral>/radar: the radars this pod ingests (VERA-NG, Giraffe, AARTOS) are
+# A radar site publishes on .../radar/<friendly|neutral>/radar: the radars this pod ingests (air-defence radars and drone detectors) are
 # our own military sensors, so friendly (blue), and a civil radar is neutral (green), see ASTERIX_CIVIL_RADARS in cat.py.
 # _RADAR_COT_TYPE is also the neutral type of the civil ATC ground stations seen in ADS-B.
 _MIL_RADAR_COT_TYPE = "a-f-G-E-S-R"
@@ -362,10 +315,32 @@ def _is_adsb_surface_vehicle(track: dict) -> bool:
     return str(category).strip().upper() in _ADS_B_SURFACE_VEHICLE_CATEGORIES
 
 def _is_ground_station(track: dict) -> bool:
-    cs = (track.get("callsign") or "").strip().upper()
+    cs = str(track.get("callsign") or "").strip().upper()
     if cs in _ATC_EXACT:
         return True
     return any(cs.endswith(s) for s in _ATC_SUFFIX) and len(cs) <= 8
+
+
+def ground_contact(track: dict) -> str | None:
+    """"vehicle" or "station" when a CIVIL ADS-B contact is really on the ground (by its emitter category or a tower's flight ID), else
+    None. Ask only about a track that would be drawn as a civil aircraft: a military, sided or TAK track is never redrawn, and a drone
+    stays a drone."""
+    if (track.get("_ingress") == "tak_server" or track.get("emitter_category_str") == "UAV"
+            or str(track.get("affiliation") or "").lower() not in ("", "unknown", "civ", "civil")):
+        return None
+    if _is_adsb_surface_vehicle(track):
+        return "vehicle"
+    return "station" if _is_ground_station(track) else None
+
+
+def cot_type_for(track: dict, kind, stale_s: float) -> tuple[str, float]:
+    """(CoT type, lifetime) of a track whose key gives `kind` (a type or a resolver) and `stale_s`, as _TOPIC_COT holds them."""
+    track = drawable(track)
+    cot_type = kind(track) if callable(kind) else kind
+    contact = ground_contact(track) if cot_type.startswith(_CIV_AIR_TYPE[:-1]) else None      # civil aircraft, either wing
+    if contact:
+        return ("a-n-G-E-V" if contact == "vehicle" else _RADAR_COT_TYPE), LAND_STALE_S
+    return cot_type, _track_stale_s(track, stale_s)
 
 # ---------------------------------------------------------------------------
 # Embedded icon generator — stdlib only, no Pillow needed.
@@ -538,7 +513,7 @@ def _extrapolate_pos(lat: float, lon: float, speed_ms: float,
                     math.cos(la) * math.sin(d / R) * math.cos(az))
     lo2 = lo + math.atan2(math.sin(az) * math.sin(d / R) * math.cos(la),
                           math.cos(d / R) - math.sin(la) * math.sin(la2))
-    return math.degrees(la2), math.degrees(lo2)
+    return math.degrees(la2), shapes.wrap_lon(math.degrees(lo2))
 
 
 
@@ -604,6 +579,45 @@ def _ts(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+# Fields the two layers compute with, read as text, or iterate. A foreign or relayed record can hold anything in them.
+_NUMBER_FIELDS = frozenset("""_ts airspeed_ms alt_km alt_m apparent_temperature_c azimuth_deg baro_vr_fpm beam_m cleared_fl cloud_cover_pct
+    cog_deg collimation_az_deg collimation_rng_nm current_fl doppler_kt draft_m elevation_deg feels_like_c final_alt_ft geo_vr_fpm ground_speed_kts
+    heading_deg ias_kt last_detection_ts lat_deg length_m lon_deg mach mag_hdg_deg online_since position_ce_m precipitation_mm
+    pressure_hpa radar_clock_s radar_range_m radius_km range_nm relative_humidity_pct roll_deg rotation_s rssi_db rssi_dbfs
+    sel_alt_fms_ft sel_alt_mcp_ft selected_alt_ft sog_ms speed_kts speed_ms sweep_azimuth_deg tas_kt temp_c temperature_c tod_accuracy_s
+    tod_s track_angle_rate_degs track_deg track_sigma_h_ft track_sigma_x_nm track_sigma_y_nm vertical_rate_ms wind_dir_deg
+    wind_direction_deg wind_gusts_ms wind_speed_kt wind_speed_ms""".split())
+_TEXT_FIELDS = frozenset("""_src aircraft_stand aircraft_type antenna_type arm callsign cot_type echelon shape_color shape_style sidc tak_role tak_team type unit_type departure_icao destination destination_icao
+    detection_type emergency_str emitter_category_str flight_gat flight_rules icao24 iff label mds_status name nav_status operating_as
+    painted_as peer_icao24 peer_registration place_code place_name preprog_msg psr_polarization psr_status registration rvsm
+    sat_name selected_alt_source sensor_name ship_name sid ssr_status star track_sensor transponder_status vertical_trend""".split())
+_LIST_FIELDS = frozenset(("also_reported_by", "link_tech", "mlat_receivers"))
+_AGE_FIELD = re.compile(r"(?:track|data)_age_\w+_s")
+
+
+def drawable(track: dict) -> dict:
+    """A copy of the track that can be drawn: a value of the wrong type costs that value, never the track."""
+    out = identity.clean_text(dict(track))
+    for key, value in list(out.items()):
+        if key in _NUMBER_FIELDS or _AGE_FIELD.fullmatch(str(key)):
+            if not (type(value) in (int, float) and math.isfinite(value)):
+                value = finite.number(value)
+        elif key in _TEXT_FIELDS:
+            if not isinstance(value, str):
+                value = str(value) if type(value) in (int, float) else None
+        elif key in _LIST_FIELDS:
+            value = [str(item) for item in value] if isinstance(value, list) else None
+        elif key == "msg_counts":
+            value = value if isinstance(value, dict) else None
+        else:
+            continue
+        if value is None:
+            del out[key]
+        else:
+            out[key] = value
+    return out
+
+
 def shape_cots(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> list:
     """CoT event for a track, below MAX_COT_BYTES: a zone polygon too big for TAK Server is simplified
     (Douglas-Peucker) to the most vertices that fit."""
@@ -612,7 +626,7 @@ def shape_cots(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> list
     if xml is None or len(xml.encode()) < MAX_COT_BYTES or not isinstance(geometry, dict) or geometry.get("type") != "Polygon":
         return [xml] if xml is not None else []
     from protocols.vendors.random.geo_simplify import simplify_ring
-    ring = [c for c in geometry["coordinates"][0] if isinstance(c, (list, tuple)) and len(c) >= 2]
+    ring = _ring(geometry["coordinates"])
     budget = int(len(ring) * MAX_COT_BYTES / len(xml.encode()))
     while budget >= 8:
         candidate = dict(track, geometry={"type": "Polygon", "coordinates": [simplify_ring(ring, budget)]})
@@ -644,10 +658,10 @@ def _uid(track: dict) -> str:
         if v:
             return "EFDI-{}-{}".format(id_prefix, str(v).upper())
     src = track.get("_src", "efdi")
-    cs = (track.get("callsign") or "").strip()
+    cs = str(track.get("callsign") or "").strip()
     if cs:
         return "EFDI-{}-{}".format(src, cs)
-    return "EFDI-{}-{:.5f}-{:.5f}".format(src, track.get("lat_deg", 0), track.get("lon_deg", 0))
+    return "EFDI-{}-{:.5f}-{:.5f}".format(src, finite.number(track.get("lat_deg")) or 0.0, finite.number(track.get("lon_deg")) or 0.0)
 
 
 def _cot_uid(uid: str) -> str:
@@ -1270,7 +1284,7 @@ def _build_remarks_base(track: dict, cot_type: str) -> str:
             _sec("CALIBRATION", calib_l)
             _sec("STATISTICS",  stats_l)
 
-        elif track.get("sensor_type") == "acoustic":   # ---- ACOUSTIC SENSOR SITE (dronuradaras) ----
+        elif track.get("sensor_type") == "acoustic":   # ---- ACOUSTIC SENSOR SITE ----
             sensor_l = []; alert_l = []
             if time_str: sensor_l.append("TIME: {}".format(time_str))
             nm = track.get("sensor_name")
@@ -1330,13 +1344,6 @@ def _build_remarks_base(track: dict, cot_type: str) -> str:
             ident_l = []; kinem_l = []
             if time_str: ident_l.append("TIME: {}".format(time_str))
             _r("CALL", (track.get("callsign") or "").strip().upper() or None, ident_l)
-            if track.get("tak_user"):
-                _r("TEAM", track.get("team"), ident_l)
-                _r("ROLE", track.get("role"), ident_l)
-                _r("PLATFORM", track.get("tak_platform"), ident_l)
-                _r("DEVICE", track.get("tak_device"), ident_l)
-                _r("APP VERSION", track.get("tak_version"), ident_l)
-                _r("OS", track.get("tak_os"), ident_l)
             if track.get("_src") in ("nffi", "ffi"):       # a friendly-force track from a partner C2 (SitaWare) by NFFI or FFI
                 _r("FEED", {"nffi": "NFFI", "ffi": "FFI (APP-11 Ed D)"}[track["_src"]], ident_l)
                 origin = " / ".join(str(p) for p in (track.get("source_system"), track.get("source_subsystem")) if p)
@@ -1393,34 +1400,33 @@ def _build_remarks(track: dict, cot_type: str) -> str:
     return text
 
 
+# One altitude for both C2s: the first field that holds a finite number, zero included. Datum: the geometric ones are WGS84 ellipsoid
+# heights, what CoT `hae` and NVG `z` mean. The rest are barometric, radar or unstated heights, sent only when there is no geometric one.
+_ALTITUDE_FIELDS = (
+    ("geo_alt_m", 1.0, "geometric WGS84"),
+    ("alt_geom_ft", 0.3048, "geometric WGS84"),
+    ("baro_alt_m", 1.0, "barometric"),
+    ("alt_baro_ft", 0.3048, "barometric"),
+    ("alt_3d_ft", 0.3048, "radar 3D"),       # CAT-048 I048/110
+    ("mode_c_alt_ft", 0.3048, "barometric"),  # CAT-048 I048/100 Gillham: a radar with no I048/090 flight level
+    ("alt_ft", 0.3048, "reported"),
+    ("alt_m", 1.0, "reported"),
+    ("alt_km", 1000.0, "reported"),           # satellites
+)
+
+
+def altitude(track: dict) -> tuple[float, str] | None:
+    """(metres, kind of height) of a track, or None."""
+    for key, scale, label in _ALTITUDE_FIELDS:
+        number = finite.number(track.get(key))
+        if number is not None:
+            return round(number * scale, 1), label
+    return None
+
+
 def _hae(track: dict) -> float:
-    for key, scale in (
-        ("geo_alt_m",   1.0),
-        ("alt_geom_ft", 0.3048),
-        ("baro_alt_m",  1.0),
-        ("alt_baro_ft", 0.3048),
-        ("alt_3d_ft",   0.3048),   # CAT-048 I048/110 3D radar height
-        # CAT-048 I048/100 Gillham/Mode-C fallback: only reaches the map when
-        # nothing above is present. A plain PSR/SSR return with no Mode-S
-        # binary Flight Level (I048/090) — e.g. an older Mode-A/C-only
-        # transponder, or a passive system like VERA-NG that relays the raw
-        # Gillham code without also computing I048/090 itself — would
-        # otherwise show no altitude at all despite decode_cat048_record()
-        # already having it.
-        ("mode_c_alt_ft", 0.3048),
-        ("alt_ft",      0.3048),   # generic feet-based source fallback
-        ("alt_m",       1.0),
-        ("alt_km",      1000.0),   # satellites
-    ):
-        v = track.get(key)
-        if v is not None:
-            try:
-                number = float(v) * scale
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if math.isfinite(number) and number != 0:
-                return round(number, 1)
-    return 9999999.0
+    found = altitude(track)
+    return found[0] if found else 9999999.0
 
 
 def _ce(track: dict) -> float:
@@ -1428,7 +1434,8 @@ def _ce(track: dict) -> float:
     uncertainty ring at. Real per-track accuracy where a category decodes
     one; CoT's own "unknown" sentinel otherwise, never a guess."""
     for key in ("position_uncertainty_m",  # CAT-205 I205/110/150 — already circular
-                "position_accuracy_m"):    # CAT-021 I021/090 NACp -> EPU, ADS-B
+                "position_accuracy_m",     # CAT-021 I021/090 NACp -> EPU, ADS-B
+                "ce_m"):                   # CoT
         v = track.get(key)
         if v is None:
             continue
@@ -1456,13 +1463,10 @@ def _ce(track: dict) -> float:
 
 def _le(track: dict) -> float:
     """Linear (vertical) position error (CoT `le`), meters."""
-    v = track.get("height_accuracy_m")  # CAT-011 I011/500, CAT-020 I020/500
-    if v is not None:
-        try:
-            number = float(v)
-        except (TypeError, ValueError, OverflowError):
-            number = None
-        if number is not None and math.isfinite(number) and number >= 0:
+    for key in ("height_accuracy_m",   # CAT-011 I011/500, CAT-020 I020/500
+                "le_m"):               # CoT
+        number = finite.number(track.get(key))
+        if number is not None and number >= 0:
             return round(number, 1)
     return 9999999.0
 
@@ -1509,7 +1513,7 @@ def _delete_point_cot(uid: str, ts: float | None = None, link_type: str = "a-u-G
     is why it works for a bare {"uid", "_delete": true} tombstone that never
     carries a real lat/lon at all — unlike track_to_cot(), which requires one."""
     # Sent now and stale 20 s later, as ATAK/iTAK send their own deletes: a delete that is already stale on arrival (stale = start, or
-    # the time of an older sample) was dropped by ATAK and iTAK, so a SitaWare drawing deleted there stayed in TAK (2026-12-16). `ts` is
+    # the time of an older sample) was dropped by ATAK and iTAK, so a SitaWare drawing deleted there stayed in TAK. `ts` is
     # kept for the callers and not used.
     now = time.time()
     uid = _cot_uid(uid)
@@ -1536,9 +1540,9 @@ def _argb(alpha: int, rgb: int) -> int:
 
 # Zone fill opacity follows the level (below); the style (zone / wash / country) differs by outline.
 _FILL_ALPHA = 0x66            # 40%: red
-# Fill opacity rises with the level: lowest (white) 20%, yellow and orange 35%, red 40%. History: the 10-20% fills of 2026-11-11 showed as outlines only in WinTAK,
-# which was a stale WinTAK database, not the fill value (the stored fillColor was right: seen in the TAK database 2026-11-12); the values were raised to
-# 30/50/35/70% on 2026-11-12 and put back to these on 2026-11-16 once "Clear content" in WinTAK fixed the drawing, because the raised ones were too strong.
+# Fill opacity rises with the level: lowest (white) 20%, yellow and orange 35%, red 40%. History: fills of 10-20% showed as outlines only in WinTAK,
+# which was a stale WinTAK database, not the fill value (the stored fillColor was right: seen in the TAK database); the values were raised to
+# 30/50/35/70% and put back to these once "Clear content" in WinTAK fixed the drawing, because the raised ones were too strong.
 # SitaWare's renderer shows the same value stronger, so its NVG fills keep their own 10-20%.
 _LEVEL_ALPHA = {"white": 0x33, "yellow": 0x59, "orange": 0x59, "red": _FILL_ALPHA}   # white 20%, yellow 35%, orange 35%, red 40%
 
@@ -1557,7 +1561,7 @@ _WASH_COLORS = {
     "orange": (_argb(0x55, 0xFF8C00), _argb(_LEVEL_ALPHA["orange"], 0xFF8C00)),
     "yellow": (_argb(0x55, 0xFFD000), _argb(_LEVEL_ALPHA["yellow"], 0xFFD000)),
     # The lowest level ("monitored", no alert) is a faint fill only: hundreds of thin white district outlines over a
-    # satellite map read as a web of dotted lines, which SitaWare's map does not show (2026-11-12).
+    # satellite map read as a web of dotted lines, which SitaWare's map does not show.
     "white":  (_argb(0x00, 0xFFFFFF), _argb(_LEVEL_ALPHA["white"], 0xFFFFFF)),
 }
 
@@ -1587,25 +1591,29 @@ _TRAIL_COLORS = {
 _HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
+def _opacity(value) -> float:
+    """A drawing's opacity, clamped to 0-1; opaque when it is not a number."""
+    number = finite.number(value)
+    return 1.0 if number is None else max(0.0, min(1.0, number))
+
+
+def _width(value) -> float:
+    """A drawing's stroke width, clamped to 1-8; 2 when it is not a number."""
+    number = finite.number(value)
+    return 2.0 if number is None else max(1.0, min(8.0, number))
+
+
 def _overlay_style(track: dict) -> tuple[int, int, str]:
-    """(stroke, fill, stroke weight) of a shape_style "overlay" track: a partner's own drawing (sitaware_nvg_bridge.py),
+    """(stroke, fill, stroke weight) of a shape_style "overlay" track: a partner's own drawing (an NVG import),
     drawn in the colours it came with instead of EFDI's warning levels. Strict: a colour is `#RRGGBB`, an opacity is
     0-1 and a width 1-8, anything else falls back to a neutral grey outline with no fill."""
     def colour(value, opacity) -> int:
         if not isinstance(value, str) or not _HEX_COLOR.match(value):
             return 0
-        try:
-            alpha = max(0.0, min(1.0, float(opacity)))
-        except (TypeError, ValueError):
-            alpha = 1.0
-        return _argb(round(alpha * 255), int(value[1:], 16))
+        return _argb(round(_opacity(opacity) * 255), int(value[1:], 16))
     stroke = colour(track.get("shape_stroke"), track.get("shape_stroke_opacity", 1)) or _argb(0xCC, 0xB0B8C0)
     fill = colour(track.get("shape_fill"), track.get("shape_fill_opacity", 0.2))
-    try:
-        weight = "{:.1f}".format(max(1.0, min(8.0, float(track.get("shape_stroke_width", 2)))))
-    except (TypeError, ValueError):
-        weight = "2.0"
-    return stroke, fill, weight
+    return stroke, fill, "{:.1f}".format(_width(track.get("shape_stroke_width", 2)))
 
 
 def _shape_colors(track: dict) -> dict:
@@ -1613,9 +1621,33 @@ def _shape_colors(track: dict) -> dict:
         track.get("shape_style"), _SHAPE_COLORS)
 
 
+def _vertices(coordinates) -> list:
+    """The usable [lon, lat] pairs of a coordinate list; anything else is dropped."""
+    out = []
+    for coordinate in coordinates[:MAX_SHAPE_POINTS] if isinstance(coordinates, list) else []:
+        if isinstance(coordinate, (list, tuple)) and len(coordinate) >= 2:
+            x_lon, y_lat = finite.number(coordinate[0]), finite.number(coordinate[1])
+            if x_lon is not None and y_lat is not None and -180 <= x_lon <= 180 and -90 <= y_lat <= 90:
+                out.append([x_lon, y_lat])
+    return out
+
+
+def _ring(coordinates) -> list:
+    """The closed outer ring of Polygon coordinates, or [] when it encloses nothing (fewer than three usable corners)."""
+    points = _vertices(coordinates[0]) if isinstance(coordinates, list) and coordinates else []
+    if points and points[0] != points[-1]:
+        points.append(points[0])
+    return points if len(points) >= 4 else []
+
+
+# The outline of an area that came with no colour: its side's.
+_SIDE_STROKES = {"n": _argb(0xFF, 0x00A400), "u": _argb(0xFF, 0xFFD700)}
+
+
 def track_to_cot(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> str | None:
     if track.get("type") in ("nvg_text", "nvg_mark"):
         cot_type = "b-m-p-s-m"      # a SitaWare Text Area or tactical point: a TAK spot marker with its name, not a unit symbol
+    track = drawable(track)
     lat = track.get("lat_deg")
     lon = track.get("lon_deg")
     if lat is None or lon is None:
@@ -1671,109 +1703,71 @@ def track_to_cot(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> st
     })
     detail = ET.SubElement(event, "detail")
     # Provenance marker for bidirectional C2 gateways. TAK Server sends a
-    # client's own CoT back on its receive stream; tak_bridge retains that raw
+    # client's own CoT back on its receive stream; a TAK reader keeps that raw
     # frame for audit but does not normalize this exact fabric-export copy.
     # This avoids a C2 feedback loop without filtering unrelated UID prefixes.
     ET.SubElement(detail, "efdi", {"role": "fabric-export"})
-    # CoT shapes are optional detail.  Keep the point anchor for consumers
-    # that do not render shapes, then add polygon/line points for airspace,
-    # routes, and sensor areas.
+    # Shapes. ATAK/WinTAK draw an area only as a drawing-tool event (type u-d-f, one <link point="lat,lon,hae"> per vertex) and ignore
+    # <shape><polygon>. A shape with nothing usable to draw leaves the event as the marker it is.
+    circle_drawn = False
     geometry = track.get("geometry")
     if isinstance(geometry, dict):
         geometry_type = geometry.get("type")
         coordinates = geometry.get("coordinates")
-        if geometry_type == "LineString" and track.get("shape_style") == "border" and isinstance(coordinates, list) and len(coordinates) >= 2:
-            # A border is one line. WinTAK drew it as a row of dashes when sent open (seen 2026-11-12) and drew the closed polygon
+        style = track.get("shape_style")
+        # A friendly or hostile object with an area of no stated colour or style stays its own symbol: an area must not replace a target.
+        keeps_symbol = not (track.get("shape_color") or style) and cot_type.startswith(("a-f-", "a-h-"))
+        if geometry_type == "Circle" and not keeps_symbol:
+            centre = _vertices([geometry.get("center")]) or [[lon, lat]]
+            radius_km = finite.number(geometry.get("radius_km")) or 0.0
+            circle = shapes.ellipse_ring(centre[0][0], centre[0][1], radius_km * 1000, radius_km * 1000)
+            if circle:
+                geometry_type, coordinates, circle_drawn = "Polygon", [circle], True
+        ring, line = [], []
+        if geometry_type == "LineString" and style == "border" and len(_vertices(coordinates)) >= 2:
+            # A border is one line. WinTAK drew it as a row of dashes when sent open and drew the closed polygon
             # outlines before it as continuous lines, so the line goes out and back as a ring with no area: stroke only.
-            geometry_type, coordinates = "Polygon", [list(coordinates) + list(coordinates[-2::-1])]
-
-        def shape_point(parent, coordinate):
-            if not isinstance(coordinate, (list, tuple)) or len(coordinate) < 2:
-                return
-            try:
-                x_lon, y_lat = float(coordinate[0]), float(coordinate[1])
-            except (TypeError, ValueError):
-                return
-            if -180 <= x_lon <= 180 and -90 <= y_lat <= 90:
-                # `ce`/`le` are required on every CoT `point`, not just the
-                # top-level one — confirmed against the real CoT 2.0 XSD
-                # (MITRE Event-PUBLIC.xsd), not assumed. Every shape vertex
-                # this function has ever emitted was schema-invalid until
-                # this fix; nothing had validated CoT output against a real
-                # schema before.
-                ET.SubElement(parent, "point", {
-                    "lat": str(round(y_lat, 6)),
-                    "lon": str(round(x_lon, 6)),
-                    "hae": str(_hae(track)),
-                    "ce":  str(_ce(track)),
-                    "le":  str(_le(track)),
-                })
-
-        # A polygon with a zone colour is drawn from the <link point> list below; ATAK/WinTAK ignore
-        # <shape><polygon>, and writing every vertex twice doubles the size of the event.
-        if geometry_type == "Polygon" and isinstance(coordinates, list) and track.get("shape_color") not in _shape_colors(track) and track.get("shape_style") != "overlay":
-            rings = coordinates[:1]
-            if rings and isinstance(rings[0], list):
-                shape = ET.SubElement(detail, "shape")
-                polygon = ET.SubElement(shape, "polygon")
-                for coordinate in rings[0][:MAX_SHAPE_POINTS]:
-                    shape_point(polygon, coordinate)
-        elif geometry_type == "LineString" and track.get("shape_style") in ("trail", "overlay") and isinstance(coordinates, list):
-            # An open drawing-tool line: type u-d-f with one <link point> per vertex, not closed.
-            event.set("type", "u-d-f")
-            event.set("how", "h-e")
-            for coordinate in coordinates[:MAX_SHAPE_POINTS]:
-                if isinstance(coordinate, (list, tuple)) and len(coordinate) >= 2:
-                    try:
-                        ET.SubElement(detail, "link", {"point": "{},{},{}".format(
-                            round(float(coordinate[1]), 6), round(float(coordinate[0]), 6), _hae(track))})
-                    except (TypeError, ValueError):
-                        continue
-            if track.get("shape_style") == "overlay":
-                stroke, _, line_weight = _overlay_style(track)
-            else:
-                stroke, line_weight = _TRAIL_COLORS.get(track.get("shape_color"), _TRAIL_COLORS["orange"])[0], "2.0"
-            ET.SubElement(detail, "strokeColor", {"value": str(stroke)})
-            ET.SubElement(detail, "strokeWeight", {"value": line_weight})
-            ET.SubElement(detail, "fillColor", {"value": "0"})
-            ET.SubElement(detail, "color", {"value": str(stroke)})
-            ET.SubElement(detail, "__shapeExtras", {"cpvis": "false", "editable": "false"})
-        elif geometry_type in {"LineString", "MultiLineString"}:
+            geometry_type, ring = "Polygon", _vertices(coordinates) + _vertices(coordinates)[-2::-1]
+        elif geometry_type == "Polygon":
+            ring = [] if keeps_symbol else _ring(coordinates)
+        elif geometry_type == "LineString" and style in ("trail", "overlay"):
+            line = _vertices(coordinates)
+            line = line if len(line) >= 2 else []
+        elif geometry_type in ("LineString", "MultiLineString"):
             lines = coordinates if geometry_type == "MultiLineString" else [coordinates]
-            if isinstance(lines, list) and lines:
-                shape = ET.SubElement(detail, "shape")
-                line = ET.SubElement(shape, "line")
-                for coordinate in (lines[0] if isinstance(lines[0], list) else [])[:MAX_SHAPE_POINTS]:
-                    shape_point(line, coordinate)
-        if geometry_type == "Polygon" and (track.get("shape_color") in _shape_colors(track) or track.get("shape_style") == "overlay"):
-            # Drawing-tool colours (ARGB as signed int32), honoured by ATAK/WinTAK for
-            # shapes; without them every zone draws in the client default.
-            style = track.get("shape_style")
-            if style == "overlay":
-                stroke, fill, overlay_weight = _overlay_style(track)
-            else:
-                stroke, fill = _shape_colors(track)[track["shape_color"]]
-                overlay_weight = None
-            # ATAK/WinTAK only draw a polygon for a drawing-tool event: type u-d-f with
-            # one <link point="lat,lon,hae"> per vertex (closed). The <shape><polygon>
-            # above is ignored by them, so without this a zone is only a label.
+            points = _vertices(lines[0]) if isinstance(lines, list) and lines else []
+            if len(points) >= 2:
+                element = ET.SubElement(ET.SubElement(detail, "shape"), "line")
+                for x_lon, y_lat in points:
+                    # `ce`/`le` are required on every CoT `point` (CoT 2.0 XSD), not just the event's own.
+                    ET.SubElement(element, "point", {"lat": str(round(y_lat, 6)), "lon": str(round(x_lon, 6)),
+                                                     "hae": str(_hae(track)), "ce": str(_ce(track)), "le": str(_le(track))})
+        if ring or line:
             event.set("type", "u-d-f")
             event.set("how", "h-e")       # drawn shapes are "human entered"; some clients skip m-g ones
-            ring = [(round(float(c[1]), 6), round(float(c[0]), 6)) for c in coordinates[0][:MAX_SHAPE_POINTS]
-                    if isinstance(c, (list, tuple)) and len(c) >= 2]
-            if ring and ring[0] != ring[-1]:
-                ring.append(ring[0])
-            for ring_lat, ring_lon in ring:
-                ET.SubElement(detail, "link", {"point": "{},{},{}".format(ring_lat, ring_lon, _hae(track))})
-            ET.SubElement(detail, "__shapeExtras", {"cpvis": "false", "editable": "false"})
+            for x_lon, y_lat in ring or line:
+                ET.SubElement(detail, "link", {"point": "{},{},{}".format(round(y_lat, 6), round(x_lon, 6), _hae(track))})
+            # Drawing-tool colours (ARGB as signed int32); without them every zone draws in the client default.
+            fill = 0
+            if style == "overlay":
+                stroke, fill, weight = _overlay_style(track)
+                fill = fill if ring else 0
+            elif line:                    # a trail
+                stroke, weight = _TRAIL_COLORS.get(track.get("shape_color"), _TRAIL_COLORS["orange"])[0], "2.0"
+            elif track.get("shape_color") in _shape_colors(track):
+                stroke, fill = _shape_colors(track)[track["shape_color"]]
+                weight = "4.0" if style == "border" and track.get("shape_color") == "red" else {
+                    "wash": "1.0", "country": "2.0", "border": "3.0"}.get(style, "3.0")
+            else:
+                stroke, weight = _SIDE_STROKES.get(cot_type.split("-")[1] if cot_type.startswith("a-") else "", _argb(0xCC, 0xB0B8C0)), "2.0"
             if style == "border":
-                # Hundreds of border lines each drew their own centre dot in WinTAK (seen 2026-11-16); ask the client to draw no
+                # Hundreds of border lines each drew their own centre dot in WinTAK; ask the client to draw no
                 # label or centre marker for them. A guess from ATAK's drawing-tool details: check in WinTAK after "Clear content".
                 ET.SubElement(detail, "labels_on", {"value": "false"})
                 ET.SubElement(detail, "hideLabel")
+            ET.SubElement(detail, "__shapeExtras", {"cpvis": "false", "editable": "false"})
             ET.SubElement(detail, "strokeColor", {"value": str(stroke)})
-            ET.SubElement(detail, "strokeWeight", {"value": overlay_weight or ("4.0" if style == "border" and track.get("shape_color") == "red" else
-                                                     {"wash": "1.0", "country": "2.0", "border": "3.0"}.get(style, "3.0"))})
+            ET.SubElement(detail, "strokeWeight", {"value": weight})
             ET.SubElement(detail, "color", {"value": str(stroke)})      # iTAK/ATAK read the shape colour here
             ET.SubElement(detail, "fillColor", {"value": str(fill)})
     # Custom marker art is opt-in because it is not portable across clients.
@@ -1789,7 +1783,7 @@ def track_to_cot(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> st
         if icon_b64:
             ET.SubElement(detail, "usericon", {"b64image": icon_b64})
     if track.get("type") in ("nvg_text", "nvg_mark"):
-        # A bare b-m-p-s-m drew as iTAK's default yellow spot icon (2026-12-16). Name the spot-map icon: a text is a label with no
+        # A bare b-m-p-s-m drew as iTAK's default yellow spot icon. Name the spot-map icon: a text is a label with no
         # icon (ATAK's "Label" spot), a tactical point a dot in its affiliation colour.
         argb = -1 if track["type"] == "nvg_text" else _overlay_style(track)[0]
         icon = "LABEL" if track["type"] == "nvg_text" else str(argb)
@@ -1831,7 +1825,7 @@ def track_to_cot(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> st
             "displayMagneticReference": "0",
             "stockTool": "false",
         })
-    elif track.get("radius_km", 0) > 0:
+    elif not circle_drawn and track.get("radius_km", 0) > 0:
         # GPS jamming / EW threat area — render as a threat circle
         threat_range_m = int(float(track["radius_km"]) * 1000)
         ET.SubElement(detail, "sensor", {
@@ -1858,7 +1852,8 @@ def track_to_cot(track: dict, cot_type: str, stale_s: float = COT_STALE_S) -> st
             "relation": "r-u",
         })
 
-    return '<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(event, encoding="unicode")
+    # Last: nothing nested (a list joined into the remarks) may carry what XML or UTF-8 cannot.
+    return identity.XML_FORBIDDEN.sub("", '<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(event, encoding="unicode"))
 
 
 # ---------------------------------------------------------------------------

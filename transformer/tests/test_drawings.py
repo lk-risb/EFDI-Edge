@@ -102,7 +102,7 @@ def test_a_sitaware_drawing_reaches_tak_and_is_not_read_back():
 def test_sitaware_overlay_style_refuses_bad_values():
     assert sitaware_layer._overlay_css({"shape_style": "overlay", "shape_stroke": "red;x", "shape_fill": "#12345"}) is None
     css = sitaware_layer._overlay_css({"shape_style": "overlay", "shape_stroke": "#00ff00", "shape_stroke_width": 99})
-    assert css == "stroke:#00FF00;fill:none"
+    assert css == "stroke:#00FF00;stroke-width:8.0;fill:none"      # an oversized width is clamped, as TAK does
 
 
 def test_an_itak_shape_as_it_really_arrives():
