@@ -1,9 +1,9 @@
 EFDI-Edge
 Copyright 2026 lk-risb
 
-Licensed under the Apache License, Version 2.0. See LICENSE.
+Licensed under the EUPL, version 1.2. See LICENSE.
 
-Third-party material in this repository, under its own license:
+Third-party material in this repository, under its own license (Apache License 2.0: LICENSES/Apache-2.0.txt):
 
   * The submodule transformer/ has its own NOTICE (SAPIENT schema, APP-6(D) names, ASTERIX specifications)
 
