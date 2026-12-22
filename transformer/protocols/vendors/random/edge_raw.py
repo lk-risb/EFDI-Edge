@@ -26,7 +26,7 @@ NVG_NS = "https://tide.act.nato.int/schemas/2012/10/nvg"
 NVG_VERSION = "2.0.2"
 
 _FIRST_ELEMENT = re.compile(
-    rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S
+    rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S
 )
 _COT_TYPE = re.compile(r"^[A-Za-z0-9.\-]{1,64}$")
 _KEY = re.compile(r"^[\w.:/#@-]{1,200}$")

@@ -4,7 +4,7 @@
   "expect": [
     {
       "record": {
-        "uid": "MQTT-m1",
+        "uid": "MQTT-vector:m1",
         "lat_deg": 54.7,
         "lon_deg": 25.3
       }

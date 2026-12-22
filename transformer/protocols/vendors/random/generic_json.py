@@ -47,7 +47,8 @@ _AFFILIATION_SLOT = {
 _DIMENSIONS = ("air", "land", "sea", "space")
 # A participant that sends ADS-B names the object by its bare 6-digit ICAO address and
 # declares no dimension or type; without this it is drawn as a stationary ground unit.
-_ICAO_HEX = re.compile(r"^(?:[A-Za-z]+:)?([0-9a-fA-F]{6})$")   # bare, or behind a word prefix ("STATES:502D5A")
+# Bare, or behind a word prefix ("STATES:502D5A"). A bare id of six digits is far more often a serial number than an address.
+_ICAO_HEX = re.compile(r"^(?:[A-Za-z]+:([0-9a-fA-F]{6})|(?=[0-9]*[a-fA-F])([0-9a-fA-F]{6}))$")
 
 
 def _first(payload: dict, keys) -> object:
@@ -70,6 +71,12 @@ def _number(value) -> float | None:
     return None
 
 
+def ingest_uid(origin: str, raw_id) -> str:
+    """The uid of a participant's object: its own id behind the feed it came on, since every participant has an object 1."""
+    clean = lambda text: "".join(ch if ch.isalnum() or ch in "._:-" else "_" for ch in str(text))      # noqa: E731
+    return "INGEST-" + (clean(origin)[:80] + ":" if origin and str(raw_id) != origin else "") + clean(raw_id)[:120]
+
+
 def _position(payload: dict) -> tuple[float, float] | None:
     lat = _number(_first(payload, _LAT_KEYS))
     lon = _number(_first(payload, _LON_KEYS))
@@ -88,6 +95,12 @@ def _cot_type(payload: dict) -> str:
     return str(payload.get("cot_type") or "")
 
 
+def _part(payload: dict, key: str) -> dict:
+    """A nested object of the payload; {} when it is missing or something else (`"device": "sensor-1"`)."""
+    value = payload.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def _dimension(payload: dict) -> str:
     cot = _cot_type(payload)
     if cot.startswith("a-") and cot.count("-") >= 2 and cot.split("-")[2] in ("A", "S", "G", "P"):
@@ -96,7 +109,7 @@ def _dimension(payload: dict) -> str:
     if explicit in _DIMENSIONS:
         return explicit
     kind = " ".join(str(v) for v in (
-        payload.get("type"), (payload.get("device") or {}).get("type"),
+        payload.get("type"), _part(payload, "device").get("type"),
     ) if v).lower()
     if "uav" in kind or "aircraft" in kind or "drone" in kind:
         return "air"
@@ -109,7 +122,9 @@ def _dimension(payload: dict) -> str:
 
 def _affiliation_slot(payload: dict) -> str:
     raw = str(payload.get("affiliation")
-              or (payload.get("metadata") or {}).get("affiliation", "")).lower()
+              or _part(payload, "metadata").get("affiliation", "")).lower()
+    if not raw and _cot_type(payload).startswith("a-"):
+        raw = {"f": "friendly", "h": "hostile", "n": "neutral"}.get(_cot_type(payload)[2:3].lower(), "")
     return _AFFILIATION_SLOT.get({"friend": "friendly"}.get(raw, raw), "unknown")
 
 
@@ -118,7 +133,7 @@ def to_payload(track: dict) -> dict | None:
     and the numeric fields it passes on. None without a usable position."""
     try:
         lat, lon = float(track["lat_deg"]), float(track["lon_deg"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         return None
@@ -166,35 +181,36 @@ def normalize(payload: dict, origin: str) -> dict | None:
     if position is None:
         return None
     lat, lon = position
-    raw_id = _first(payload, _ID_KEYS) or origin
+    raw_id = _first(payload, _ID_KEYS)
+    raw_id = origin if raw_id is None or raw_id == "" else raw_id
     label = _first(payload, _LABEL_KEYS)
 
     record = {
         "_ts": time.time(),
         "_src": "ingest:json:" + origin,
         "derived": "json",                      # translated from a feed that is already a common format, not from the native data
-        "uid": "INGEST-" + "".join(
-            ch if ch.isalnum() or ch in "._:-" else "_" for ch in str(raw_id))[:120],
+        "uid": ingest_uid(origin, raw_id),
         "lat_deg": round(lat, 6),
         "lon_deg": round(lon, 6),
         "callsign": str(label)[:120] if label else str(raw_id)[:120],
     }
-    altitude = _number(payload.get("alt_m"))
-    if altitude is not None:
-        record["alt_m"] = altitude
+    for key in ("alt_m", "geo_alt_m", "speed_ms", "heading_deg"):
+        value = _number(payload.get(key))
+        if value is not None:
+            record[key] = value
     if payload.get("simulated") is True:
         record["simulated"] = True
     dimension = _dimension(payload)
-    icao = _ICAO_HEX.match(str(raw_id)) or _ICAO_HEX.match(record["callsign"])
-    if dimension == "land" and not payload.get("dimension") and not payload.get("type") and icao:
+    icao = next((m for m in (_ICAO_HEX.match(v) for v in (raw_id, label) if isinstance(v, str)) if m), None)      # never from a number
+    if dimension == "land" and not payload.get("dimension") and not payload.get("type") and not payload.get("affiliation") and icao:
         # Key it by icao24 like every other ADS-B source, so it merges with the same aircraft
         # from dangausakis or any other feed, and draw it as an aircraft.
-        record["icao24"] = icao.group(1).lower()
+        record["icao24"] = (icao.group(1) or icao.group(2)).lower()
         record["target_type"] = "aircraft"
         dimension = "air"
     elif dimension == "air" and (
             _cot_type(payload).endswith("-Q")   # CoT: unmanned
-            or names_airframe(raw_id, label, payload.get("type"), (payload.get("device") or {}).get("type"))):
+            or names_airframe(raw_id, label, payload.get("type"), _part(payload, "device").get("type"))):
         record["target_type"] = "uav"
     slot = _affiliation_slot(payload)
     if record.get("icao24") and slot == "unknown":

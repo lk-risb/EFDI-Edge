@@ -15,7 +15,7 @@ import time
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-IMAGE = os.environ.get("EFDI_ZENOH_ROUTER_TAG", "efdi-zenoh-router:1.10.2-pq-crl")
+IMAGE = os.environ.get("EFDI_ZENOH_ROUTER_TAG", "efdi-zenoh-router:1.10.2-pq-crl-acl")
 EDGE_TLS, EDGE_LOCAL = 17592, 17593
 E2E = os.environ.get("EFDI_E2E") == "1" and all(shutil.which(t) for t in ("docker", "openssl", "envsubst"))
 
@@ -102,7 +102,7 @@ def test_a_revoked_certificate_is_refused_and_a_valid_one_connects():
                    DATA_TOPIC_ROOT="xx/org/test-edge", POD_STATE_DIR=str(d), LISTEN_CERT_PEM="/etc/zenoh/tls/router-cert.pem",
                    LISTEN_KEY_PEM="/etc/zenoh/tls/router-key.pem", CONNECT_CERT_PEM="/etc/zenoh/tls/router-cert.pem",
                    CONNECT_KEY_PEM="/etc/zenoh/tls/router-key.pem", CA_ROOTS_PEM="/etc/zenoh/tls/ca-root.pem",
-                   ZENOH_VERIFY_NAME_ON_CONNECT="false", ZENOH_PLUGINS_LOADING_ENABLED="false")
+                   ZENOH_PLUGINS_LOADING_ENABLED="false")
         config = d / "zenoh" / "config.json5"
         config.write_text(subprocess.run(["envsubst"], input=(ROOT / "examples" / "zenoh-router.json5.tmpl").read_text(), env=env,
                                          capture_output=True, text=True, check=True).stdout)

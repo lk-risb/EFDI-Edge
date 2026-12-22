@@ -4,7 +4,7 @@
   "expect": [
     {
       "record": {
-        "uid": "INGEST-trk-7",
+        "uid": "INGEST-vector:trk-7",
         "lat_deg": 54.7,
         "lon_deg": 25.3
       }

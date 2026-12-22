@@ -95,3 +95,14 @@ def test_an_unsigned_tag_is_refused_when_a_signers_file_is_given(repos, tmp_path
     assert sh(repos, f'release_target origin/main v0.3.0 0 /nope {signers}').returncode == 0
     refused = sh(repos, f'release_target origin/main v0.2.0 0 /nope {signers}')
     assert refused.returncode == 1 and "not signed" in refused.stderr
+    # the signed tag listed under a newer name: the signature is still good, the name is not
+    git(repos, "update-ref", "refs/tags/v0.9.0", git(repos, "rev-parse", "refs/tags/v0.3.0"))
+    renamed = sh(repos, f'release_target origin/main v0.9.0 0 /nope {signers}')
+    assert renamed.returncode == 1 and "under another name" in renamed.stderr
+
+
+def test_a_rollback_does_not_remember_the_version_it_left():
+    """update.sh starts itself again after the move: remembering would make the next pass roll forward, and so on for ever."""
+    text = (ROOT / "scripts" / "update.sh").read_text()
+    line = next(row for row in text.splitlines() if "release_remember " in row)
+    assert line.startswith('[ "$ROLLBACK" = 1 ] || ')

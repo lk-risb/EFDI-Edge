@@ -15,7 +15,7 @@ ORIGINAL_POPEN = subprocess.Popen
 @pytest.fixture(autouse=True)
 def _never_touch_the_real_host(monkeypatch):
     """These tests run on a developer machine: nothing here may reboot it or run the real stop/start/update scripts.
-    A test that needs either replaces it with its own stub (a later monkeypatch wins). Learned the hard way on 2026-11-03."""
+    A test that needs either replaces it with its own stub (a later monkeypatch wins)."""
     real_popen = subprocess.Popen
 
     def guarded_popen(argv, *a, **k):          # subprocess.run uses Popen too, so only refuse the reboot command itself
@@ -256,3 +256,22 @@ def test_self_destruct_in_a_container_runs_the_host_wipe_first_or_says_netbird_s
     assert both["netbird_wiped"] is True and "self-destruct-host.sh" in started[-1][2] and started[-1][2].index("self-destruct-host.sh") < started[-1][2].index('exec "$@"')
     monkeypatch.setattr(ec, "in_container", lambda: False)
     assert ec.execute(order)["scope"] == "host"
+
+
+def test_a_malformed_command_is_answered_and_runs_nothing(monkeypatch):
+    """The shared shape check comes before every action: nothing is started, written or run for a command it refuses."""
+    def never(*a, **k):
+        raise AssertionError("a refused command must not run anything")
+    for name in ("running", "run_script", "run_command", "apply_settings", "service_log", "update", "os_update", "reboot", "restart_pod", "self_destruct"):
+        monkeypatch.setattr(ec, name, never)
+    for action, args in (("status", "x"), ("restart", {"service": "presence\n"}), ("logs", {"service": "presence", "lines": 501}), ("config", {"set": {"K": "x" * 201}}),
+                         ("exec", {"argv": ["ls", ""]}), ("exec", {"argv": ["ls"], "timeout_s": 901}), ("update", {"to": "v1", "rollback": True}),
+                         ("os_update", {"x": 1}), ("self_destruct", {"confirm": "WIPE a", "also": 1})):
+        out = ec.execute({"action": action, "args": args})
+        assert out["ok"] is False and "refused" not in out, (action, args)
+    assert ec.execute({"action": "bogus"})["error"].startswith("unknown action")        # the gateway's "update the edge" hint matches this
+
+
+def test_a_well_formed_command_still_meets_the_routers_own_list(monkeypatch):
+    monkeypatch.setattr(ec, "run_script", lambda *a: (_ for _ in ()).throw(AssertionError("must not run")))
+    assert ec.execute({"action": "restart", "args": {"service": "zenoh"}})["error"].startswith("service not restartable")

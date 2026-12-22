@@ -159,7 +159,14 @@ fi
 # answer in memory only (git credential-cache, wiped when this script ends): nothing is written to disk, even when the host has a credential
 # helper such as `store` configured (the empty helper below resets it). Without a terminal, never prompt.
 _git_cred=(-c "credential.helper=" -c "credential.helper=cache --timeout=300")
-trap 'git credential-cache exit >/dev/null 2>&1 || true' EXIT
+STOPPED=0   # 1 while the router and the services are down: whatever ends the script then, they are started again
+_update_exit() {
+    local rc=$?
+    git credential-cache exit >/dev/null 2>&1 || true
+    [ "$STOPPED" = 0 ] || restore_previous
+    return "$rc"
+}
+trap _update_exit EXIT
 if [ -t 0 ] && [ -t 1 ]; then
     _ls_err="$(mktemp)"
     if ! git "${_git_cred[@]}" ls-remote origin >/dev/null 2>"$_ls_err"; then
@@ -181,7 +188,7 @@ else
     # No terminal (the gateway started this): git asks compose/control/fetch_deploy_credentials.py, which fetches the Forgejo read credential from the
     # gateway with this router's own certificate and keeps it nowhere. A router the gateway no longer lists gets nothing and the fetch fails with an
     # authentication message instead of waiting for a password nobody can type.
-    _envval() { grep "^$1=" "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]'; }
+    _envval() { sed -n "s/^$1=//p" "$ENV_FILE" 2>/dev/null | head -1 | tr -d '[:space:]'; }   # sed: a missing line is empty, not an error
     GATEWAY_WEBUI_URL="${GATEWAY_WEBUI_URL:-$(_envval GATEWAY_WEBUI_URL)}"
     PARTNER_NAMESPACE="${PARTNER_NAMESPACE:-$(_envval PARTNER_NAMESPACE)}"
     EFDI_CERT_DIR="${EFDI_CERT_DIR:-$(_envval EFDI_CERT_DIR)}"
@@ -231,7 +238,8 @@ if ! release_apply "$target" >>"$pull_log" 2>&1; then
     rm -f "$pull_log"
     fail "Could not move to the chosen version (see above)"
 fi
-[ "$old_head" = "$(git rev-parse HEAD)" ] || release_remember "$old_head" "$_previous_file"
+# Not on a rollback: this script starts itself again after the move, and the version just left would then be the next target, for ever.
+[ "$ROLLBACK" = 1 ] || [ "$old_head" = "$(git rev-parse HEAD)" ] || release_remember "$old_head" "$_previous_file"
 rm -f "$pull_log"
 if [ "$autostash" = "1" ]; then
     warn "Discarding the stashed local modifications (superseded by the pull above)"
@@ -336,15 +344,16 @@ export EFDI_RESTORE_RUNNING="$RUNNING_NATIVE"
 ROUTER_WAS_UP=0
 zenoh_is_up && ROUTER_WAS_UP=1
 info "Running before the update — native: ${RUNNING_NATIVE:-none}; router: $([ "$ROUTER_WAS_UP" = 1 ] && echo up || echo down)"
-"$ROOT/scripts/stop.sh" native
-zenoh_down
-ok "Everything stopped"
-# A failed step after this point must not leave the router down: bring back what was running (old code).
+# Called by _update_exit: no step after this point may leave the router down.
 restore_previous() {
     warn "Update step failed — starting the previous services again"
     [ "$ROUTER_WAS_UP" != 1 ] || zenoh_up >/dev/null 2>&1 || true
     EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore >/dev/null 2>&1 || true
 }
+STOPPED=1
+"$ROOT/scripts/stop.sh" native
+zenoh_down
+ok "Everything stopped"
 section_done
 
 section "Python dependencies"
@@ -354,7 +363,7 @@ fi
 pip_dep_args "$ROOT" "$ROOT/compose/requirements.txt"
 run_spin "Synchronizing Python dependencies" "Python dependencies synchronized" \
     "$PYTHON" -m pip install --disable-pip-version-check "${PIP_DEP_ARGS[@]}" \
-    || { restore_previous; fail "Python dependency installation failed"; }
+    || fail "Python dependency installation failed"
 # The tools health.sh uses (shellcheck, gitleaks): a pod built before the image carried them gets them here (needs sudo and internet).
 bash "$ROOT/scripts/ensure-tools.sh" || warn "shellcheck/gitleaks could not be installed; health.sh will skip those checks"
 section_done
@@ -367,48 +376,45 @@ section "Infrastructure restart"
 # install.sh renders the router config once, so an older router never gets ACL changes from the template: add the liveliness types
 # (presence tokens) if they are missing. A copy of the old config is kept and put back if the router does not come up.
 ACL_BACKUP=""
-python3 "$ROOT/scripts/patch_acl.py" "$ZENOH_CONFIG" > /tmp/patch_acl.out 2>&1
-case $? in
-    0)  ;;
-    10) ACL_BACKUP="$(sed -n 's/.*backup //p' /tmp/patch_acl.out)"; ok "Router ACL: liveliness types added ($ACL_BACKUP)" ;;
-    *)  warn "Router ACL check failed: $(cat /tmp/patch_acl.out)" ;;
-esac
-rm -f /tmp/patch_acl.out
+# patch_config <what> <script> <arguments>: the script answers 0 (nothing to do), 10 (config changed, it names its backup) or anything else.
+# The FIRST backup is the one to go back to: a later step's backup already holds the earlier change.
+patch_config() {
+    local what="$1" out rc=0; shift
+    out="$(python3 "$@" 2>&1)" || rc=$?
+    case "$rc" in
+        0)  ;;
+        10) [ -n "$ACL_BACKUP" ] || ACL_BACKUP="$(sed -n 's/.*backup //p' <<<"$out")"; ok "$what: $out" ;;
+        *)  warn "$what not applied: $out" ;;
+    esac
+}
+patch_config "Router ACL" "$ROOT/scripts/patch_acl.py" "$ZENOH_CONFIG"
 # Edge-to-edge mesh from compose/.env (dormant when both are empty); same backup-and-restore as the ACL patch above.
 _mesh_env() { sed -n "s/^$1=//p" "$ENV_FILE" 2>/dev/null | tail -1 | sed "s/^['\"]//; s/['\"]$//"; }
-python3 "$ROOT/scripts/mesh_config.py" "$ZENOH_CONFIG" --peers "$(_mesh_env EDGE_MESH_PEERS)" --keys "$(_mesh_env EDGE_MESH_KEYS)" --state "${POD_STATE_DIR}/mesh.json" --upstream "$(_mesh_env EDGE_MESH_UPSTREAM)" > /tmp/mesh_config.out 2>&1
-case $? in
-    0)  ;;
-    10) [ -n "$ACL_BACKUP" ] || ACL_BACKUP="$(sed -n 's/.*backup //p' /tmp/mesh_config.out)"; ok "Edge mesh: $(cat /tmp/mesh_config.out)" ;;
-    *)  warn "Edge mesh settings not applied: $(cat /tmp/mesh_config.out)" ;;
-esac
-rm -f /tmp/mesh_config.out
+patch_config "Edge mesh" "$ROOT/scripts/mesh_config.py" "$ZENOH_CONFIG" --peers "$(_mesh_env EDGE_MESH_PEERS)" --keys "$(_mesh_env EDGE_MESH_KEYS)" \
+    --state "${POD_STATE_DIR}/mesh.json" --upstream "$(_mesh_env EDGE_MESH_UPSTREAM)"
+# Small OS journal (little RAM, flash): scripts/install-journald-cap.sh, EFDI_JOURNAL_MAX / EFDI_JOURNAL_RUNTIME_MAX in compose/.env.
+"$ROOT/scripts/install-journald-cap.sh" || warn "journal cap not set (see scripts/install-journald-cap.sh)"
 # CRL check (EFDI_CRL_MIRRORS in compose/.env; off while it is empty): refresh the hourly fetch, then keep revocation_list in step with
 # the CRL file (zenohd does not start when the file it names is missing). Same backup-and-restore as above.
 if [ -n "$(_mesh_env EFDI_CRL_MIRRORS)" ]; then
     "$ROOT/scripts/install-crl-fetch.sh" || warn "CRL fetch not installed (see scripts/install-crl-fetch.sh)"
 fi
-python3 "$ROOT/scripts/crl_config.py" "$ZENOH_CONFIG" > /tmp/crl_config.out 2>&1
-case $? in
-    0)  ;;
-    10) [ -n "$ACL_BACKUP" ] || ACL_BACKUP="$(sed -n 's/.*backup //p' /tmp/crl_config.out)"; ok "CRL check: $(cat /tmp/crl_config.out)" ;;
-    *)  warn "CRL check not applied: $(cat /tmp/crl_config.out)" ;;
-esac
-rm -f /tmp/crl_config.out
-restore_acl() { [ -z "$ACL_BACKUP" ] || { cat "$ACL_BACKUP" > "$ZENOH_CONFIG"; warn "Router did not start with the patched ACL — the previous config was put back"; }; }
+patch_config "CRL check" "$ROOT/scripts/crl_config.py" "$ZENOH_CONFIG"
+restore_acl() { [ -z "$ACL_BACKUP" ] || { cat "$ACL_BACKUP" > "$ZENOH_CONFIG"; warn "The router did not start with the changed config — the previous one was put back"; }; }
 info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then
-    zenoh_up || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
+    zenoh_up || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
 else
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build zenoh-router \
-    || { restore_acl; restore_previous; fail "Router image build failed"; }
+    || { restore_acl; fail "Router image build failed"; }
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --remove-orphans zenoh-router \
-    || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; restore_previous; fail "Router restart failed"; }
+    || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
 fi
 ok "Router restarted"
 
 info "Starting the control-plane processes that were running (plus the saved selection)..."
 EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore
+STOPPED=0
 ok "Native runtime restored"
 section_done
 
@@ -429,11 +435,13 @@ if [ "$router_ok" -eq 1 ]; then
     ok "Zenoh router accepts sessions"
 else
     warn "Zenoh router refuses new sessions — restarting it and the services"
+    STOPPED=1
     "$ROOT/scripts/stop.sh" native
     zenoh_restart || fail "Zenoh router restart failed"
     for _ in $(seq 1 30); do router_session_ok && { router_ok=1; break; }; sleep 2; done
     [ "$router_ok" -eq 1 ] || fail "Zenoh router still refuses sessions after a restart"
     EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore
+    STOPPED=0
     ok "Zenoh router restarted, services restored"
 fi
 section_done

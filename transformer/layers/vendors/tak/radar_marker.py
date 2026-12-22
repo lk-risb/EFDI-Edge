@@ -71,6 +71,11 @@ class RadarMarkers:
                 entry.pop("status", None)                           # the radar is no longer shown: nothing to keep alive or sweep
         return out
 
+    def forget(self, status: dict) -> None:
+        """The site is no longer shown: nothing to keep alive or sweep."""
+        with self._lock:
+            self._radars.pop(radar_key(status), None)
+
     def azimuth(self, key: str, now: float | None = None) -> float | None:
         """Where the beam points now, in degrees from north; None when it cannot be known (no period, no marker, radar silent)."""
         now = self._clock() if now is None else now

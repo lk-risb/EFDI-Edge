@@ -1,10 +1,12 @@
-# zenoh 1.10.2-pq-crl: the ONE router image of EFDI (swarm, RouterIN, RouterOUT, the gateway and the edges; registry name
-# efdi-zenoh-router, tag 1.10.2-pq-crl = upstream 1.10.2 + post-quantum key exchange + CRL check; 1.10.2-pq had no CRL check).
+# zenoh 1.10.2-pq-crl-acl: the ONE router image of EFDI (swarm, RouterIN, RouterOUT, the gateway and the edges; registry name
+# efdi-zenoh-router, tag 1.10.2-pq-crl-acl = upstream 1.10.2 + post-quantum key exchange + CRL check + stricter deny rules).
 # zenohd 1.10.2 on Debian 13, built from the upstream tag plus patches/: the rustls aws-lc-rs provider, so every TLS and QUIC
 # link offers hybrid post-quantum key exchange (X25519MLKEM768, SecP256r1MLKEM768) and still falls back to X25519 with a stock zenohd
 # (Edge 1.9.0 and the peers' routers); the TLS/QUIC accept loops no longer pause on one failed handshake; and
 # `transport.link.tls.revocation_list` (a PEM file of CRLs) refuses a revoked certificate (leaf or node CA) on every TLS and QUIC link,
 # listen and connect (zenohd-revocation-1.10.2.patch; an issuer without a CRL in the file is accepted). The tag's
+# A deny rule also stops a put, delete, reply or liveliness token whose key only overlaps it (`a/*/c` against a deny on `a/b/**`):
+# zenohd-acl-deny-overlap-1.10.2.patch. Upstream lets it through, so a wildcard put reached keys the sender may not write.
 # toolchain is used (rust-toolchain.toml: 1.97.1); cargo runs one job per CPU (router VMs build it on the VM: 4 GB, not measured lower).
 # The storage_manager plugin is built in the same cargo run (a plugin loads only
 # when its rustc, zenoh version and features match zenohd's) and sits in /usr/lib (= /lib, in the gateway's search_dirs); the swarm
@@ -21,9 +23,13 @@ RUN curl -fsSL --proto '=https' -o /tmp/zenoh.tar.gz "https://github.com/eclipse
  && echo "${ZENOH_SHA256}  /tmp/zenoh.tar.gz" | sha256sum -c - \
  && mkdir /src && tar -xzf /tmp/zenoh.tar.gz -C /src --strip-components=1
 COPY patches/ /patches/
-RUN cd /src && for p in /patches/*.patch; do git apply "$p"; done \
+# "|| exit 1": without it a patch that no longer applies is skipped and the image builds without it
+RUN cd /src && for p in /patches/*.patch; do git apply "$p" || exit 1; done \
  && cargo build --release --locked -p zenohd -p zenoh-plugin-storage-manager && ./target/release/zenohd --version \
  && test -f target/release/libzenoh_plugin_storage_manager.so
+# The lock file patch brings rustls 0.23.47 and rustls-webpki 0.103.17 (RUSTSEC-2026-0349 and -0382). From 0.23.46 on, a zenoh that reads and writes
+# one TLS connection at the same time crashes on ordinary traffic (goatcore GHSA-g8qm-wc43-r83h): the split stream of upstream-2910 must be there.
+RUN grep -q 'WriteHalf<TlsStream' /src/io/zenoh-links/zenoh-link-tls/src/unicast.rs
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* && useradd --system --uid 10001 --no-create-home zenoh

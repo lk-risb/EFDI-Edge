@@ -37,7 +37,7 @@ PID_DIR="$POD_STATE_DIR/.pids"
 
 # Canonical form of an absolute path (symlinks resolved, the file need not exist); anything else unchanged. Process paths are
 # compared in this form: a service started before the install folder moved keeps the old path in its command line, and the old
-# path is a symlink to the new one (gateway4, 2026-12-10: /home/gateway4/efdi-router -> /gateway). An exact string match took
+# path is a symlink to the new one. An exact string match took
 # such a process for a stranger, so start.sh launched a second copy of every service and stop.sh could not stop the first.
 _canon() {
     if [[ "$1" == /* ]]; then realpath -m -- "$1"; else printf '%s\n' "$1"; fi

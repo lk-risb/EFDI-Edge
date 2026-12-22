@@ -28,7 +28,7 @@ VISIBILITY_FILE = "visibility.json"
 # Status fields that give the site away or are derived from it. The beam is part of the radar marker: it is published only when
 # the marker is. The rotation period and the health fields stay.
 SITE_STATUS_FIELDS = (
-    "lat_deg", "lon_deg", "site_lat", "site_lon", "speed_ms", "heading_deg",
+    "lat_deg", "lon_deg", "site_lat", "site_lon", "site_alt_m", "speed_ms", "heading_deg",
     "radar_range_m", "radar_range_source",
     "coverage_rho_start_nm", "coverage_rho_end_nm", "coverage_az_start_deg", "coverage_az_end_deg",
     "sweep_azimuth_deg",
@@ -37,6 +37,7 @@ SITE_STATUS_FIELDS = (
 TRACK_POLAR_FIELDS = (
     "range_nm", "range_m", "azimuth_deg", "rho_nm", "theta_deg", "x_nm", "y_nm", "cart_x_nm", "cart_y_nm", "cart_x_m", "cart_y_m",
     "window_rho_start_nm", "window_rho_end_nm", "window_theta_start_deg", "window_theta_end_deg",
+    "meas_range_nm", "meas_az_deg", "azimuth_extent_start_deg", "azimuth_extent_end_deg", "contours",
 )
 
 _CACHE_S = 5.0
@@ -44,8 +45,14 @@ _lock = threading.Lock()
 _cache: dict[str, tuple[float, float, dict]] = {}     # file name -> (read at, mtime, content)
 
 
+def state_dir() -> str:
+    """Where this program keeps files: the pod's state directory, else the user's own. Never /tmp: there anyone on the machine could put a
+    `visibility.json` that shows every radar, or a `sites.json` that moves every plot."""
+    return os.environ.get("POD_STATE_DIR") or os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "efdi-transformer")
+
+
 def radar_dir() -> str:
-    return os.path.join(os.environ.get("POD_STATE_DIR") or "/tmp", "integrations", "radar")
+    return os.path.join(state_dir(), "integrations", "radar")
 
 
 def sensor_key(sac, sic) -> str:
@@ -81,16 +88,18 @@ def record_site(sac, sic, lat: float, lon: float) -> None:
     if sites.get(key) == [lat, lon]:
         return
     sites[key] = [lat, lon]
-    os.makedirs(radar_dir(), exist_ok=True)
-    handle, tmp = tempfile.mkstemp(dir=radar_dir(), prefix=".sites-")
+    tmp = ""
     try:
+        os.makedirs(radar_dir(), exist_ok=True)
+        handle, tmp = tempfile.mkstemp(dir=radar_dir(), prefix=".sites-")
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             json.dump(sites, out)
         os.chmod(tmp, 0o600)
         os.replace(tmp, os.path.join(radar_dir(), SITES_FILE))
-    except OSError:
-        if os.path.exists(tmp):
+    except OSError as exc:
+        if tmp and os.path.exists(tmp):
             os.unlink(tmp)
+        print("radar site {} not saved: {}".format(key, exc), flush=True)      # the plots of this radar have no position until it is
         return
     with _lock:
         _cache.pop(SITES_FILE, None)

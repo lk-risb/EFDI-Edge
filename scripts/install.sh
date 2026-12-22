@@ -9,7 +9,7 @@
 #   EFDI_INSTALL_ACTION=reconfigure|cancel   (an installation already exists)
 #   EFDI_INSTALL_CONNECT=yes|no              (join NetBird now; the setup key comes from NETBIRD_SETUP_KEY)
 #   EFDI_INSTALL_YES=1                       (accept the final "Proceed?")
-# Secrets are never defaults: pass them at run time. The first clone comes from EFDI_REPO_URL (default: the private Forgejo repository).
+# Secrets are never defaults: pass them at run time. The first clone comes from EFDI_REPO_URL (default: the GitHub repository).
 
 # Intended patterns: package lists are split on purpose (SC2086), section() is called through the helpers (SC2317), A && B || C is used as a short if (SC2015), os-release is sourced from the host (SC1091), and ZENOH_CONNECT_ENDPOINTS holds literal JSON for envsubst (SC2089/SC2090).
 # shellcheck disable=SC1091,SC2086,SC2317,SC2015,SC2089,SC2090
@@ -21,7 +21,7 @@ set -euo pipefail
 USER="${USER:-$(whoami)}"
 
 REPO_URL="${EFDI_REPO_URL:-https://github.com/lk-risb/EFDI-Edge.git}"
-INSTALL_DIR="${INSTALL_DIR:-/edge}"   # named after the role (user, 2026-12-10: /gateway, /edge, /router)
+INSTALL_DIR="${INSTALL_DIR:-/edge}"   # named after the role (/gateway, /edge, /router)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd || echo "$PWD")"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
 COMPOSE_FILE="$SCRIPT_DIR/compose/docker-compose.yml"
@@ -83,7 +83,7 @@ fi
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-# NATO flag blue #004990: exact on a truecolor terminal, the nearest 256-colour entry (24) on an xterm-256color one, standard blue on a plain console (the Proxmox/Linux console has no 24-bit colour and would show cyan)
+# NATO flag blue #004990: exact on a truecolor terminal, the nearest 256-colour entry (24) on an xterm-256color one, standard blue on a plain console (a Linux console has no 24-bit colour and would show cyan)
 case "${COLORTERM:-}" in *truecolor*|*24bit*) _NB='\033[38;2;0;73;144m' ;; *) if [ "$(tput colors 2>/dev/null || echo 8)" -ge 256 ] 2>/dev/null; then _NB='\033[38;5;24m'; else _NB='\033[0;34m'; fi ;; esac
 NATO_BLUE="$_NB"; BOLD='\033[1m'; NC='\033[0m'
 ok()      { echo -e "${GREEN}[✓]${NC} $*"; }
@@ -145,7 +145,7 @@ cat <<'BANNER'
 BANNER
 echo -e "${NC}"
 echo "  Zenoh router + remote control plane. No local WebUI — configured"
-echo "  and restarted remotely by a parent zenoh-gateway/SCOUT instance."
+echo "  and restarted by signed commands from a parent zenoh-gateway."
 echo ""
 
 # Numbered, framed step banners (
@@ -202,6 +202,7 @@ fi
 if (( REBOOT_NEEDED )); then
     ok "System updated."
     warn "A reboot is required (kernel or core library update) — reboot, then re-run ./install.sh to continue."
+    ! _unattended || exit 3        # not installed yet
     exit 0
 fi
 ok "System up to date."
@@ -311,6 +312,7 @@ if (( DOCKER_JUST_INSTALLED )); then
     echo ""
     ok "Docker installed — added $USER to the docker group."
     warn "Log out and back in (or reboot), then re-run ./install.sh to continue."
+    ! _unattended || exit 3        # not installed yet
     exit 0
 fi
 section_done
@@ -368,6 +370,7 @@ while true; do
     # An absolute path of plain characters only: a stray key press (an arrow key types ESC [ D) once became a folder name here.
     [[ "$POD_STATE_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] && break
     warn "POD_STATE_DIR must be an absolute path of letters, digits and . _ / - only (got: ${POD_STATE_DIR@Q})."
+    ! _unattended || exit 2
 done
 BUNDLE_DIR="${POD_STATE_DIR}/certs"
 ZENOH_LOCAL_ENDPOINT="tcp/127.0.0.1:7448"
@@ -378,12 +381,11 @@ section_done
 # No private key ever leaves this box: scripts/pki/enroll-router.sh generates
 # its CA/transport/policy-signer keys locally, sends only CSRs to the
 # parent's zenoh-admin WebUI (its /api/pki/enroll route — NOT the
-# admin-control agent's own port; that's a separate service on the same
-# central gateway, used for start/stop/restart/config-push instead), and
-# receives back signed certificates.
+# local admin-control agent's port), and receives back signed certificates.
+# Remote control comes later, as signed commands over Zenoh (edge-control).
 section "Enrollment with the parent zenoh-gateway"
 echo "  This router needs a one-time enrollment token from whoever manages"
-echo "  the central zenoh-gateway/SCOUT instance's WebUI."
+echo "  the parent zenoh-gateway's WebUI."
 echo ""
 ask GATEWAY_WEBUI_URL "Parent zenoh-gateway WebUI base URL (e.g. https://zenoh-gateway.example)"
 ask PARTNER_NAMESPACE "This router's namespace (short identifier ending in -edge, e.g. site-alpha-radar-edge)" "$([[ "${NETBIRD_PEER_NAME:-}" == *-edge ]] && echo "$NETBIRD_PEER_NAME")"
@@ -402,9 +404,10 @@ while true; do
     _EP_HOST="${ZENOH_FABRIC_ENDPOINT#*/}"; _EP_HOST="${_EP_HOST%:*}"
     if [[ "$_EP_HOST" =~ ^[0-9.]+$ ]] || getent hosts "$_EP_HOST" >/dev/null 2>&1 || [ -n "${EFDI_SKIP_DNS_CHECK:-}" ]; then break; fi
     warn "'$_EP_HOST' does not resolve on this host (a mesh name may be unknown to its DNS). Enter the parent's NetBird address instead, e.g. tls/100.x.y.z:7447."
+    ! _unattended || exit 2
 done
-# The managed namespace this router enrols under is <prefix>/<router namespace>, so with prefix LTU/SP and namespace
-# site-a-EDGE it is XX/UNIT/SITE-A-EDGE. The prefix used to be fixed to EFDI.
+# The managed namespace this router enrols under is <prefix>/<router namespace>, so with prefix XX/UNIT and namespace
+# SITE-A-EDGE it is XX/UNIT/SITE-A-EDGE. The prefix used to be fixed to EFDI.
 ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/router namespace)" "${NAMESPACE_PREFIX:-EFDI}"
 [[ "$NAMESPACE_PREFIX" =~ ^[A-Za-z0-9._/-]{1,512}$ ]] || err "Invalid namespace prefix (letters, digits, . _ / - only)."
 export NAMESPACE_PREFIX
@@ -506,12 +509,11 @@ else
     INBOUND_NAMESPACE="${DATA_TOPIC_ROOT}"
 fi
 ZENOH_CONNECT_ENDPOINTS="[\"${ZENOH_FABRIC_ENDPOINT}\"]"
-ZENOH_VERIFY_NAME_ON_CONNECT="false"
 ZENOH_PLUGINS_LOADING_ENABLED="true"
 export ZENOH_LISTEN_PORT="${ZENOH_LISTEN_PORT:-7447}"
 export ZENOH_LOCAL_TCP_PORT="${ZENOH_LOCAL_TCP_PORT:-7448}"
 export ZENOH_CONNECT_ENDPOINTS PARTNER_NAMESPACE INBOUND_NAMESPACE NAMESPACE_PREFIX NAMESPACE_ROOT DATA_TOPIC_ROOT
-export ZENOH_VERIFY_NAME_ON_CONNECT ZENOH_PLUGINS_LOADING_ENABLED
+export ZENOH_PLUGINS_LOADING_ENABLED
 # Docker mounts the TLS directory at /etc/zenoh/tls; the native zenohd reads it where it is.
 _ZENOH_TLS_DIR="/etc/zenoh/tls"
 [ "$(zenoh_mode)" = native ] && _ZENOH_TLS_DIR="${POD_STATE_DIR}/zenoh/tls"
@@ -529,6 +531,8 @@ python3 "$SCRIPT_DIR/scripts/mesh_config.py" "${POD_STATE_DIR}/zenoh/config.json
     --peers "$(env_value EDGE_MESH_PEERS)" --keys "$(env_value EDGE_MESH_KEYS)" --state "${POD_STATE_DIR}/mesh.json" --upstream "$(env_value EDGE_MESH_UPSTREAM)" >/dev/null \
     || [ $? -eq 10 ] || warn "Edge mesh settings were not applied (see scripts/mesh_config.py)"
 ok "Zenoh config written: ${POD_STATE_DIR}/zenoh/config.json5 (mTLS, connects to ${ZENOH_FABRIC_ENDPOINT})"
+# Small OS journal (little RAM, flash): scripts/install-journald-cap.sh, EFDI_JOURNAL_MAX / EFDI_JOURNAL_RUNTIME_MAX in compose/.env.
+"$SCRIPT_DIR/scripts/install-journald-cap.sh" || warn "journal cap not set (see scripts/install-journald-cap.sh)"
 # CRL check (EFDI_CRL_MIRRORS in compose/.env; off while it is empty): the first fetch now, then revocation_list while a CRL file exists
 # (zenohd does not start when the file it names is missing). update.sh repeats both for routers installed before this.
 if [ -n "${EFDI_CRL_MIRRORS:-}$(env_value EFDI_CRL_MIRRORS)" ]; then
@@ -546,7 +550,7 @@ EFDI_CONTROL_TOKEN="$(env_value EFDI_CONTROL_TOKEN)"
 EFDI_CONTROL_TOKEN="${EFDI_CONTROL_TOKEN:-$(openssl rand -hex 32)}"
 ZENOH_ADMIN_SECRET_KEY="$(env_value ZENOH_ADMIN_SECRET_KEY)"
 ZENOH_ADMIN_SECRET_KEY="${ZENOH_ADMIN_SECRET_KEY:-$(openssl rand -hex 32)}"
-ok "Generated admin-control token — the parent zenoh-gateway needs this to control this router remotely."
+ok "Generated the token of the local admin-control agent."
 section_done
 
 # ── Summary ────────────────────────────────────────────────────────────────────
@@ -698,6 +702,6 @@ echo "  Stop    : ./stop.sh"
 echo "  Logs    : tail -f ${POD_STATE_DIR}/logs/<service>.log"
 echo "  Config  : $ENV_FILE"
 echo ""
-echo "  This router has no local WebUI. Manage it from the parent"
-echo "  zenoh-gateway/SCOUT instance, using the admin-control token above."
+echo "  This router has no local WebUI. Manage it with signed commands"
+echo "  from the parent zenoh-gateway."
 echo ""

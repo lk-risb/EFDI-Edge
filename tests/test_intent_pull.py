@@ -16,7 +16,7 @@ import intent_pull as ip  # noqa: E402
 from signed_command import CommandError, sign  # noqa: E402
 
 NOW = 1_800_000_000.0
-NAME = "site-a-01-edge"
+NAME = "SITE-A-01-edge"
 
 
 def _name(cn):

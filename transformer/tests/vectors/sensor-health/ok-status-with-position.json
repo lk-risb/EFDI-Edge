@@ -4,7 +4,7 @@
   "expect": [
     {
       "record": {
-        "uid": "HEALTH-s1",
+        "uid": "HEALTH-vector:s1",
         "health_status": "ok",
         "sensor_id": "s1",
         "lat_deg": 54.0,

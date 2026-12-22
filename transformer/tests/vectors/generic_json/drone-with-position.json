@@ -4,7 +4,7 @@
   "expect": [
     {
       "record": {
-        "uid": "INGEST-a1",
+        "uid": "INGEST-vector:a1",
         "lat_deg": 54.7,
         "lon_deg": 25.3,
         "target_type": "uav"

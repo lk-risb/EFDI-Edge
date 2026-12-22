@@ -16,6 +16,8 @@ import json
 import os
 import time
 
+from protocols.vendors.random import finite, identity
+
 # protocols/ sits inside translator/ (EFDI-Allies, since 2026-11-19) or beside it (EFDI-Gateway and EFDI-Edge: compose/protocols).
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PROTOCOLS_DIR = next((d for d in (os.path.join(_HERE, "protocols"), os.path.join(os.path.dirname(_HERE), "protocols")) if os.path.isdir(d)),
@@ -104,7 +106,9 @@ def process(route: dict, key: str, data: bytes, root: str, stages: dict, protoco
     origin = origin_of(route, key, root)
     out = []
     for record, hints in protocol.decode(data, origin):
-        hints = dict(hints)
+        if not finite.usable(record):
+            continue
+        record, hints = identity.normalize(record), dict(hints)
         for name in route.get("transforms", []):
             changed = (transforms or {})[name](record, hints)
             if changed is None:
@@ -114,7 +118,10 @@ def process(route: dict, key: str, data: bytes, root: str, stages: dict, protoco
             if any(stages[name](record) for name in route.get("stages", [])):
                 continue                                     # a stage said drop
             hints.setdefault("entity", record.pop("_entity", "unit"))
-            spec = route["outputs"][hints["event"]] if "outputs" in route else {"key": route["output"], "publish": "dual"}
+            spec = route["outputs"][hints["event"]] if "outputs" in route else {"key": route["output"], "publish": "dual", "kind": route.get("kind")}
+            record.pop("_kind", None)                        # what measured it is ours to say (track_merge.py), never the data's
+            if spec.get("kind"):
+                record["_kind"] = spec["kind"]
             if "native" in hints or hints.get("json_only"):
                 spec = dict(spec, **({"_frame": hints.pop("native")} if "native" in hints else {}), **({"json_only": True} if hints.pop("json_only", False) else {}))
             topic = spec.get("key", "").format(root=root, **hints)
@@ -174,10 +181,11 @@ def options_of(route: dict) -> dict:
     return out
 
 
-def new_decoder(route: dict, protocol=None):
-    """The thing with `.decode(data, origin)`: the protocol's own decoder object when it keeps state per stream (`new_decoder(options)`), else the module."""
+def new_decoder(route: dict, protocol=None, source: str = "zenoh"):
+    """The thing with `.decode(data, origin)`: the protocol's own decoder object when it keeps state per stream (`new_decoder(options)`), else the
+    module. The option `source_kind` tells it what the data comes from (`zenoh`, or a socket source): only a Zenoh key has an access list in front."""
     protocol = protocol or importlib.import_module(route["protocol"])
-    return protocol.new_decoder(options_of(route)) if hasattr(protocol, "new_decoder") else protocol
+    return protocol.new_decoder(dict(options_of(route), source_kind=source)) if hasattr(protocol, "new_decoder") else protocol
 
 
 def frames_of(route: dict, protocol, buffer: bytearray, data: bytes, decoder=None, carry: bool = True) -> list[bytes]:
@@ -210,7 +218,7 @@ class RouteRunner:
         self.protocol = importlib.import_module(route["protocol"])
         self.decoder = new_decoder(route, self.protocol)
         self.message = message_class(route) if "message" in route else None
-        self.buffer = bytearray()
+        self.buffers: dict = {}                              # key -> the unfinished bytes of that key's stream: a broken stream spoils only itself
         self.stages, self.stage_subs = make_stages(route.get("stages", []), root, session, io["subscribe"])
         self.transforms = make_transforms(route.get("transforms", []), root, session)
         self.topic_in = os.environ.get(route.get("input_env", "")) or route["input"].format(root=root)
@@ -220,8 +228,13 @@ class RouteRunner:
     def on_sample(self, sample) -> None:
         try:
             with self.lock:
-                for frame in frames_of(self.route, self.protocol, self.buffer, self.io["payload_bytes"](sample), self.decoder, carry=False):
-                    for topic, record, spec in process(self.route, str(sample.key_expr), frame, self.root, self.stages, self.decoder, specs=True, transforms=self.transforms):
+                key = str(sample.key_expr)
+                buffer = self.buffers.pop(key, None) or bytearray()
+                self.buffers[key] = buffer                   # last used last; the oldest goes when there are too many
+                if len(self.buffers) > 1024:
+                    del self.buffers[next(iter(self.buffers))]
+                for frame in frames_of(self.route, self.protocol, buffer, self.io["payload_bytes"](sample), self.decoder, carry=False):
+                    for topic, record, spec in process(self.route, key, frame, self.root, self.stages, self.decoder, specs=True, transforms=self.transforms):
                         publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame)
         except Exception as exc:  # noqa: BLE001 — one bad message must not stop the stream
             print("{} error on {}: {}".format(self.name, sample.key_expr, exc), flush=True)
@@ -290,20 +303,27 @@ class TcpSource:
         self.timeout = float(os.environ.get(self.spec.get("timeout_env", ""), "") or self.spec.get("timeout", 60))
         self.lock = threading.Lock()                         # the stages and transforms are shared by every connection's thread
         self.peers, self.peers_lock = 0, threading.Lock()
+        self.server = None                                   # the listening socket, once open() has it
         new_decoder(route, self.protocol)                    # a route whose options are refused fails here, at start, not on every connection
 
     def port(self) -> int:
         return int(os.environ.get(self.spec.get("port_env", ""), "") or self.spec.get("port", 0))
 
     def handle(self, decoder, buffer: bytearray, data: bytes, origin: str, reply) -> None:
+        answers: list = []
         with self.lock:
             for frame in frames_of(self.route, self.protocol, buffer, data, decoder, carry=self.kind != "udp_listen"):
-                for topic, record, spec in process(self.route, origin, frame, self.root, self.stages, decoder, specs=True, transforms=self.transforms):
-                    publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame, reply=reply)
+                try:
+                    for topic, record, spec in process(self.route, origin, frame, self.root, self.stages, decoder, specs=True, transforms=self.transforms):
+                        publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame, reply=answers.append if reply else None)
+                except Exception as exc:  # noqa: BLE001 — one bad message must not end a sensor's connection or this thread
+                    print("{} error from {}: {}: {}".format(self.name, origin, type(exc).__name__, exc), flush=True)
+        for answer in answers:                               # outside the lock: a peer that does not read must not hold up the others
+            reply(answer)
 
     def feed(self, sock, origin: str, reply) -> None:
         import threading
-        decoder, buffer, stop = new_decoder(self.route, self.protocol), bytearray(), threading.Event()
+        decoder, buffer, stop = new_decoder(self.route, self.protocol, self.kind), bytearray(), threading.Event()
         every = float(self.spec.get("keepalive_s", 0))
         if every and hasattr(decoder, "keepalive"):          # what the source expects from us to keep the connection
 
@@ -324,16 +344,25 @@ class TcpSource:
         finally:
             stop.set()
 
+    def open(self) -> None:
+        """Take the port of a listener. Called before the source's thread starts, so a port in use is an error at start, not a dead thread."""
+        import socket
+        if self.kind == "tcp_connect" or self.server is not None:
+            return
+        bind = os.environ.get(self.spec.get("bind_env", ""), "") or self.spec.get("bind", "127.0.0.1")
+        udp = self.kind == "udp_listen"
+        self.server = socket.socket(socket.AF_INET6 if ":" in bind else socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind((bind, self.port()))
+        if not udp:
+            self.server.listen(16)
+        print("{}: {}listening on {}:{}".format(self.name, "UDP " if udp else "", bind, self.port()), flush=True)
+
     def run_udp(self) -> None:
         """Datagrams in: loopback unless a bind address is given; peers outside the allow list are dropped unless the source spec is `open`."""
-        import socket
-        bind = os.environ.get(self.spec.get("bind_env", ""), "") or self.spec.get("bind", "127.0.0.1")
         rules = [item.strip() for item in os.environ.get(self.spec.get("allow_env", ""), "").split(",") if item.strip()]
-        sock = socket.socket(socket.AF_INET6 if ":" in bind else socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((bind, self.port()))
-        print("{}: UDP listening on {}:{}".format(self.name, bind, self.port()), flush=True)
-        decoder = new_decoder(self.route, self.protocol)
+        sock = self.server
+        decoder = new_decoder(self.route, self.protocol, self.kind)
         while True:
             data, address = sock.recvfrom(65535)
             if not ((self.spec.get("open") and not rules) or peer_allowed(address[0], rules)):
@@ -345,6 +374,7 @@ class TcpSource:
 
     def run(self) -> None:
         import socket
+        self.open()
         if self.kind == "udp_listen":
             return self.run_udp()
         if self.kind == "tcp_connect":
@@ -363,13 +393,8 @@ class TcpSource:
                 finally:
                     if sock is not None:
                         sock.close()
-        bind = os.environ.get(self.spec.get("bind_env", ""), "") or self.spec.get("bind", "127.0.0.1")
         rules = [item.strip() for item in os.environ.get(self.spec.get("allow_env", ""), "").split(",") if item.strip()]
-        server = socket.socket(socket.AF_INET6 if ":" in bind else socket.AF_INET, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind((bind, self.port()))
-        server.listen(16)
-        print("{}: listening on {}:{}".format(self.name, bind, self.port()), flush=True)
+        server = self.server
         import threading
         while True:
             conn, address = server.accept()
@@ -399,6 +424,23 @@ class TcpSource:
             conn.close()
             with self.peers_lock:
                 self.peers -= 1
+
+
+def worker(run, name: str) -> None:
+    """Run a source in its own thread. A source that ends has failed: the whole program ends with it, so whoever supervises it starts it again
+    (a process that runs on without its source looks healthy and passes nothing)."""
+    import threading
+
+    def body() -> None:
+        try:
+            run()
+        except BaseException:  # noqa: BLE001 — whatever it was, say it and stop
+            import traceback
+            traceback.print_exc()
+        print("{}: the source ended, stopping".format(name), flush=True)
+        os._exit(1)
+
+    threading.Thread(target=body, name=name, daemon=True).start()
 
 
 def source_kind(route: dict) -> str:
@@ -431,7 +473,6 @@ def run(names: list[str]) -> None:
             raise SystemExit("{} has no source named {}".format(name, kind))
     session = connect("translator" if len(names) > 1 else names[0])
     io = zenoh_io()
-    import threading
     runners = []
     started = 0
     for name in names:
@@ -440,9 +481,11 @@ def run(names: list[str]) -> None:
             if kind == "zenoh":
                 runners.append(RouteRunner(session, name, routes[name], TOPIC_ROOT, io))
             else:
-                threading.Thread(target=TcpSource(session, name, routes[name], TOPIC_ROOT, io, kind).run, name=name, daemon=True).start()
+                source = TcpSource(session, name, routes[name], TOPIC_ROOT, io, kind)
+                source.open()
+                worker(source.run, name)
             started += 1
-        except (ValueError, KeyError) as exc:                # a route that refuses its options (a profile not opted into) does not stop the others
+        except (ValueError, KeyError, OSError) as exc:       # refused options (a profile not opted into) or a port in use do not stop the others
             print("{}: not started: {}".format(name, exc), flush=True)
     if not started:
         session.close()

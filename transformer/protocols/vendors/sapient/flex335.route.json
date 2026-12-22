@@ -27,6 +27,7 @@
   "outputs": {
     "track": {
       "key": "{root}/{domain}/sapient/{modality}/{affiliation}/{entity}",
+      "kind": "detection",
       "publish": "dual",
       "native": {
         "protocol": "sapient",

@@ -80,3 +80,15 @@ def test_gate_stays_shut_until_the_first_signed_command_is_accepted(tmp_path):
 
 def test_gate_off_never_blocks(tmp_path):
     assert bridge.EnrollGate(required=False, path=str(tmp_path / "none")).is_open()
+
+
+def test_a_crafted_comment_cannot_stop_the_intake():
+    """The root-element pattern once backtracked without end on repeated `<!--`: one datagram from an allowed sender stopped every sensor."""
+    import time
+    dispatch = bridge._xml_labeller("event")
+    for hostile in (b"<!---->" * 292, b"<!--" * 511, b"<!---->" * 100 + b"<!--" * 300, b"<?xml " + b"<!-- -->" * 255):
+        start = time.monotonic()
+        with pytest.raises(ValueError):
+            dispatch(hostile, None)
+        assert time.monotonic() - start < 0.5
+    assert dispatch(b"<?xml version='1.0'?>\n<!-- a - b --> <!-- c -->\n<event uid='x'/>", None) == ("", [])

@@ -41,20 +41,19 @@ _AFFILIATION = {
     "ignore": "unknown",
 }
 
-# Stable per-(host, _entity_kind) identity, so a churned AARTOS trackID
-# keeps the SAME CoT uid instead of minting a fresh one. RTSA-Suite PRO
-# reassigns a new trackID to the same physical drone almost every poll
-# cycle; diffing raw trackIDs meant every reassignment forced a
-# delete-then-recreate cycle in TAK, which raced against WinTAK's own CoT
-# processing and could leave two or three markers visible for one real
-# aircraft. Keying identity by _entity_kind ("uav" vs "unit") instead means
-# the SAME marker just keeps updating in place across a trackID churn — no
-# delete, no recreate, nothing for the client to race.
-# host -> _entity_kind -> {"track_id": str, "uid": str, "last_seen": float}
-_class_identity: dict[str, dict[str, dict]] = {}
+# Stable identities per host, so a churned AARTOS trackID keeps the SAME CoT uid instead of minting a fresh one. RTSA-Suite PRO reassigns a new
+# trackID to the same physical drone almost every poll cycle; diffing raw trackIDs forced a delete-then-recreate cycle in TAK, which raced against
+# WinTAK's own CoT processing and could leave two or three markers visible for one real aircraft. A tracking takes the identity that had its
+# trackID; one with an unknown trackID takes the nearest identity of its class (_entity_kind, "uav" or "unit") that is missing from this very
+# sample and close enough to be it. Two drones in one sample are always two identities.
+# host -> uid -> {"cls", "track_id", "last_seen", "lat", "lon", "hints"}
+_identities: dict[str, dict[str, dict]] = {}
+# The furthest a tracked object can have gone since its identity was last seen: this speed for the time gone, plus the sensor's own scatter
+_CHURN_SPEED_MS = 80.0
+_CHURN_SCATTER_M = 500.0
 
 # Stable per-host antenna-site identity, same churn problem as
-# _class_identity above but for antennaID instead of trackID: RTSA-Suite
+# _identities above but for antennaID instead of trackID: RTSA-Suite
 # PRO reassigns a fresh antennaID to the same physical IsoLOG unit across
 # samples (confirmed live — a single stationary antenna was showing as ~10
 # stacked, identically-named CoT markers in WinTAK, one per antennaID it
@@ -81,7 +80,7 @@ def _stable_site_uid(host: str, antenna_id, lat: float, lon: float) -> str:
             ident["lat"], ident["lon"] = lat, lon
             return ident["uid"]
     # Host-scoped, matching the track-identity fallback's own
-    # "aartos-{host}-{id}" convention (_class_identity above) — bare
+    # "aartos-{host}-{id}" convention (_identities above) — bare
     # _site_key(antenna_id) has no host in it, so two independent
     # RTSA-Suite instances reporting the same small antennaID (a per-
     # installation index, not a globally unique value) would otherwise
@@ -96,7 +95,7 @@ def _stable_site_uid(host: str, antenna_id, lat: float, lon: float) -> str:
 # a second later even while the physical object never left; without this
 # grace window that single-sample gap alone re-triggers the same
 # delete/recreate churn the class-based identity exists to prevent.
-_CLASS_GONE_GRACE_S = 5.0
+_GONE_GRACE_S = 5.0
 
 
 def _distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -121,15 +120,9 @@ def _distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 # than jumping to wherever a single antenna happens to be.
 _ANTENNA_FALLBACK_RADIUS_M = 40.0
 
-# _entity_kind -> the exact topic its last live publish went to, kept
-# alongside _class_identity. A tombstone must reach the same tak_layer.py
-# subscription the live track did (each affiliation/domain combination is
-# its own separate Zenoh subscription there) — publishing every tombstone
-# to one fixed topic meant a hostile or friendly track's delete never
-# reached its own subscriber and only ever cleared an "unknown" one,
-# leaving expired hostile/friendly markers stuck on the map until their
-# stale timer ran out.
-_last_hints: dict[str, dict[str, dict]] = {}
+# An identity's "hints" are those of its last live track. A tombstone must reach the same tak_layer.py subscription the live track did (each
+# affiliation/domain combination is its own separate Zenoh subscription there) — publishing every tombstone to one fixed topic meant a hostile or
+# friendly track's delete never reached its own subscriber, leaving expired hostile/friendly markers stuck on the map until their stale timer ran out.
 
 # categoryName values that identify the drone OPERATOR/controller position
 # (RF/WiFi direction-finding of the control link) rather than the airframe
@@ -158,6 +151,14 @@ def _velocity(tracking: dict) -> tuple[float | None, float | None]:
     return round(speed, 3), round(heading, 2)
 
 
+def _position(entry: dict) -> tuple[float, float] | None:
+    try:
+        lat, lon = float(entry["latitude"]), float(entry["longitude"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+
+
 def tracking_to_track(tracking: dict, ref_ts: float) -> dict | None:
     """Map one AARTOS Tracking entry onto the fabric's canonical track dict.
 
@@ -167,9 +168,10 @@ def tracking_to_track(tracking: dict, ref_ts: float) -> dict | None:
     """
     if not tracking.get("positionValid"):
         return None
-    lat, lon = tracking.get("latitude"), tracking.get("longitude")
-    if lat is None or lon is None or not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
+    position = _position(tracking)
+    if position is None:
         return None
+    lat, lon = position
 
     track_id = tracking.get("trackID")
     alert = str(tracking.get("alertLevel") or "unknown").lower()
@@ -274,9 +276,10 @@ def _key_segment(value: str) -> str:
 # per-vendor schema for this — matching cat.py's own field names is what lets
 # it render with zero tak_layer.py changes.
 def antenna_to_site(antenna: dict, ref_ts: float) -> dict | None:
-    lat, lon = antenna.get("latitude"), antenna.get("longitude")
-    if lat is None or lon is None or not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
+    position = _position(antenna)
+    if position is None:
         return None
+    lat, lon = position
     antenna_id = antenna.get("antennaID")
     if antenna_id is None:
         return None
@@ -312,12 +315,14 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
         return []
     host = origin or "unknown"
     out: list[tuple[dict, dict]] = []
-    class_identity = _class_identity.setdefault(host, {})
+    known = _identities.setdefault(host, {})
 
-    ref_ts = payload.get("startTime") or time.time()
+    try:
+        ref_ts = float(payload.get("startTime") or 0) or time.time()
+    except (TypeError, ValueError):                  # a text time once stopped every later sample: times are compared below
+        ref_ts = time.time()
     body = payload.get("data") or {}
     trackings = body.get("trackings") or []
-    now_classes: set[str] = set()
 
     antenna_positions: list[tuple[float, float]] = []
     for antenna in body.get("antennas") or []:
@@ -330,78 +335,74 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
         antenna_positions.append((site["lat_deg"], site["lon_deg"]))
         out.append((site, {"event": "site", "sensor_id": stable_uid}))
 
-    last_hints = _last_hints.setdefault(host, {})
-
+    current = []
     for tracking in trackings:
         track_id = tracking.get("trackID")
-        if track_id is None:
-            continue
-        if not tracking.get("trackValid", True):
+        if track_id is None or not tracking.get("trackValid", True):
             continue
         track = tracking_to_track(tracking, ref_ts)
-        if track is None:
-            continue
+        if track is not None:
+            current.append((str(track_id), track))
+    reported = {track_id for track_id, _ in current}
+    taken: set[str] = set()
+
+    # Known trackIDs first, so a churned one cannot take the identity of a drone that is still here under its own
+    current.sort(key=lambda item: not any(ident["track_id"] == item[0] for ident in known.values()))
+    for track_id, track in current:
         cls = track.get("_entity_kind") or "uav"
-        tid_str = str(track_id)
         lat, lon = track.get("lat_deg"), track.get("lon_deg")
+        uid = _identity_for(known, taken, reported, track_id, cls, lat, lon, ref_ts, host)
+        taken.add(uid)
+        ident = known[uid]
+        ident.update(track_id=track_id, last_seen=ref_ts)
         if lat is not None and lon is not None and any(
                 _distance_m(lat, lon, alat, alon) < _ANTENNA_FALLBACK_RADIUS_M
                 for alat, alon in antenna_positions):
-            # Degenerate single-antenna fallback fix — keep the
-            # identity alive (same bookkeeping a normal update would
-            # do) so a filtered sample never tombstones it, but don't
-            # publish this position.
-            ident = class_identity.get(cls)
-            if ident is None:
-                ident = {"track_id": tid_str, "uid": "aartos-{}-{}".format(host, tid_str)}
-                class_identity[cls] = ident
-            ident["last_seen"] = ref_ts
-            ident["track_id"] = tid_str
-            now_classes.add(cls)
-            continue
-        ident = class_identity.get(cls)
-        if ident is not None:
-            # Same class already has a stable identity — reuse its uid
-            # even if the raw trackID just churned to a new value, so
-            # the marker keeps updating in place instead of being
-            # deleted and recreated.
-            uid = ident["uid"]
-            ident["track_id"] = tid_str
-        else:
-            uid = "aartos-{}-{}".format(host, tid_str)
-            ident = {"track_id": tid_str, "uid": uid}
-            class_identity[cls] = ident
-        ident["last_seen"] = ref_ts
+            continue                                 # degenerate single-antenna fallback fix: the identity lives on, this position is not published
+        ident.update(lat=lat, lon=lon)
         track["uid"] = uid
-        hints = hints_for_track(track)
-        out.append((track, hints))
-        last_hints[cls] = hints
-        now_classes.add(cls)
+        ident["hints"] = hints_for_track(track)
+        out.append((track, ident["hints"]))
 
-    # Tombstone a class's stable identity only after it has been absent
-    # for a full grace window, not the instant one sample is missing it.
-    # AARTOS's own detection is noisy enough that a single poll can
-    # briefly report zero trackings for a class that is still genuinely
-    # present — tombstoning on that first miss just recreated the exact
-    # delete/recreate churn this identity scheme exists to avoid. The
-    # tombstone carries the hints of the identity's last live track, so the
-    # translator sends it to the SAME key: a C2 layer holds one subscription
-    # per affiliation/domain, and a tombstone sent anywhere else never
-    # reaches the subscriber that rendered the marker.
-    for cls in list(class_identity):
-        if cls in now_classes:
-            continue
-        ident = class_identity[cls]
-        if ref_ts - ident.get("last_seen", 0) < _CLASS_GONE_GRACE_S:
-            continue
-        class_identity.pop(cls)
-        tombstone = {"uid": ident["uid"], "_ts": time.time(), "_delete": True}
+    # Tombstone an identity only after it has been absent for a full grace window, not the instant one sample is missing it.
+    # AARTOS's own detection is noisy enough that a single poll can briefly report zero trackings for an object that is still genuinely
+    # present — tombstoning on that first miss just recreated the exact delete/recreate churn this identity scheme exists to avoid. The
+    # tombstone carries the hints of the identity's last live track, so the translator sends it to the SAME key: a C2 layer holds one
+    # subscription per affiliation/domain, and a tombstone sent anywhere else never reaches the subscriber that rendered the marker.
+    for uid in [u for u, ident in known.items() if u not in taken and ref_ts - ident["last_seen"] >= _GONE_GRACE_S]:
+        ident = known.pop(uid)
         # An identity that only ever matched the antenna-fallback filter (never published a real position) has no last hints:
         # still route by domain (unit -> land, everything else -> air).
-        default = {"domain": "land", "affiliation": "unknown", "entity": "unit"} if cls == "unit" \
+        default = {"domain": "land", "affiliation": "unknown", "entity": "unit"} if ident["cls"] == "unit" \
             else {"domain": "air", "affiliation": "unknown", "entity": "uav"}
-        out.append((tombstone, dict(last_hints.pop(cls, default), event="delete")))
+        out.append(({"uid": uid, "_ts": time.time(), "_delete": True}, dict(ident.get("hints") or default, event="delete")))
     return out
+
+
+def _identity_for(known: dict, taken: set, reported: set, track_id: str, cls: str, lat, lon, now: float, host: str) -> str:
+    """The uid of a tracking: the identity with its trackID, else the nearest one of its class that this sample lost, else a new one."""
+    for uid, ident in known.items():
+        if ident["track_id"] == track_id and ident["cls"] == cls and uid not in taken:
+            return uid
+    best, best_m = None, math.inf
+    for uid, ident in known.items():
+        if uid in taken or ident["cls"] != cls or ident["track_id"] in reported:
+            continue
+        if None in (lat, lon, ident.get("lat"), ident.get("lon")):
+            distance = _CHURN_SCATTER_M              # no position to compare: possible, but any nearer one is better
+        else:
+            distance = _distance_m(lat, lon, ident["lat"], ident["lon"])
+        if distance <= _CHURN_SCATTER_M + _CHURN_SPEED_MS * max(0.0, now - ident["last_seen"]) and distance < best_m:
+            best, best_m = uid, distance
+    if best is not None:
+        return best
+    uid = base = "aartos-{}-{}".format(host, track_id)
+    extra = 1
+    while uid in known:                              # the number is in use by an identity that has moved on to another trackID
+        extra += 1
+        uid = "{}-{}".format(base, extra)
+    known[uid] = {"cls": cls, "track_id": track_id, "last_seen": now, "lat": None, "lon": None, "hints": None}
+    return uid
 
 
 encode = build_sample      # the encoder of this protocol sits in the same file

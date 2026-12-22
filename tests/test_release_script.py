@@ -82,3 +82,25 @@ def test_a_skipped_test_refuses_the_tag_and_a_clean_run_passes(repo):
     subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
     good = subprocess.run(["bash", "tools/release.sh", "--yes"], cwd=repo, text=True, capture_output=True, env=env)
     assert good.returncode == 0, good.stderr
+
+
+@pytest.mark.parametrize("body, marker", [
+    ("echo own-check-ran; exit 1", "own-check-ran"),
+    ("echo '1 skipped in 0.1s'", "1 skipped"),
+    ("echo 'proxmox: skipped, no key x'", "proxmox: skipped"),
+    ("echo own-check-ran", None),
+])
+def test_a_repos_own_release_test_sh_replaces_the_default_checks(repo, body, marker):
+    import os
+    script = repo / "tools" / "release-test.sh"
+    script.write_text("#!/bin/sh\n" + body + "\n")
+    script.chmod(0o755)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "t"], cwd=repo, check=True)
+    env = {k: v for k, v in os.environ.items() if k != "RELEASE_TEST_CMD"}
+    result = subprocess.run(["bash", "tools/release.sh", "--yes"], cwd=repo, text=True, capture_output=True, env=env)
+    tags = subprocess.run(["git", "tag"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    if marker is None:
+        assert result.returncode == 0 and tags == "v0.1.0", result.stderr
+    else:
+        assert result.returncode == 1 and marker in result.stderr and not tags, result.stderr

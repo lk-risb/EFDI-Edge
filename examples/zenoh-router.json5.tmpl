@@ -21,12 +21,12 @@
 //   ${CONNECT_CERT_PEM}       selected outbound connector certificate
 //   ${CONNECT_KEY_PEM}        selected outbound connector key
 //   ${CA_ROOTS_PEM}           selected fabric trust roots
-//   ${ZENOH_VERIFY_NAME_ON_CONNECT}    true/false — verify the fabric endpoint's cert SAN against
-//                                       the DNS name dialed (default false: gateway cert SAN binds
-//                                       the mesh IP, not the DNS name)
 //   ${ZENOH_PLUGINS_LOADING_ENABLED}   true/false — whether the storage_manager plugin loads at all
 {
   mode: "router",
+
+  // No search for other routers over multicast: every link is written down here, and the search tells the whole LAN that a router is there.
+  scouting: { multicast: { enabled: false } },
 
   // Local listen: mTLS for mesh-facing pod-side clients (audit-sink, peers), plaintext TCP
   // for local-only clients (bridges, zenoh-admin GUI) — matches the "local-tcp" ACL subject below.
@@ -57,7 +57,7 @@
         enable_mtls: true,
         // Router/gateway cert SAN binds the mesh IP, not the DNS name we dial — match the
         // audit-subscriber + the sandbox router posture.
-        verify_name_on_connect: ${ZENOH_VERIFY_NAME_ON_CONNECT},
+        verify_name_on_connect: true,   // always: the upstream certificate must name the address dialled (no switch)
         // Drop expired client certificates instead of leaving a stale mTLS
         // session alive until its next transport failure.
         close_link_on_expiration: true,

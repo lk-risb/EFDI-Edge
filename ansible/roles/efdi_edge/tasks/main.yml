@@ -1,5 +1,5 @@
 # Code, then the certificate (so the installer finds it already in place), then the installer in unattended mode.
-- name: The checkout folder (top-level, named after the role, user 2026-12-10; it belongs to the login user)
+- name: The checkout folder (top-level, named after the role; it belongs to the login user)
   ansible.builtin.file:
     path: "{{ efdi_repo_dir }}"
     state: directory

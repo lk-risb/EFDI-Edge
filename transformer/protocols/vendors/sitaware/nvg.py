@@ -64,7 +64,7 @@ def _hex_color(value: str | None) -> str | None:
         try:
             parts = [part.strip() for part in value[start:-1].split(",")]
             channels = [round(float(part[:-1]) * 2.55) if part.endswith("%") else int(part) for part in parts[:3]]
-        except (ValueError, IndexError):
+        except (ValueError, IndexError, OverflowError):       # rgb(1e999%,...) is infinite
             return None
         if len(channels) == 3 and all(0 <= channel <= 255 for channel in channels):
             return "#{:02X}{:02X}{:02X}".format(*channels)
@@ -201,10 +201,14 @@ def _text_track(element, source: str, namespace: str, now: float) -> dict | None
             "type": "nvg_text", "sidc": "", "lat_deg": round(lat, 6), "lon_deg": round(lon, 6), "stale_s": SHAPE_STALE_S}
 
 
-def _drawn(root):
-    """The drawn items of an NVG document, a composite (SitaWare's Route: its line and its Start/End points) opened into its parts."""
+def _drawn(root, depth: int = 0):
+    """The drawn items of an NVG document: a group (`g`, may hold groups) and a composite (SitaWare's Route: its line and its Start/End points)
+    opened into their parts."""
     for element in root:
-        if _local(element.tag) == "composite":
+        if _local(element.tag) == "g":
+            if depth < 16:
+                yield from _drawn(element, depth + 1)
+        elif _local(element.tag) == "composite":
             for part in element:
                 if _local(part.tag) == "point" and not part.get("symbol"):
                     continue                    # a route's Start/End point: the line shows the route
@@ -338,7 +342,7 @@ def hints_for(track: dict) -> dict:
     """What a track says about itself for the object key: domain, affiliation and entity from its symbol (an overlay is a land `overlay`)."""
     if track.get("type") in ("nvg_overlay", "nvg_text", "nvg_mark"):
         return {"domain": "land", "affiliation": "unknown", "entity": "overlay"}
-    sidc = _topic_sidc(track.get("sidc", "")).upper().replace("*", "-").replace("-", "")
+    sidc = _topic_sidc(track.get("sidc", "")).upper()           # by position: a `*` or `-` in it is a place left open, not padding
     if len(sidc) < 3:
         return {"domain": "land", "affiliation": "unknown", "entity": "unit"}
     domain, entity = _DIM_TOPIC.get(sidc[2], ("land", "unit"))

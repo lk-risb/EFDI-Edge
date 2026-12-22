@@ -5,8 +5,10 @@
 # EFDI Zenoh routers (RouterIN, RouterOUT, the gateway; the swarms do not use it yet). Byte-identical in EFDI-RouterIN and
 # EFDI-RouterOUT (files/) and EFDI-Gateway (scripts/pki/). For each CA name (ca2 ca3 ca4) the mirrors are tried in order: <mirror>/certs/<name>.crt must verify
 # against <root.pem>, and <mirror>/crl/<name>.crl must verify against that certificate (DER, as the pkiN hosts serve them); a name
-# written root:<name> is the root's own CRL and verifies against <root.pem>. The first mirror that passes wins. A CA whose every mirror fails keeps its last good CRL, so a cut-off site keeps checking against what it had (the monitor
-# alerts on CRL expiry). Any node CA renews any router: a revocation must be made on every node CA (guide 2.7.5).
+# written root:<name> is the root's own CRL and verifies against <root.pem>. Every mirror is asked and the newest verified CRL (lastUpdate)
+# wins; it replaces the kept one only when it is not older, so a stuck or replayed mirror cannot bring a revoked serial back. A CA whose every
+# mirror fails keeps its last good CRL, so a cut-off site keeps checking against what it had; once a kept CRL is past its nextUpdate the
+# script still writes <out.pem> but exits 3, so the unit shows failed (the monitor also alerts on CRL expiry). Any node CA renews any router: a revocation must be made on every node CA (guide 2.7.5).
 # The routers whose container name matches <container-regex> restart only when the set of revoked serials changes: the CAs re-issue
 # their CRLs on a schedule, and a restart drops every link of that router for about 10 s.
 set -eu
@@ -27,19 +29,40 @@ fetch() {   # fetch <name> <issuer.pem or empty> <mirror>: empty = <name>.crt fr
     fi
     curl -fsS --connect-timeout 5 --max-time 15 -o "$tmp/$1.crl" "$3/crl/$1.crl" &&
     openssl crl -inform DER -in "$tmp/$1.crl" -CAfile "$issuer" -noout -verify 2>/dev/null &&
-    openssl crl -inform DER -in "$tmp/$1.crl" -out "$state/$1.crl.new" 2>/dev/null
+    openssl crl -inform DER -in "$tmp/$1.crl" -out "$tmp/$1.crl.new" 2>/dev/null
+}
+stamp() {   # stamp <crl.pem> <lastupdate|nextupdate>: that date in epoch seconds
+    date -d "$(openssl crl -in "$1" -noout -"$2" | sed 's/^[^=]*=//')" +%s
 }
 for entry in $names; do
     name=${entry#root:}
     issuer=
     [ "$name" = "$entry" ] || issuer=$root
+    best=-1
     for mirror in "$@"; do
         if fetch "$name" "$issuer" "$mirror"; then
-            mv "$state/$name.crl.new" "$state/$name.crl.pem"
-            break
+            t=$(stamp "$tmp/$name.crl.new" lastupdate) || continue
+            if [ "$t" -gt "$best" ]; then mv "$tmp/$name.crl.new" "$tmp/$name.best.pem"; best=$t; fi
+        else
+            echo "CRL of $name from $mirror: not fetched or not verified" >&2
         fi
-        echo "CRL of $name from $mirror: not fetched or not verified, trying the next mirror" >&2
     done
+    if [ "$best" -lt 0 ]; then
+        echo "CRL of $name: no mirror gave one, keeping the last good CRL" >&2
+    elif [ -f "$state/$name.crl.pem" ] && [ "$best" -lt "$(stamp "$state/$name.crl.pem" lastupdate)" ]; then
+        echo "CRL of $name: every mirror is older than the kept one, kept" >&2
+    else
+        mv "$tmp/$name.best.pem" "$state/$name.crl.pem"
+    fi
+done
+rc=0
+now=$(date +%s)
+for entry in $names; do
+    name=${entry#root:}
+    if [ -f "$state/$name.crl.pem" ] && [ "$(stamp "$state/$name.crl.pem" nextupdate)" -lt "$now" ]; then
+        echo "CRL of $name is past its nextUpdate: revocations made since then are not known here" >&2
+        rc=3
+    fi
 done
 : > "$tmp/all.pem"
 for entry in $names; do
@@ -56,9 +79,10 @@ revoked=$(for entry in $names; do
     echo "$name: $(openssl crl -in "$state/$name.crl.pem" -noout -text | sed -n 's/^ *Serial Number: *//p' | sort | tr '\n' ' ')"
 done | sha256sum | cut -d' ' -f1)
 before=$(cat "$state/revoked.sha256" 2>/dev/null || true)
-[ "$revoked" = "$before" ] && exit 0
+[ "$revoked" = "$before" ] && exit "$rc"
 echo "$revoked" > "$state/revoked.sha256"
-[ -n "$before" ] || exit 0   # first run: the playbook starts the routers after this
+[ -n "$before" ] || exit "$rc"   # first run: the playbook starts the routers after this
 for c in $(docker ps --format '{{.Names}}' | grep -E "$match" || true); do
     docker restart "$c" >/dev/null && echo "revoked serials changed: restarted $c"
 done
+exit "$rc"

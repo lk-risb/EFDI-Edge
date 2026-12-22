@@ -45,3 +45,13 @@ def test_cap_inactive_follows_cap_active_only(monkeypatch):
     monkeypatch.setenv("CAP_ACTIVE_ONLY", "0")
     stages, _ = checks.make_stages(["cap_inactive"], "R", None, None)
     assert not stages["cap_inactive"]({"cap_active": False})
+
+
+def test_a_twin_of_another_side_or_height_is_another_object():
+    """The gateway's copy of this filter had this check, this one did not: a partner's transformer could hide a real target."""
+    keyed = {"callsign": "LTU123", "icao24": "4ca123", "lat_deg": 54.7, "lon_deg": 25.3, "geo_alt_m": 10000.0, "affiliation": "friendly"}
+    other = {"callsign": "LTU123", "lat_deg": 54.71, "lon_deg": 25.31}
+    for change, twin in (({}, True), ({"geo_alt_m": 10050.0}, True), ({"affiliation": "hostile"}, False), ({"geo_alt_m": 500.0}, False)):
+        twins = checks.TwinFilter()
+        assert not twins.is_twin(keyed, now=1.0)
+        assert twins.is_twin({**other, **change}, now=2.0) is twin, change

@@ -92,7 +92,7 @@ fi
 # ── ANSI colors (only when stdout is a terminal) ───────────────────────────
 if [[ -t 1 ]]; then
     R='\033[0m' BOLD='\033[1m' DIM='\033[2m'
-    # NATO flag blue #004990: exact on a truecolor terminal, the nearest 256-colour entry (24) on an xterm-256color one, standard blue on a plain console (the Proxmox/Linux console has no 24-bit colour and would show cyan)
+    # NATO flag blue #004990: exact on a truecolor terminal, the nearest 256-colour entry (24) on an xterm-256color one, standard blue on a plain console (a Linux console has no 24-bit colour and would show cyan)
     case "${COLORTERM:-}" in *truecolor*|*24bit*) _NB='\033[38;2;0;73;144m' ;; *) if [ "$(tput colors 2>/dev/null || echo 8)" -ge 256 ] 2>/dev/null; then _NB='\033[38;5;24m'; else _NB='\033[0;34m'; fi ;; esac
     GREEN='\033[32m' YELLOW='\033[33m' NATO_BLUE="$_NB"
 else
@@ -103,7 +103,7 @@ fi
 # EFDI-Edge is infra-only by design — no protocol translators, bridges, or
 # output layers here (see README.md). Those are the parent EFDI pod's job;
 # this box is just a Zenoh router plus the control plane that lets the
-# central zenoh-gateway/SCOUT configure and restart it remotely.
+# parent zenoh-gateway configure and restart it with signed commands.
 SERVICES=(
     zenoh
     admin-control
@@ -169,7 +169,7 @@ declare -A SVC_CAT=(
 
 declare -A SVC_DESC=(
     [zenoh]="Zenoh message router (Docker, or native zenohd on a Teltonika pod)"
-    [admin-control]="Remote control agent — the central zenoh-gateway/SCOUT WebUI talks to this, not a local UI"
+    [admin-control]="Local HTTP control agent (loopback by default)"
     [cert-renewer]="Automatic short-lived transport certificate renewal"
     [supervisor]="Auto-restarts a crashed control-plane process"
     [presence]="Liveliness presence tokens (fabric node visibility in panoscope)"
@@ -207,7 +207,7 @@ svc_hint() {
 
 # Canonical form of an absolute path (symlinks resolved, the file need not exist); anything else unchanged. Process paths are
 # compared in this form: a service started before the install folder moved keeps the old path in its command line, and the old
-# path is a symlink to the new one (gateway4, 2026-12-10: /home/gateway4/efdi-router -> /gateway). An exact string match took
+# path is a symlink to the new one. An exact string match took
 # such a process for a stranger, so start.sh launched a second copy of every service and stop.sh could not stop the first.
 _canon() {
     if [[ "$1" == /* ]]; then realpath -m -- "$1"; else printf '%s\n' "$1"; fi

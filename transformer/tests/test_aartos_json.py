@@ -2,7 +2,7 @@
 reassigns a fresh antennaID to the same physical IsoLOG antenna across
 samples (confirmed live — a single stationary antenna showed as ~10 stacked,
 identically-named CoT markers in WinTAK), the same churn problem already
-documented and fixed for drone trackIDs via _class_identity. _stable_site_uid
+documented and fixed for drone trackIDs via _identities. _stable_site_uid
 applies the same fix by proximity instead of by _entity_kind, since a site
 has no entity kind."""
 
@@ -95,7 +95,7 @@ def test_decode_gives_site_track_and_delete_events_and_the_route_keys_them():
     import json as _json
     from protocols.vendors.aartos import aartos_json
     from translator import engine
-    aartos_json._class_identity.clear(); aartos_json._last_hints.clear(); aartos_json._site_identity.clear()
+    aartos_json._identities.clear(); aartos_json._site_identity.clear()
     sample = {"startTime": 100.0, "data": {"antennas": [{"antennaID": 1, "latitude": 54.0, "longitude": 25.0}],
                                            "trackings": [_tracking(alertLevel="defend")]}}
     events = aartos_json.decode(_json.dumps(sample).encode(), "hostA")

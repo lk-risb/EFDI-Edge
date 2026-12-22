@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 
 import zenoh
 from zenoh_auth import apply_zenoh_auth

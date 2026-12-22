@@ -23,6 +23,7 @@ import subprocess
 import time
 
 from namespace_prefix import topic_root
+from protocols.vendors.random import edge_commands
 from signed_command import CommandError, verify
 
 SLOT = topic_root()    # the full data root (prefix/partner), the key space the gateway's ACL grants this router
@@ -52,7 +53,7 @@ def known_gateways(path: str | None = None) -> list[dict]:
 SIGNERS = set(BASE_SIGNERS) | {g["name"] for g in known_gateways()}
 
 
-# A gateway's certificate name is its host name, gateway<N> (user, 2026-12-14; until then any name ending in -gateway). Only the CA can issue
+# A gateway's certificate name is its host name, gateway<N>. Only the CA can issue
 # one, and a gateway's other certificates (gateway<N>-router1, gateway<N>-policy1) never match.
 GATEWAY_NAME = re.compile(r"^gateway[0-9]+$")
 
@@ -510,6 +511,15 @@ def facts() -> dict:
 
 def execute(payload: dict) -> dict:
     action, args = payload["action"], payload.get("args") or {}
+    if isinstance(action, str) and action in edge_commands.ACTIONS:      # the shape first; each action below still applies this router's own rules
+        try:
+            edge_commands.validate(action, args)
+        except ValueError as exc:
+            out = {"ok": False, "error": str(exc)}
+            if action == "self_destruct":                               # the answer names this router, so the order can be typed again
+                import socket
+                out["hostname"] = socket.gethostname()
+            return out
     if action == "status":
         return {"ok": True, "running": running(), "config": read_env(), **facts()}
     if action == "restart":

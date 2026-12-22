@@ -4,7 +4,7 @@
 efdi_repo_url: https://github.com/lk-risb/EFDI-Edge.git
 efdi_repo_version: main                       # a tag when releases exist
 efdi_user_home: "/home/{{ ansible_user }}"
-efdi_repo_dir: /edge                          # named after the role (user, 2026-12-10)
+efdi_repo_dir: /edge                          # named after the role
 efdi_state_dir: /edge/state
 efdi_cert_dir: "{{ efdi_state_dir }}/certs/efdi"
 

@@ -1,60 +1,28 @@
-# Contributing to EFDI-Edge
+# Contributing
 
-EFDI-Edge is the minimal, remotely-managed Zenoh router meant to run on
-hardware attached directly to a sensor or sensor group. It has no local
-WebUI — it is configured, updated, and restarted by a central
-zenoh-gateway/SCOUT instance.
+## Rules
 
-## The one hard rule: no secrets or internal infra details land here
+- Commit no secrets: no tokens, certificates or private keys. `compose/.env` and `compose/certs/` are git-ignored.
+- Commit no real host names, addresses or namespaces. Use `example.org`, `192.0.2.x`, `xx/org`.
+- Put a value that differs between sites in `compose/.env` and `compose/.env.example`, not in code.
+- `transformer/` and the files in the gateway's `tools/shared-files.txt` must stay identical in the sibling repositories.
+- Update the English and Lithuanian docs with the code.
 
-Do **not** commit anything that belongs to a specific real deployment:
+## Checks
 
-- Internal hostnames, mesh IPs, real `PARTNER_NAMESPACE` values, or
-  operator-provisioning details for a specific site.
-- Secrets of any kind — enrollment tokens, certs, private keys,
-  `EFDI_CONTROL_TOKEN`/`ZENOH_ADMIN_SECRET_KEY` values. Certs are never
-  committed (see `scripts/pki/enroll-router.sh`); `compose/.env` and
-  `compose/certs/` are gitignored — do not defeat it.
-- Stack-specific values hardcoded into scripts or compose files (see
-  "No over-specification" below).
+Write the test first. Before a pull request:
 
-## No over-specification
+```bash
+PYTHONPATH=transformer:transformer/control:compose/generated:compose/generated/protocols:compose:compose/control python -m pytest -q tests transformer/tests
+shellcheck <changed scripts>
+```
 
-This router runs at many different sites, each with its own namespace and
-parent gateway. Nothing here hardcodes one deployment's assumption. Every
-environment value — the parent gateway's admin URL, the router's own
-namespace, the Zenoh endpoint — arrives at runtime from `compose/.env`
-(populated by `install.sh`, driven by `compose/.env.example` as the source
-of truth for what varies per deployment).
+After a change to a requirements file, run `tools/relock.sh` (needs `uv`) and commit `compose/requirements.lock`.
 
-When you add something, ask: *does this bake one specific site's assumption
-into the router?* If so, it belongs in an env var, not a literal.
+Open a pull request against `main`. Contributions are under Apache-2.0.
 
-## Scope: infrastructure only, deliberately
+## Releases
 
-This repo intentionally carries no protocol translators, sensor bridges, or
-C2 output layers — see the parent EFDI project for those. EFDI-Edge is
-Zenoh router + control plane (`admin-control`, `presence`, `supervisor`,
-`cert-renewer`) only. If a change adds a translator or bridge, it likely
-belongs in the parent EFDI repo instead, mirrored here only if this box's
-role changes.
-
-## How we work
-
-- **Branch + PR.** Open a PR against `main`; keep changes scoped and
-  reviewable.
-- **Keep it runnable.** `bash -n` every touched shell script; `python3 -m
-  py_compile` every touched Python file.
-- **License.** Contributions are under Apache-2.0 (see [`LICENSE`](LICENSE)).
-
-## Where things live
-
-- `install.sh` — bare-metal Debian bootstrap: OS update, Docker, Python,
-  NetBird, enrollment with a parent zenoh-gateway.
-- `start.sh`/`stop.sh` — the same interactive service launcher convention
-  as the parent EFDI repo, trimmed to infrastructure services only.
-- `compose/control/` — `admin_control.py` (the remote control agent),
-  `presence.py`, `supervisor.py`, `gateway.py`/`zenoh_auth.py`/
-  `namespace_prefix.py` (Zenoh session helpers).
-- `scripts/pki/` — enrollment and certificate-renewal scripts.
-- `compose/.env.example` — the per-deployment config.
+`tools/release.sh [major|minor|patch]` makes a signed version tag and pushes it. Run it on your own machine, on a clean `main`.
+It first runs the whole test suite, with the end-to-end tests (`EFDI_E2E=1`, Docker). A failed or skipped test refuses the tag.
+`--dry-run` checks and tags nothing. For the signing key (once), see the top of `tools/release.sh`.

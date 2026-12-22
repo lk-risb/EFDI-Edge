@@ -30,6 +30,9 @@ release_target() {
         if [ -n "$signers" ]; then
             git -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$tag" >/dev/null 2>&1 \
                 || { echo "tag '$tag' is not signed by an allowed signer ($signers)" >&2; return 1; }
+            # The signature covers the name inside the tag, not the name the server lists it under: an old signed version could be offered as a new one.
+            [ "$(git cat-file tag "$tag" | sed -n '1,/^$/s/^tag //p')" = "$tag" ] \
+                || { echo "tag '$tag' was signed under another name" >&2; return 1; }
         else
             echo "no signers file, so tag '$tag' cannot be verified: put the allowed signers file at \${POD_STATE_DIR}/allowed_signers (or set EFDI_ALLOWED_SIGNERS)" >&2
             return 1

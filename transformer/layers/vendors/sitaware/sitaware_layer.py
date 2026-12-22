@@ -65,7 +65,6 @@ NVG_SCHEMA_REF = "urn:efdi:nvg-fields"
 REFRESH_S   = 10    # re-PUT all live tracks at this interval
 STALE_S     = 120   # delete tracks older than this
 MAX_SHAPE_POINTS = 20000   # a drawn shape is cut to this many vertices; the bridges simplify below it
-ZENOH_RETRY_S = 5
 
 # APP-6(B) SIDC codes — keyed by new schema wildcard patterns. `civ`/`mil`
 # affiliation means "civilian traffic"/"military traffic" with no posture
@@ -78,8 +77,10 @@ def _wing(sidc: str, military: bool = False):
     """The SIDC of an aircraft, rotary wing (H) instead of fixed wing (F) when its aircraft_type is a helicopter and, for a
     military aircraft, its role (C cargo, F fighter, K tanker ...) when the type has one."""
     def resolve(track: dict) -> str:
-        kind = track.get("aircraft_type")
-        wing = "H" if is_rotorcraft(kind) else "F"
+        kind, category = track.get("aircraft_type"), track.get("emitter_category_str")
+        if category == "UAV":                     # the aircraft's own ADS-B category
+            return sidc[:4] + "MFQ---*****"
+        wing = "H" if category == "rotorcraft" or is_rotorcraft(kind) else "F"
         return sidc[:5] + wing + (military_role(kind) if military and military_role(kind) else sidc[6]) + sidc[7:]
     return resolve
 
@@ -106,11 +107,12 @@ def _unknown_air_sidc(track: dict) -> str:
         or track.get("remote_id_ua_type")
         or track.get("utm_vehicle_type")
         or track.get("target_type")
+        or track.get("emitter_category_str")
         or ""
     ).lower()
     if any(token in object_class for token in ("drone", "uas", "uav", "quadcopter")):
         return "SUAPMFQ---*****"
-    if track.get("icao24"):
+    if track.get("icao24") or track.get("peer_icao24"):
         return _civil_air_sidc(track)           # same aircraft dangausakis reports as civil; see tak_layer
     # No transponder identity and no class: a plain unknown air track. Not "military fixed wing" -- nothing in the source says that,
     # and an aircraft whose transponder is off is exactly an unidentified one.
@@ -121,9 +123,6 @@ def _resolve_sidc(resolver, track: dict) -> str:
     return resolver(track) if callable(resolver) else resolver
 
 
-# Views carrying the same object in a non-JSON encoding. Anything else,
-# including a bare topic with no view suffix, is the flat JSON payload.
-_NON_JSON_VIEWS = frozenset({"sapient", "proto", "raw", "asterix"})
 
 def _friendly_unit_sidc(track: dict) -> str:
     """NFFI units keep the unspecified frame. A TAK marker is a unit frame with the Team/Crew echelon (A) and the function of its type when
@@ -176,7 +175,8 @@ _TOPIC_SIDC = {
     "air/**/hostile/bomb/**":        "SHAPWB----*****",   # NEPTUN guided (glide) bombs
     "air/**/trail/**":               "SHAP------*****",   # threat paths: only the line is drawn, see track_to_nvg_item
     "air/**/neutral/aircraft/**":    _wing("SNAPMF----*****", True),
-    "air/**/unknown/**":             _unknown_air_sidc,
+    "air/*/unknown/**":              _unknown_air_sidc,      # the side only, never a type that is unknown (see tak_layer._TOPIC_COT)
+    "air/*/*/unknown/**":            _unknown_air_sidc,
     # Equipment/Vehicle/Civilian — NOT "UCV", which is Unit/Combat/Aviation and
     # renders every civilian car as a rotary-wing aviation unit. Matches the
     # a-f-G-E-V-C that tak_layer sends for the same track.
@@ -661,7 +661,7 @@ def _nvg_modifiers(track: dict, label: str) -> str:
         ("MMSI", "mmsi"),
         ("SQ", "squawk"),
     ):
-        value = _nvg_text(track.get(key), 48)
+        value = _nvg_text(track.get(key) or track.get("peer_" + key), 48)      # a peer's ids carry the prefix
         if value and key == "_src":
             value = _shown_source(value)
         if value:
@@ -1143,7 +1143,7 @@ class NVGFeedCache:
 
 
 # Force tracking reaches SitaWare only through NFFI/FFI (nffi_layer.py, ffi_layer.py), never through this NVG feed, so a TAK user is never
-# drawn twice or on two layers (user, 2026-12-16). The NVG route for TAK users was removed, not switched off: on SitaWare 6.22 its APP-6D
+# drawn twice or on two layers. The NVG route for TAK users was removed, not switched off: on SitaWare 6.22 its APP-6D
 # person symbol drew a "?" under the "app06" tag (measured 2026-12-16; 6.21 drew "app6d" as "?" too), and there is no setting to bring it back.
 def _left_out_of_nvg(track: dict) -> bool:
     """A TAK client (ground_unit.is_tak_client, the same test as the NFFI and FFI layers): force tracking, never in the NVG feed."""

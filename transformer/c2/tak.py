@@ -190,6 +190,8 @@ class TakSink:
                 self.drawn.discard(uid)
             for uid in [u for u, seen in self.marker_seen.items() if now - seen > 3600]:
                 self.marker_seen.pop(uid, None)
+            for uid in [u for u, state in self.dr.items() if now - state["base_ts"] > state["stale_s"]]:
+                self.dr.pop(uid)                     # stale on the client: nothing left to move
             items = list(self.dr.items())
         for uid in orphans:
             self.sender.send(_delete_point_cot(uid, now, "u-d-f"))
@@ -222,14 +224,16 @@ def open_tak(host: str, port: int, tls: bool, cert: str | None, key: str | None,
     """A connection to TAK Server for reading, set up as the gateway's tak_bridge does (keepalive, TLS with the server name checked)."""
     raw = socket.create_connection((host, port), timeout=30)
     _enable_keepalive(raw)
-    raw.settimeout(None)                             # TAK may be quiet for long: TCP keepalive finds a dead peer instead
     if not tls:
+        raw.settimeout(None)                         # TAK may be quiet for long: TCP keepalive finds a dead peer instead
         return raw
     context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=ca)
     context.check_hostname = True
     if cert and key:
         context.load_cert_chain(cert, key)
-    return context.wrap_socket(raw, server_hostname=server_name or host)
+    secured = context.wrap_socket(raw, server_hostname=server_name or host)      # within the 30 s above: a server that never answers must not hold us
+    secured.settimeout(None)
+    return secured
 
 
 class TakSource:

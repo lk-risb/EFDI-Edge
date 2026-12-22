@@ -8,7 +8,7 @@ same thing and was never accurate for that).
 
 Each OS process (one per ASTERIX category, one per bridge, etc.) keeps its
 own in-memory counters and flushes them to its own file under
-compose/state/stats/<key>.json, so concurrent processes never clobber each
+EFDI_STATS_DIR (default: `stats` in the state directory) as <key>.json, so concurrent processes never clobber each
 other's snapshot. Summing those files gives the pod total.
 """
 
@@ -20,20 +20,9 @@ import os
 import threading
 import time
 
-import protocols as _protocols_pkg
+from protocols.vendors.random.radar_privacy import state_dir
 
-# Anchored off protocols/__init__.py's own location, not this file's — this
-# module has already moved once (protocols/data_stats.py -> here), and a
-# __file__-relative path silently breaks on the next such move while staying
-# syntactically valid. protocols/__init__.py is the one file guaranteed to
-# stay at compose/protocols/ regardless of how deep its submodules get
-# nested. (Confirmed live: this exact bug briefly pointed real writes at
-# protocols/vendors/state/stats/ instead of compose/state/stats/.)
-_COMPOSE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(_protocols_pkg.__file__)))
-_STATE_DIR = os.environ.get(
-    "EFDI_STATS_DIR",
-    os.path.join(_COMPOSE_ROOT, "state", "stats"),
-)
+_STATE_DIR = os.environ.get("EFDI_STATS_DIR") or os.path.join(state_dir(), "stats")
 
 _FLUSH_INTERVAL_S = 30.0
 

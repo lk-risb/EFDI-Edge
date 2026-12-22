@@ -1,4 +1,4 @@
-"""Makes a name lookup survive the short DNS outages seen on the EFDI gateway (the same code runs there; copied here so every EFDI machine behaves alike).
+"""Makes a name lookup survive the short DNS outages (the gateway runs the same code; copied here so every machine behaves alike).
 
 NetBird's resolver there loses its upstream for several seconds about every ten minutes, and every lookup in that time fails with
 "Temporary failure in name resolution" (EAI_AGAIN). install() wraps socket.getaddrinfo so that such a failure is retried a few times, and if

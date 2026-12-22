@@ -16,23 +16,23 @@ TRACK = {"uid": "drone-7", "callsign": "Raven 7", "lat_deg": 54.687157, "lon_deg
 
 def test_generic_json_roundtrip():
     record, dimension, slot = generic_json.normalize(generic_json.to_payload(TRACK), "origin")
-    assert record["uid"] == "INGEST-drone-7" and record["callsign"] == "Raven 7" and abs(record["lat_deg"] - 54.687157) < 1e-6 and abs(record["lon_deg"] - 25.279652) < 1e-6
+    assert record["uid"] == "INGEST-origin:drone-7" and record["callsign"] == "Raven 7" and abs(record["lat_deg"] - 54.687157) < 1e-6 and abs(record["lon_deg"] - 25.279652) < 1e-6
     assert dimension == "air" and slot == "hostile" and record["target_type"] == "uav"
 
 
 def test_mqtt_json_roundtrip():
     out = mqtt_json.normalize(mqtt_json.to_payload(TRACK), "sensors/n1", now=1.0)
-    assert out["uid"] == "MQTT-drone-7" and out["_ts"] == 1793718000.0 and out["geo_alt_m"] == 120.0 and out["speed_ms"] == 20.5 and out["heading_deg"] == 88.0
+    assert out["uid"] == "MQTT-sensors_n1:drone-7" and out["_ts"] == 1793718000.0 and out["geo_alt_m"] == 120.0 and out["speed_ms"] == 20.5 and out["heading_deg"] == 88.0
     assert out["sensor_type"] == "acoustic" and out["label"] == "north post" and abs(out["lat_deg"] - 54.687157) < 1e-6
 
 
 def test_geojson_roundtrip_and_the_feature_is_standard():
     feature = geojson.to_feature(TRACK)
     assert feature["geometry"] == {"type": "Point", "coordinates": [25.279652, 54.687157, 120.0]}
-    out = geojson.normalize(feature, "origin")                                   # the Feature itself is the payload: its _id names the object
-    assert out["uid"] == "INGEST-drone-7" and abs(out["lat_deg"] - 54.687157) < 1e-6 and abs(out["lon_deg"] - 25.279652) < 1e-6
-    deep = geojson.normalize({"_id": "w1", "wrapper": {"deep": [feature]}}, "origin")    # buried in a wrapper: the wrapper's own _id is the name
-    assert deep["uid"] == "INGEST-w1" and abs(deep["lat_deg"] - 54.687157) < 1e-6
+    (out,) = geojson.normalize(feature, "origin")                                 # the Feature itself is the payload: its _id names the object
+    assert out["uid"] == "INGEST-origin:drone-7" and abs(out["lat_deg"] - 54.687157) < 1e-6 and abs(out["lon_deg"] - 25.279652) < 1e-6
+    (deep,) = geojson.normalize({"_id": "w1", "wrapper": {"deep": [feature]}}, "origin")    # buried in a wrapper: the wrapper's own _id is the name
+    assert deep["uid"] == "INGEST-origin:w1" and abs(deep["lat_deg"] - 54.687157) < 1e-6
 
 
 def test_no_position_gives_nothing():

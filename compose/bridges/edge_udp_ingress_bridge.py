@@ -101,7 +101,7 @@ def dispatch_asterix(datagram: bytes, categories) -> tuple[str, list[tuple[str, 
                      if categories is None or category in categories]
 
 
-_XML_ROOT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S)
+_XML_ROOT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S)
 
 
 def _xml_labeller(root_name: str):
@@ -276,7 +276,7 @@ SPOOL_PAGE_BYTES = 512 * 1024
 
 def router_link_up(session):
     """True when the local router has a session to another router (the gateway, a swarm router or a mesh peer), False when it has none, None when
-    the router's admin space cannot be read. Read from `@/<zid>/router` (`sessions[].whatami`); the sub-keys answer nothing in Zenoh 1.9.0 (checked on a real zenohd, 2026-11-14)."""
+    the router's admin space cannot be read. Read from `@/<zid>/router` (`sessions[].whatami`); the sub-keys answer nothing in Zenoh 1.9.0."""
     try:
         for reply in session.get("@/*/router", timeout=1.0):
             if reply.ok is not None:
@@ -288,7 +288,7 @@ def router_link_up(session):
 
 def link_decision(router_up, matching):
     """The link counts as up only when the local router has a router session AND somebody downstream still matches the probe key (`_meta/streams`). The session alone
-    is wrong in a mesh: with the gateway down, a neighbour edge's session stays (checked in the rig with the real router template, 2026-11-14), so
+    is wrong in a mesh: with the gateway down, a neighbour edge's session stays (checked with the real router template), so
     the spool would stay off during a real cut. The match alone can flicker when nothing subscribes; the gateway's console subscribes to `**`, so
     with a live path it always matches. A signal that cannot be read counts as up: the spool is a convenience, never a gate on live data."""
     try:
