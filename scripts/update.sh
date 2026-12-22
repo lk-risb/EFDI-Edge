@@ -290,6 +290,9 @@ section_done
 
 section "Environment backfill"
 chmod 600 "$ENV_FILE"
+# Settings of the HTTP control agent that routers had until 22 December 2026, two of them secrets: taken out of an old compose/.env. Same line in install.sh.
+RETIRED_KEYS="EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_TOKEN|EFDI_SHELL_CONTROL_HOST|EFDI_SHELL_CONTROL_PORT|ZENOH_ADMIN_SECRET_KEY"
+sed -i -E "/^(${RETIRED_KEYS})=/d" "$ENV_FILE"
 backfill() {
     local key="$1" value="$2"
     if ! grep -q "^${key}=." "$ENV_FILE"; then
@@ -298,8 +301,6 @@ backfill() {
         ok "Added $key"
     fi
 }
-backfill EFDI_CONTROL_TOKEN "$(openssl rand -hex 32)"
-backfill ZENOH_ADMIN_SECRET_KEY "$(openssl rand -hex 32)"
 # The UDP dump port accepts only the sensor network and listens only on the router's LAN address; routers installed before this get
 # the router's own LAN. Change them with ./install.sh or the gateway WebUI.
 # shellcheck source=scripts/_lan.sh

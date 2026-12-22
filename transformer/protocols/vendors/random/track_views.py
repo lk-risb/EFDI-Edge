@@ -92,8 +92,7 @@ def view_of(topic: str) -> str:
 def add_version(topic: str) -> str:
     """Append the fabric version tail /tracks/v1 unless already present.
 
-    The goat-side boundary only admits keys that end /tracks/v1 (confirmed: the
-    one bridge that reached the fabric was the one already ending this way)."""
+    A partner's boundary may admit only keys that end this way."""
     return topic if strip_version(topic) != topic else topic + "/" + _VERSION_TAIL
 
 
@@ -131,7 +130,7 @@ def native_topic(topic: str) -> str:
 
 def proto_encoding(message, zenoh):
     """APPLICATION_PROTOBUF self-describing tag: carry the message's schema name
-    on the wire so fabric inspection tooling (the panoscope schema-viewer) can
+    on the wire so fabric inspection tooling (a schema viewer) can
     pick the .proto descriptor without an out-of-band lookup. Bare
     APPLICATION_PROTOBUF says "protobuf" but not WHICH message, leaving the view
     unclassified in the schema-families graph. full_name is the package-qualified
@@ -312,6 +311,15 @@ def semantic_topic(prefix: str, track: dict) -> str:
     return "/".join(parts)
 
 
+def _json(track: dict, key: str) -> bytes | None:
+    """The JSON view, or None (and a line in the log) for a record with a NaN inside: that is no JSON, a strict reader and PostgreSQL refuse it."""
+    try:
+        return json.dumps(track, separators=(",", ":"), allow_nan=False).encode()
+    except ValueError as exc:
+        print("not published, {}: {}".format(key, exc), flush=True)
+        return None
+
+
 def publish_dual(
     session,
     topic: str,
@@ -336,6 +344,9 @@ def publish_dual(
     identity.normalize(track)
     stamp(track)      # a recycled radar track number is a new target, not the old one moving
     key = semantic_topic(topic, track)
+    json_payload = _json(track, key)
+    if json_payload is None:
+        return
 
     # SAPIENT is the exchange contract with partners, so it is published first — a failure in any other view must not
     # delay it. Every view is explicitly named; none is implicit.
@@ -345,7 +356,6 @@ def publish_dual(
     except Exception as exc:  # noqa: BLE001 — never break the remaining views
         print("sapient view failed for {}: {}".format(key, exc), flush=True)
 
-    json_payload = json.dumps(track, separators=(",", ":")).encode()
     session.put(
         view_key(key, "json"),
         json_payload,
@@ -428,13 +438,15 @@ def publish_collection(
     key = strip_version(topic)
     if key.rsplit("/", 1)[-1] in _FORMATS:
         key = key.rsplit("/", 1)[0]
+    json_payload = _json(track, key)
+    if json_payload is None:
+        return
 
     try:
         publish_sapient(session, key, track, zenoh)
     except Exception as exc:  # noqa: BLE001
         print("sapient collection view failed for {}: {}".format(key, exc), flush=True)
 
-    json_payload = json.dumps(track, separators=(",", ":")).encode()
     session.put(
         view_key(key, "json"),
         json_payload,
@@ -522,7 +534,7 @@ def sapient_topic(topic: str) -> str:
 
     Named like every other view so no format is implicit — a consumer reading
     the key always knows what the bytes are — and versioned like every other
-    view so the goat boundary admits it.
+    view.
     """
     return view_key(topic, "sapient")
 

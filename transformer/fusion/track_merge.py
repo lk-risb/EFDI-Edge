@@ -69,7 +69,6 @@ class Settings:
     fused_max_m: float = 1000.0      # the kept marker is moved to the combined position by at most this
     ce_sources: dict = default(default_factory=dict)      # source -> position error in metres, for feeds that state none
     adsb_age_s: float = 60.0         # an ADS-B track gives its names this long after it was last heard
-    radar_position: bool = True      # a named radar track keeps the radar's position, else ADS-B's
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Settings":
@@ -83,7 +82,6 @@ class Settings:
             if env.get("FUSION_" + variable):
                 setattr(out, name, type(getattr(out, name))(env["FUSION_" + variable]))
         out.enabled = env.get("FUSION_CROSS_SOURCE", "1") != "0"
-        out.radar_position = env.get("FUSION_RADAR_PREF", "1") != "0"
         out.ce_sources = _ce_sources(env.get("FUSION_CE_SOURCES", ""))
         return out
 
@@ -231,7 +229,7 @@ class TwinIndex:
 
     An aircraft can arrive keyed by its ICAO address and again as a unit whose id or callsign is that address ("48A5C6"), or as a copy with
     the same callsign near by. The copy without the address goes; nothing keyed by an address ever does. Objects with no address at all are
-    matched by the distinctive last part of their name ("minerva:deltaquad-5" and "telemetry:deltaquad-5") in one dimension, near by; of such
+    matched by the distinctive last part of their name ("sim:deltaquad-5" and "telemetry:deltaquad-5") in one dimension, near by; of such
     a group the copy that declares the most (an affiliation, then motion) stays, ties go to the smaller uid."""
 
     def __init__(self):
@@ -793,8 +791,6 @@ class TransponderNames:
     _FIELDS = ("callsign", "registration", "aircraft_type", "icao24", "squawk", "origin", "destination", "operator", "route", "rssi_db",
                "emitter_category_str", "on_ground")
     _SUPPLEMENT = ("vertical_rate_ms",)            # only when the radar does not give it
-    _RADAR_FIELDS = ("lat_deg", "lon_deg", "alt_m", "alt_baro_ft", "alt_3d_ft", "speed_ms", "heading_deg", "range_nm", "azimuth_deg", "sac",
-                     "sic", "track_num", "radar_id", "tod_s")
 
     def __init__(self, settings: Settings):
         self._s = settings
@@ -847,11 +843,8 @@ class TransponderNames:
         if found is None:
             return dict(radar), None, "radar-only"
         adsb, method = found
-        if self._s.radar_position:      # the radar gives position and motion, ADS-B the names
-            out = {**radar, **{k: adsb[k] for k in self._FIELDS if k in adsb}}
-            out.update({k: adsb[k] for k in self._SUPPLEMENT if k in adsb and k not in out})
-        else:
-            out = {**adsb, **{k: radar[k] for k in self._RADAR_FIELDS if k in radar}, "_kind": radar["_kind"]}
+        out = {**radar, **{k: adsb[k] for k in self._FIELDS if k in adsb}}         # the radar gives position and motion, ADS-B the names
+        out.update({k: adsb[k] for k in self._SUPPLEMENT if k in adsb and k not in out})
         out["_ts"] = max(radar.get("_ts", 0), adsb.get("_ts", 0))
         out["_src"] = "{} + {}".format(radar.get("_src", "radar"), adsb.get("_src", "adsb"))
         return out, adsb, method

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-import json
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -141,23 +140,35 @@ def _affiliation_from_cot(cot_type: str) -> str:
 
 def _domain_from_cot(cot_type: str, default: str = DEFAULT_DOMAIN) -> str:
     parts = cot_type.split("-")
-    if len(parts) >= 3:
-        code = parts[2].upper()
-        if code == "A":
-            return "air"
-        if code == "G":
-            return "land"
-        if code == "S":
-            return "sea"
-        if code == "P":
-            return "space"
-    return default
+    if len(parts) < 3:
+        return default
+    return _BATTLE_DIMENSIONS.get(parts[2].upper(), "land")   # a stated dimension we do not know is never an aircraft
+
+
+# MIL-STD-2525 battle dimensions: U is subsurface, F special operations forces.
+_BATTLE_DIMENSIONS = {"A": "air", "G": "land", "S": "sea", "U": "sea", "P": "space", "F": "land"}
+# Details that only name who made or sent the event.
+_NAMING_DETAILS = frozenset({"detail_uid", "detail_creator", "detail___chat", "detail_marti"})
+_NAMING_ATTRIBUTE = re.compile(r"callsign|name|droid", re.I)
+
+
+def _detail_words(detail: dict[str, object]) -> str:
+    """The structured detail of an event (element names and their attributes). Free text (remarks, call signs, links) decides nothing: a
+    user writing "enemy vehicle seen" is not a vehicle."""
+    words = []
+    for key, value in detail.items():
+        if not key.startswith("detail_") or key in _NAMING_DETAILS:
+            continue
+        words.append(key)
+        if isinstance(value, dict):
+            words.extend(str(item) for name, item in value.items() if not _NAMING_ATTRIBUTE.search(name))
+    return " ".join(words).upper()
 
 
 def _entity_from_cot(domain: str, cot_type: str, detail: dict[str, object]) -> str:
-    cot_upper = cot_type.upper()
+    cot_upper, words = cot_type.upper(), _detail_words(detail)
     if domain == "air":
-        if "Q" in cot_upper or "UAV" in cot_upper or "UAV" in json.dumps(detail).upper():
+        if "Q" in cot_upper or "UAV" in cot_upper or "UAV" in words:
             return "uav"
         return "aircraft"
     if domain == "land":
@@ -166,11 +177,11 @@ def _entity_from_cot(domain: str, cot_type: str, detail: dict[str, object]) -> s
         parts = cot_upper.split("-")
         if parts[2:5] == ["G", "U", "H"] or str(detail.get("tak_role") or "").strip().lower() == "hq":
             return "hq"
-        if "-E-V" in cot_upper or "VEHICLE" in json.dumps(detail).upper():
+        if "-E-V" in cot_upper or "VEHICLE" in words:
             return "vehicle"
         if any(detail.get(key) for key in ("tak_platform", "tak_device", "tak_team", "tak_role")):
             return "eud"
-        if "-E-S" in cot_upper or "SENSOR" in json.dumps(detail).upper():
+        if "-E-S" in cot_upper or "SENSOR" in words:
             return "sensor"
         if parts[2:4] == ["G", "E"]:
             return "equipment"

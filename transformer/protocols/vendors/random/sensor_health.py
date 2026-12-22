@@ -50,7 +50,10 @@ def normalize(value: dict, now: float | None = None, origin: str = "") -> dict |
 
 def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
     """Bytes (one JSON object or a list of them) -> [(record, hints)]. No keys, no session: the route file beside this protocol decides where the result goes."""
-    value = json.loads(data.decode("utf-8"))
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except ValueError:
+        return []
     records = (normalize(item, origin=origin) for item in (value if isinstance(value, list) else [value]))
     # `health`: the record is about the sensor itself, so its position is the sensor's site (hidden unless the operator lists the source)
     return [(record, {"privacy": "health"}) for record in records if record]

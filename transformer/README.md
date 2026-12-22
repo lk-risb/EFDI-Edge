@@ -18,7 +18,8 @@ generated/           protobuf bindings, built on the first test run, not committ
 
 ## Direct to TAK and SitaWare
 
-`python3 direct.py ROUTE@SOURCE ... --to tak,sitaware [--from tak,sitaware] [--merge]` works with no Zenoh and no gateway. Example, radar
+`python3 direct.py ROUTE@SOURCE ... --to tak,sitaware [--from tak,sitaware] [--merge]` works with no Zenoh and no router. TAK users (devices with a position) do not reach SitaWare this way: SitaWare takes force
+tracking over NFFI/FFI, which direct mode does not have. Example, radar
 plots in and TAK out: `TAK_HOST=tak.example.org TAK_CA=ca.pem TAK_CERT=cert.pem TAK_KEY=key.pem python3 direct.py cat48@udp_listen:50048 --to tak`
 
 | Setting | Meaning | Default |

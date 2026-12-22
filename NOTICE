@@ -1,0 +1,20 @@
+EFDI-Edge
+Copyright 2026 lk-risb
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Third-party material in this repository, under its own license:
+
+  * SAPIENT / BSI Flex 335 v2.0 protobuf schema
+    transformer/protocols/vendors/sapient/sapient_msg/
+    Copyright (c) UK Ministry of Defence, Defence Science and Technology Laboratory (Dstl)
+    https://github.com/dstl/SAPIENT-Proto-Files, Apache License 2.0 (LICENCE.txt in that folder)
+
+  * APP-6(D) control measure names
+    transformer/protocols/vendors/sitaware/app6d_control_measures.py
+    Made from the XML of Esri's joint-military-symbology-xml
+    https://github.com/Esri/joint-military-symbology-xml, Apache License 2.0
+
+  * Patches to Eclipse Zenoh
+    compose/zenoh-router/patches/
+    Changes to files of https://github.com/eclipse-zenoh/zenoh, Eclipse Public License 2.0 or Apache License 2.0

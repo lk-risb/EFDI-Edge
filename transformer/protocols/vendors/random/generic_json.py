@@ -2,7 +2,7 @@
 """Generic flat/nested JSON with a position -> normalized tracks.
 
 bridges/vendors/random/the federation and edge bridges lands anything it can't identify as ASTERIX under
-<root>/raw/ingest/<key>, unmodified — a trial fabric has no shared
+<root>/raw/ingest/<key>, unmodified — a partner fabric has no shared
 schema, so this translator accepts a deliberately small, documented contract
 and ignores anything that does not match, same approach as
 protocols/vendors/random/mqtt_json.py for MQTT's equally schema-less broker traffic:
@@ -91,7 +91,7 @@ def _position(payload: dict) -> tuple[float, float] | None:
 
 
 def _cot_type(payload: dict) -> str:
-    """The CoT type the source itself states at the top level (goat.geo.track)."""
+    """The CoT type the source itself states at the top level."""
     return str(payload.get("cot_type") or "")
 
 

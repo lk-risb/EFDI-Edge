@@ -13,7 +13,7 @@ Use GitHub Security Advisories on this repository to report privately —
 this keeps the report confidential until a fix ships.
 
 Include, where possible:
-- Affected component (the Zenoh router config, `admin-control`, an
+- Affected component (the Zenoh router config, `edge-control`, an
   enrollment/PKI script, `start.sh`/deployment scripts)
 - Steps to reproduce
 - Impact (what an attacker could actually do — e.g. cross-namespace
@@ -29,8 +29,7 @@ This repo covers the Zenoh router deployment (`compose/docker-compose.yml`),
 the local control plane (`compose/control/`), the PKI enrollment/renewal
 scripts (`scripts/pki/`), and the `start.sh`/`stop.sh`/`install.sh`
 scripts. It does not cover vulnerabilities in upstream dependencies (Zenoh
-itself, Docker, the parent zenoh-gateway's own WebUI) — report those
-to their respective maintainers or the parent EFDI project.
+itself, Docker) or in the gateway's console: report those to their own projects.
 
 ## Notes for Reviewers
 
@@ -43,6 +42,5 @@ to their respective maintainers or the parent EFDI project.
 - Private keys never leave this box during enrollment
   (`scripts/pki/enroll-router.sh` generates them locally and sends only
   CSRs to the parent).
-- `admin-control` is the only network-reachable control surface on this
-  box — bind it to the mesh VPN interface, not `0.0.0.0`, and always set
-  `EFDI_CONTROL_TOKEN`.
+- Nothing on the router listens for commands on a port. The gateway sends signed commands
+  over the fabric to `edge-control`, which checks the signature and its own list of actions.

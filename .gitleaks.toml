@@ -16,13 +16,12 @@ paths = [
   '''compose/certs/.*README\.md''',
 ]
 
-# History scan: the commit that first added the deploy-credential tests held made-up values that look like API keys ("tok-0123456789"); the files carry
-# `gitleaks:allow` markers since. A finding is accepted only for that exact commit AND that exact file (2026-11-06).
+# Made-up deploy-credential test values ("tok-0123456789") look like API keys.
 [[allowlists]]
-description = "made-up deploy-credential test values in the commit that added the tests"
+description = "made-up deploy-credential test values"
 condition = "AND"
-commits = ["8040472548d7523bd8093175f77d934b4c47a2ab"]
 paths = ['''tests/test_fetch_deploy_credentials\.py''']
+regexes = ['''tok-[0-9]+''']
 
 # "key_source_env" in a translator route file is the NAME of an environment variable that holds a Zenoh key, not a value.
 [[allowlists]]

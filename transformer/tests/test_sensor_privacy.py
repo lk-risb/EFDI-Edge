@@ -1,6 +1,5 @@
 """A JSON sensor's own position stays hidden unless the operator lists its source; the targets it reports are untouched."""
 import json
-import os
 import sys
 from pathlib import Path
 

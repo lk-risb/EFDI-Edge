@@ -4,10 +4,10 @@
 # link offers hybrid post-quantum key exchange (X25519MLKEM768, SecP256r1MLKEM768) and still falls back to X25519 with a stock zenohd
 # (Edge 1.9.0 and the peers' routers); the TLS/QUIC accept loops no longer pause on one failed handshake; and
 # `transport.link.tls.revocation_list` (a PEM file of CRLs) refuses a revoked certificate (leaf or node CA) on every TLS and QUIC link,
-# listen and connect (zenohd-revocation-1.10.2.patch; an issuer without a CRL in the file is accepted). The tag's
+# listen and connect (zenohd-revocation-1.10.2.patch; an issuer without a CRL in the file is accepted).
 # A deny rule also stops a put, delete, reply or liveliness token whose key only overlaps it (`a/*/c` against a deny on `a/b/**`):
 # zenohd-acl-deny-overlap-1.10.2.patch. Upstream lets it through, so a wildcard put reached keys the sender may not write.
-# toolchain is used (rust-toolchain.toml: 1.97.1); cargo runs one job per CPU (router VMs build it on the VM: 4 GB, not measured lower).
+# The tag's toolchain is used (rust-toolchain.toml: 1.97.1); cargo runs one job per CPU (router VMs build it on the VM: 4 GB, not measured lower).
 # The storage_manager plugin is built in the same cargo run (a plugin loads only
 # when its rustc, zenoh version and features match zenohd's) and sits in /usr/lib (= /lib, in the gateway's search_dirs); the swarm
 # and border routers keep plugins off. The gateway's optional MQTT plugin is the upstream glibc release zip (scripts/install-mqtt-plugin.sh).

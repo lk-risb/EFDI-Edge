@@ -2,28 +2,10 @@
 """sitaware_layer.py — Zenoh EFDI track topics → NVG 2.0.2 feed for SitaWare.
 
 Converts live EFDI tracks to NVG items (APP-6 / 2525 symbol codes, position,
-modifiers, extended data) and serves them as one NVG document over HTTP(S).
-
-This is the C2 EGRESS for SitaWare: a _layer writes out to a C2 system. That
-SitaWare initiates the transfer — HQ 6.22 polls this endpoint via an "NVG
-Import Subscription" — is a property of the transport, not of the direction the
-data travels. Ingest from SitaWare's REST API belongs in bridges/vendors/sitaware/sitaware_bridge.py;
-there is no separate NVG-XML ingest bridge — one dialect in, one dialect out.
-
-Required configuration:
-
-    SITAWARE_HQ_NVG_USER=<feed-user>
-    SITAWARE_HQ_NVG_PASS=<password>
-
-For a remote HQ host, either configure TLS or explicitly acknowledge an
-isolated lab-only HTTP connection:
-
-    SITAWARE_HQ_NVG_BIND=0.0.0.0
-    SITAWARE_HQ_NVG_PORT=8088
-    SITAWARE_HQ_NVG_TLS_CERT=/path/to/server-cert.pem
-    SITAWARE_HQ_NVG_TLS_KEY=/path/to/server-key.pem
-
-The SitaWare subscription URL is then https://<efdi-host>:8088/nvg.
+modifiers, extended data) and keeps them as one NVG document. This file is how a
+track looks and what the feed holds; whoever serves the feed (c2/sitaware.py in
+direct mode) has the connections and their settings. SitaWare pulls it with an
+"NVG Import Subscription".
 """
 
 import hashlib
@@ -40,21 +22,25 @@ from datetime import datetime, timezone
 from defusedxml import ElementTree as SafeET
 from defusedxml.common import DefusedXmlException
 from layers.vendors.tak.tak_layer import (
+    _TOPIC_COT,
     _build_remarks,
     _shown_source,
     _callsign as _cot_callsign,
     _course,
-    _is_adsb_surface_vehicle,
+    _sensor_alert_side,
     _speed_ms,
+    _vertices,
+    _width,
+    _opacity,
+    altitude,
+    drawable,
+    ground_contact,
     _uid as _cot_uid,
 )
-from namespace_prefix import topic_root
 from protocols.vendors.random import edge_raw
 from layers.vendors.tak import radar_marker
-from protocols.vendors.random import ground_unit
+from protocols.vendors.random import finite, ground_unit, shapes
 from protocols.vendors.random.airframe import is_rotorcraft, military_role
-
-TOPIC_ROOT = topic_root()
 
 NVG_NS      = "https://tide.act.nato.int/schemas/2012/10/nvg"
 NVG_VERSION = "2.0.2"
@@ -62,8 +48,7 @@ NVG_VERSION = "2.0.2"
 # — an opaque identifier for EFDI's own ad-hoc field vocabulary, not a
 # fetchable resource (the attribute is xs:string, not xs:anyURI).
 NVG_SCHEMA_REF = "urn:efdi:nvg-fields"
-REFRESH_S   = 10    # re-PUT all live tracks at this interval
-STALE_S     = 120   # delete tracks older than this
+STALE_S     = 120   # delete tracks older than this, unless _TOPIC_STALE_S says longer
 MAX_SHAPE_POINTS = 20000   # a drawn shape is cut to this many vertices; the bridges simplify below it
 
 # APP-6(B) SIDC codes — keyed by new schema wildcard patterns. `civ`/`mil`
@@ -85,16 +70,20 @@ def _wing(sidc: str, military: bool = False):
     return resolve
 
 
+_GROUND_CONTACT_SIDC = {"vehicle": "SNGPEV----*****", "station": "SNGPESR---*****"}
+
+
 def _civil_air_sidc(track: dict) -> str:
-    if _is_adsb_surface_vehicle(track):
-        return "SNGPEV----*****"
-    return _wing("SNAPCF----*****")(track)
+    contact = ground_contact(track)                 # the same rule as TAK's (tak_layer.cot_type_for)
+    return _GROUND_CONTACT_SIDC[contact] if contact else _wing("SNAPCF----*****")(track)
 
 
 def _military_air_sidc(track: dict) -> str:
-    if _is_adsb_surface_vehicle(track):
-        return "SNGPEV----*****"
     return _wing("SNAPMF----*****", True)(track)
+
+
+def _sensor_sidc(track: dict) -> str:
+    return "S{}GPES----*****".format(_sensor_alert_side(track).upper())     # the alert colour, as TAK
 
 
 def _civil_sea_sidc(track: dict) -> str:
@@ -106,6 +95,7 @@ def _unknown_air_sidc(track: dict) -> str:
         track.get("sapient_class")
         or track.get("remote_id_ua_type")
         or track.get("utm_vehicle_type")
+        or track.get("aartos_category")
         or track.get("target_type")
         or track.get("emitter_category_str")
         or ""
@@ -113,14 +103,14 @@ def _unknown_air_sidc(track: dict) -> str:
     if any(token in object_class for token in ("drone", "uas", "uav", "quadcopter")):
         return "SUAPMFQ---*****"
     if track.get("icao24") or track.get("peer_icao24"):
-        return _civil_air_sidc(track)           # same aircraft dangausakis reports as civil; see tak_layer
+        return _civil_air_sidc(track)           # same aircraft another feed reports as civil; see tak_layer
     # No transponder identity and no class: a plain unknown air track. Not "military fixed wing" -- nothing in the source says that,
     # and an aircraft whose transponder is off is exactly an unidentified one.
     return "SUAP------*****"
 
 
 def _resolve_sidc(resolver, track: dict) -> str:
-    return resolver(track) if callable(resolver) else resolver
+    return resolver(drawable(track)) if callable(resolver) else resolver
 
 
 
@@ -171,10 +161,11 @@ _TOPIC_SIDC = {
     # from the NVG feed entirely, so the two C2 systems disagreed on whether the
     # track existed at all.
     "air/**/hostile/uav/**":         "SHAPMFQ---*****",
-    "air/**/hostile/missile/**":     "SHAPWM----*****",   # NEPTUN missiles
-    "air/**/hostile/bomb/**":        "SHAPWB----*****",   # NEPTUN guided (glide) bombs
+    "air/**/hostile/missile/**":     "SHAPWM----*****",   # missiles
+    "air/**/hostile/bomb/**":        "SHAPWB----*****",   # guided (glide) bombs
     "air/**/trail/**":               "SHAP------*****",   # threat paths: only the line is drawn, see track_to_nvg_item
     "air/**/neutral/aircraft/**":    _wing("SNAPMF----*****", True),
+    "air/**/neutral/uav/**":         "SNAPMFQ---*****",
     "air/*/unknown/**":              _unknown_air_sidc,      # the side only, never a type that is unknown (see tak_layer._TOPIC_COT)
     "air/*/*/unknown/**":            _unknown_air_sidc,
     # Equipment/Vehicle/Civilian — NOT "UCV", which is Unit/Combat/Aviation and
@@ -182,11 +173,10 @@ _TOPIC_SIDC = {
     # a-f-G-E-V-C that tak_layer sends for the same track.
     "land/**/civ/vehicle/**":        "SFGPEVC---*****",  # Friendly Civilian Vehicle
     "land/**/neutral/station/**":    "SNGPES----*****",  # Neutral Ground Sensor (HQ-supported)
-    "land/**/neutral/sensor/**":     "SNGPES----*****",  # Neutral Ground Sensor
     "land/**/neutral/radar/**":      "SNGPESR---*****",  # Neutral Ground Radar: a civil radar site
-    "land/**/friendly/radar/**":     "SFGPESR---*****",  # Friendly Ground Radar: our own military radar sites (VERA-NG, Giraffe, AARTOS)
+    "land/**/friendly/radar/**":     "SFGPESR---*****",  # Friendly Ground Radar: our own military radar sites (air-defence radars and drone detectors)
     "land/**/friendly/unit/**":      _friendly_unit_sidc,  # Friendly Ground Unit (NFFI); a TAK user by its role and type
-    "land/**/hostile/unit/**":       _ground_unit_sidc("H"),   # DeepState units etc.: combat unit, function from its name
+    "land/**/hostile/unit/**":       _ground_unit_sidc("H"),   # combat unit, function from its name
     "land/**/neutral/unit/**":       "SNGPU-----*****",
     "land/**/unknown/unit/**":       _ground_unit_sidc("U"),
     # TAK's own things by what TAK says they are (cot.py _entity_from_cot): a device is drawn like a TAK user, an HQ as the 2525B HQ
@@ -199,6 +189,7 @@ _TOPIC_SIDC = {
        for side in ("friendly", "hostile", "neutral", "unknown")
        for entity, code in (("hq", "UH----"), ("vehicle", "EV----"), ("sensor", "ES----"), ("equipment", "E-----"),
                             ("installation", "I-----"))},
+    "land/**/neutral/sensor/**":     _sensor_sidc,       # a ground sensor, coloured by its last detection (after the line above)
     # NFFI's friendly/unit entity, routed off "land" by its unitSymbol SIDC's
     # Battle Dimension (see nffi.py's OUTPUT_TOPICS). Air/Sea/Space have no
     # Unit/Equipment/Installation split in the standard the way Ground does
@@ -211,14 +202,20 @@ _TOPIC_SIDC = {
     "space/**/friendly/unit/**":     "SFPP------*****",
     "land/**/unknown/vehicle/**":    "SUGPEV----*****",
     "land/**/unknown/person/**":     "SUGPUCI---*****",
+    **{"land/**/{}/person/**".format(side): "S{}GPUCI---*****".format(side[0].upper()) for side in ("friendly", "hostile", "neutral")},
+    # a record that names no kind (generic JSON: entity `unit`): the side and the dimension, see tak_layer
+    **{"{}/**/{}/unit/**".format(domain, side): "S{}{}P------*****".format(side[0].upper(), letter)
+       for domain, letter, sides in (("air", "A", ("hostile", "neutral")), ("sea", "S", ("hostile", "neutral", "unknown")),
+                                     ("space", "P", ("hostile", "neutral", "unknown")))
+       for side in sides},
     "land/**/unknown/sensor/**":     "SUGPES----*****",
     "land/**/unknown/overlay/**":    "SUGP------*****",  # a drawing from the other C2: drawn by its geometry, never as a symbol
     "land/**/neutral/zone/**":       "SNGPES----*****",
-    # a strike (dronestrikemap_bridge.py, geoconfirmed_bridge.py), side = the striker: Stability Operations (coding scheme O),
+    # a strike, side = the striker: Stability Operations (coding scheme O),
     # Violent Activities, Explosion (2525C list; SitaWare drew the former S?GPIE---- as an unknown "?")
     "land/**/hostile/incident/**":   "OHVPE-----*****",
     "land/**/friendly/incident/**":  "OFVPE-----*****",
-    "land/**/neutral/incident/**":   "ONVPE-----*****",  # geoconfirmed_bridge.py: civilian and neutral events
+    "land/**/neutral/incident/**":   "ONVPE-----*****",  # civilian and neutral events
     "land/**/unknown/incident/**":   "OUVPE-----*****",
     "land/**/neutral/alert/**":      "SNGPES----*****",
     "sea/**/civ/vessel/**":          _civil_sea_sidc,
@@ -233,7 +230,7 @@ _TOPIC_SIDC = {
     "space/**/neutral/satellite/**": "SNPP------*****",
     "space/**/unknown/satellite/**": "SUPP------*****",
     # Neutral emplaced sensor: supported by HQ 6.22, appropriate for a fixed
-    # measuring device, and distinct from the generic dronuradaras sensor. The
+    # measuring device, and distinct from the generic ground sensor. The
     # standards-native METOC scheme renders as Unknown in this HQ release.
     "env/weather/station/**":        "SNGPESE---*****",
 }
@@ -323,14 +320,7 @@ def _qname_key(label: str) -> str:
     return slug
 
 
-def _finite_number(value: object) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
+_finite_number = finite.number
 
 
 def _metadata_text(value: object, limit: int = 256) -> str | None:
@@ -338,23 +328,6 @@ def _metadata_text(value: object, limit: int = 256) -> str | None:
         values = [_nvg_text(item, 64) for item in value]
         return _nvg_text(", ".join(item for item in values if item), limit)
     return _nvg_text(value, limit)
-
-
-def _primary_altitude(track: dict) -> tuple[float, str] | None:
-    for key, scale, label in (
-        ("geo_alt_m", 1.0, "geometric WGS84"),
-        ("alt_geom_ft", 0.3048, "geometric WGS84"),
-        ("baro_alt_m", 1.0, "barometric"),
-        ("alt_baro_ft", 0.3048, "barometric"),
-        ("alt_3d_ft", 0.3048, "radar 3D"),
-        ("alt_ft", 0.3048, "reported"),
-        ("alt_m", 1.0, "reported"),
-        ("alt_km", 1000.0, "reported"),
-    ):
-        number = _finite_number(track.get(key))
-        if number is not None:
-            return round(number * scale, 1), label
-    return None
 
 
 def _altitude_from(track: dict, fields: tuple[tuple[str, float], ...]) -> float | None:
@@ -369,6 +342,7 @@ def _barometric_altitude_m(track: dict) -> float | None:
     return _altitude_from(track, (
         ("baro_alt_m", 1.0),
         ("alt_baro_ft", 0.3048),
+        ("mode_c_alt_ft", 0.3048),
         ("alt_ft", 0.3048),
     ))
 
@@ -397,7 +371,7 @@ def _altitude_modifier_value(track: dict) -> str | None:
         return "FL{:03d} | {} ft | {} m | barometric".format(
             round(altitude_ft / 100), round(altitude_ft), round(barometric_m)
         )
-    primary = _primary_altitude(track)
+    primary = altitude(track)
     if primary:
         altitude_m, source = primary
         return "{} ft | {} m | {}".format(
@@ -505,7 +479,7 @@ def _nvg_extended_data(track: dict, uid: str, sidc: str) -> list[tuple[str | Non
     # Reuse the domain-aware stat-card formatter used by TAK. This preserves
     # the detailed CAT-34/48/62 radar, IFF, flight-plan, maritime, sensor and
     # weather information instead of maintaining a second divergent field map.
-    has_altitude_detail = _primary_altitude(track) is not None
+    has_altitude_detail = altitude(track) is not None
     remarks = _build_remarks(track, _cot_type_for_sidc(sidc))
     for line in remarks.splitlines():
         if line.startswith("─── ") and line.endswith(" ───"):
@@ -529,7 +503,7 @@ def _nvg_extended_data(track: dict, uid: str, sidc: str) -> list[tuple[str | Non
     altitude_rows: list[tuple[str, object]] = []
     geometric_m = _geometric_altitude_m(track)
     barometric_m = _barometric_altitude_m(track)
-    primary = _primary_altitude(track)
+    primary = altitude(track)
     if primary and primary[1] not in {"barometric", "geometric WGS84"}:
         altitude_rows.append(("Primary", "{} ({})".format(
             _format_altitude(primary[0]), primary[1]
@@ -734,28 +708,21 @@ _HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 def _overlay_css(track: dict) -> str | None:
-    """The NVG style of a shape_style "overlay" track (a drawing from another C2: TAK, or a partner's NVG), in the colours it came
-    with. Strict, as tak_layer._overlay_style: a colour is #RRGGBB, an opacity 0-1, a width 1-8; anything else is left out."""
-    def number(key, low, high):
-        try:
-            value = float(track.get(key))
-        except (TypeError, ValueError):
-            return None
-        return round(value, 3) if math.isfinite(value) and low <= value <= high else None
+    """The style of a partner's own drawing: its colours, with the width and opacity limits TAK applies (tak_layer._overlay_style)."""
     stroke, fill = track.get("shape_stroke"), track.get("shape_fill")
     parts = []
     if isinstance(stroke, str) and _HEX_COLOR.match(stroke):
         parts.append("stroke:{}".format(stroke.upper()))
-        for key, css, low, high in (("shape_stroke_opacity", "stroke-opacity", 0, 1), ("shape_stroke_width", "stroke-width", 1, 8)):
-            if number(key, low, high) is not None:
-                parts.append("{}:{}".format(css, number(key, low, high)))
+        if track.get("shape_stroke_opacity") is not None:
+            parts.append("stroke-opacity:{}".format(round(_opacity(track["shape_stroke_opacity"]), 3)))
+        if track.get("shape_stroke_width") is not None:
+            parts.append("stroke-width:{}".format(round(_width(track["shape_stroke_width"]), 3)))
     if isinstance(fill, str) and _HEX_COLOR.match(fill):
         parts.append("fill:{}".format(fill.upper()))
-        if number("shape_fill_opacity", 0, 1) is not None:
-            parts.append("fill-opacity:{}".format(number("shape_fill_opacity", 0, 1)))
+        parts.append("fill-opacity:{}".format(round(_opacity(track.get("shape_fill_opacity", 0.2)), 3)))
     else:
         parts.append("fill:none")
-    return ";".join(parts) if len(parts) > 1 else None
+    return ";".join(parts) if parts != ["fill:none"] else None
 
 
 def _nvg_shape_style(track: dict) -> str | None:
@@ -790,6 +757,7 @@ def track_to_nvg_item(
     valid_until: float | None = None,
 ) -> tuple[str, str] | None:
     """Return (item_id, NVG XML string) or None if no position."""
+    track = drawable(track)
     lat = track.get("lat_deg")
     lon = track.get("lon_deg")
     if lat is None or lon is None:
@@ -826,7 +794,7 @@ def track_to_nvg_item(
         "x":      str(round(lon, 6)),
         "y":      str(round(lat, 6)),
     }
-    primary_altitude = _primary_altitude(track)
+    primary_altitude = altitude(track)
     if primary_altitude:
         point_attrs["z"] = str(primary_altitude[0])
     if any(track.get(key) is not None for key in ("speed_ms", "ground_speed_kts", "speed_kts", "sog_ms")):
@@ -839,70 +807,63 @@ def track_to_nvg_item(
 
     # A drawn area or line is just that shape, with no anchor marker: a trail's marker would sit on top of
     # the threat's own, and a zone's would be a sensor-looking icon (SNGPES) in the middle of the region.
-    # Plain district zones carry no shape_style at all, so any polygon or line track counts.
-    geometry_type = (track.get("geometry") or {}).get("type") if isinstance(track.get("geometry"), dict) else None
-    trail_only = geometry_type in {"Polygon", "LineString", "MultiLineString"}
-    point = None if trail_only else ET.SubElement(root, "{%s}point" % NVG_NS, point_attrs)
+    # Plain district zones carry no shape_style at all, so any polygon or line track counts. When there is no shape
+    # to draw (none usable, or NVG_GEOMETRY_ENABLE=0) the marker stays, except for a trail or a border: hundreds of
+    # border lines would become hundreds of markers.
+    point = ET.SubElement(root, "{%s}point" % NVG_NS, point_attrs)
     content = point
-    geometry = track.get("geometry")
-    if isinstance(geometry, dict) and os.environ.get("NVG_GEOMETRY_ENABLE", "1") not in {"0", "false", "no"}:
-        geometry_type = geometry.get("type")
-        coordinates = geometry.get("coordinates")
+    geometry = track.get("geometry") if isinstance(track.get("geometry"), dict) else {}
+    geometry_type = geometry.get("type")
+    coordinates = geometry.get("coordinates")
+    drawn = os.environ.get("NVG_GEOMETRY_ENABLE", "1") not in {"0", "false", "no"}
+    shape_style = _nvg_shape_style(track)
 
-        def points_attr(values, closed: bool = False) -> str:
-            """NVG 2.0 polygon/polyline reference points: one `points` attribute of space-separated
-            "lon,lat" pairs (nvg.types.2.0.xsd ListOfLongLatType), not child elements. A polygon is
-            closed implicitly, so a repeated first vertex is dropped."""
-            pairs = []
-            for coordinate in values[:MAX_SHAPE_POINTS] if isinstance(values, list) else []:
-                if not isinstance(coordinate, (list, tuple)) or len(coordinate) < 2:
-                    continue
-                try:
-                    x_lon, y_lat = float(coordinate[0]), float(coordinate[1])
-                except (TypeError, ValueError):
-                    continue
-                if -180 <= x_lon <= 180 and -90 <= y_lat <= 90:
-                    pairs.append("{:.6f},{:.6f}".format(x_lon, y_lat))
-            if closed and len(pairs) > 1 and pairs[0] == pairs[-1]:
-                pairs.pop()
-            return " ".join(pairs)
+    def points_attr(values, closed: bool = False) -> str:
+        """NVG 2.0 polygon/polyline reference points: one `points` attribute of space-separated
+        "lon,lat" pairs (nvg.types.2.0.xsd ListOfLongLatType), not child elements. A polygon is
+        closed implicitly, so a repeated first vertex is dropped."""
+        pairs = ["{:.6f},{:.6f}".format(x_lon, y_lat) for x_lon, y_lat in _vertices(values)]
+        if closed and len(pairs) > 1 and pairs[0] == pairs[-1]:
+            pairs.pop()
+        return " ".join(pairs)
 
-        shape_attrs = {
-            "uri": "urn:efdi:" + urllib.parse.quote(uid + ("" if trail_only else "-geometry"), safe="-._~"),
-            "label": label,
-        }
-        shape_style = _nvg_shape_style(track)
+    # A friendly or hostile object with an area of no stated colour or style keeps its symbol beside the area (as in tak_layer).
+    keeps_symbol = not (track.get("shape_color") or track.get("shape_style")) and _cot_type_for_sidc(sidc)[2] in "fh"
+
+    def shape(tag: str, attrs: dict, suffix: str = ""):
+        extra = {"uri": "urn:efdi:" + urllib.parse.quote(uid + suffix, safe="-._~"), "label": label}
         if shape_style:
-            shape_attrs["style"] = shape_style
-        if geometry_type == "Polygon" and isinstance(coordinates, list) and coordinates:
-            points = points_attr(coordinates[0], closed=True)
-            if len(points.split()) >= 3:
-                polygon = ET.SubElement(root, "{%s}polygon" % NVG_NS, dict(shape_attrs, points=points))
-                content = content if content is not None else polygon
-        elif geometry_type == "LineString":
-            points = points_attr(coordinates)
+            extra["style"] = shape_style
+        return ET.SubElement(root, "{%s}%s" % (NVG_NS, tag), dict(extra, **attrs))
+
+    areas = []
+    if drawn and geometry_type == "Polygon" and isinstance(coordinates, list) and coordinates:
+        points = points_attr(coordinates[0], closed=True)
+        if len(points.split()) >= 3:
+            areas.append(shape("polygon", {"points": points}, "-geometry" if keeps_symbol else ""))
+    elif drawn and geometry_type == "LineString":
+        points = points_attr(coordinates)
+        if len(points.split()) >= 2:
+            areas.append(shape("polyline", {"points": points}))
+    elif drawn and geometry_type == "MultiLineString" and isinstance(coordinates, list):
+        for index, values in enumerate(coordinates[:8]):
+            points = points_attr(values)
             if len(points.split()) >= 2:
-                line = ET.SubElement(root, "{%s}polyline" % NVG_NS, dict(shape_attrs, points=points))
-                content = content if content is not None else line
-        elif geometry_type == "MultiLineString" and isinstance(coordinates, list):
-            for index, values in enumerate(coordinates[:8]):
-                points = points_attr(values)
-                if len(points.split()) >= 2:
-                    line = ET.SubElement(root, "{%s}polyline" % NVG_NS,
-                                         dict(shape_attrs, points=points, uri=shape_attrs["uri"] + "-{}".format(index)))
-                    content = content if content is not None else line
-        elif geometry_type == "Circle" and isinstance(geometry.get("radius_km"), (int, float)):
-            # nvg.data.2.0.xsd CircleType: centre cx/cy in degrees, radius r in METRES.
-            circle = ET.SubElement(root, "{%s}circle" % NVG_NS, dict(
-                shape_attrs, cx="{:.6f}".format(lon), cy="{:.6f}".format(lat),
-                r=str(round(float(geometry["radius_km"]) * 1000, 1))))
-            content = content if content is not None else circle
+                areas.append(shape("polyline", {"points": points}, "-{}".format(index)))
+    if areas and not (keeps_symbol and geometry_type == "Polygon"):
+        root.remove(point)
+        content = areas[0]
+    elif geometry_type in {"Polygon", "LineString", "MultiLineString"} and track.get("shape_style") in ("trail", "border"):
+        return None
+    # A circle (a CAP area, or a radius alone such as a jamming area) is drawn beside the marker.
+    radius_km = finite.number(geometry.get("radius_km") if geometry_type == "Circle" else track.get("radius_km"))
+    if drawn and not areas and radius_km and 0 < radius_km * 1000 <= shapes.MAX_RADIUS_M:
+        # nvg.data.2.0.xsd CircleType: centre cx/cy in degrees, radius r in METRES.
+        shape("circle", {"cx": "{:.6f}".format(lon), "cy": "{:.6f}".format(lat), "r": str(round(radius_km * 1000, 1))}, "-geometry")
     # ContentType's sequence (nvg.data.2.0.xsd) is fixed order: metadata?,
     # ExtendedData?, textInfo?, TimeStamp?, TimeSpan? — ExtendedData MUST
     # come before textInfo/TimeStamp/TimeSpan, not after.
     extended_fields = _nvg_extended_data(track, uid, sidc)
-    if content is None:
-        return None
     if extended_fields:
         extended_data = ET.SubElement(
             content, "{%s}ExtendedData" % NVG_NS, {"schemaRef": NVG_SCHEMA_REF}
@@ -955,7 +916,8 @@ MAX_ZENOH_PAYLOAD = 1_000_000
 # A radar's site marker outlives a silent radar: the decoder sends one status per rotation and repeats nothing, so the lifetime is ours.
 RADAR_STALE_S = radar_marker.SILENT_HOLD_S     # RADAR_SILENT_HOLD_S, 10 min by default: the same hold as the TAK layer
 _TOPIC_STALE_S = {
-    "env/weather/station/**": 7200.0,
+    # longer than STALE_S exactly where TAK's table says so, so a marker lives as long in both
+    **{pattern: float(stale) for pattern, (_, stale) in _TOPIC_COT.items() if stale > STALE_S and pattern in _TOPIC_SIDC},
     "land/**/neutral/radar/**": RADAR_STALE_S,
     "land/**/friendly/radar/**": RADAR_STALE_S,
     "land/**/unknown/overlay/**": 120.0,     # a TAK drawing is re-sent every 30 s (TAK_INGEST_REPUBLISH_S) and asks for a day
@@ -992,12 +954,29 @@ def _beam_elements(shown_uids: set, now: float | None = None) -> list:
         attrs = {
             "uri": "urn:efdi:" + urllib.parse.quote(uid + "-beam", safe="-._~"),
             "label": "{} BEAM {:.0f}".format(status.get("sensor_name") or "RADAR", azimuth),
-            "points": "{:.6f},{:.6f} {:.6f},{:.6f}".format(math.degrees(lon), math.degrees(lat), math.degrees(end_lon), math.degrees(end_lat)),
+            "points": "{:.6f},{:.6f} {:.6f},{:.6f}".format(math.degrees(lon), math.degrees(lat), shapes.wrap_lon(math.degrees(end_lon)),
+                                                           math.degrees(end_lat)),
         }
         if os.environ.get("NVG_SHAPE_STYLE_ENABLE", "1") not in {"0", "false", "no"}:
             attrs["style"] = _BEAM_STYLE
         out.append(ET.Element("{%s}polyline" % NVG_NS, attrs))
     return out
+
+
+# Classification markings by rank, lowest first. NVG has one `classification`, on the document.
+_MARKINGS = tuple(re.compile(r"\b{}\b".format(word), re.I) for word in ("UNCLASSIFIED", "RESTRICTED", "CONFIDENTIAL", "SECRET", "TOP[ _-]?SECRET"))
+
+
+def _document_marking(markings) -> str:
+    """The highest of the items' markings; a marking of no known rank is added after it, never dropped."""
+    best, unknown = (-1, ""), []
+    for marking in sorted(set(markings)):
+        rank = max((i for i, word in enumerate(_MARKINGS) if word.search(marking)), default=-1)
+        if rank < 0:
+            unknown.append(marking)
+        elif rank > best[0]:
+            best = (rank, marking)
+    return " ".join(part for part in [best[1], *unknown] if part)
 
 
 class NVGFeedCache:
@@ -1103,7 +1082,7 @@ class NVGFeedCache:
                 self.observe("feed-item-age-median", ages[len(ages) // 2])
                 self.observe("feed-item-age-max", ages[-1])
             # SitaWare draws in document order, the last item on top. Items stay in uid order except the country outlines: a partner's
-            # (blue) goes after the rest and an aggressor's (red) last, so a shared edge shows the red line (2026-11-12).
+            # (blue) goes after the rest and an aggressor's (red) last, so a shared edge shows the red line.
             def draw_rank(entry):
                 uid, xml = entry
                 if "DA-BORDER-" not in uid:
@@ -1113,8 +1092,8 @@ class NVGFeedCache:
 
     @staticmethod
     def empty_document() -> bytes:
-        """A valid NVG document with no objects: what a standing-by gateway answers, so a SitaWare that subscribes to the feed of every gateway
-        shows each object once (from the gateway that feeds now) and clears it from the others."""
+        """A valid NVG document with no objects: what a standing-by instance answers, so a SitaWare that subscribes to the feed of every instance
+        shows each object once (from the one that feeds now) and clears it from the others."""
         ET.register_namespace("", NVG_NS)
         return b'<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(ET.Element("{%s}nvg" % NVG_NS, {"version": NVG_VERSION}), encoding="utf-8")
 
@@ -1123,6 +1102,7 @@ class NVGFeedCache:
         ET.register_namespace("", NVG_NS)
         root = ET.Element("{%s}nvg" % NVG_NS, {"version": NVG_VERSION})
         count = 0
+        markings = []
         for _, item_xml in snapshot:
             # This XML was generated locally by track_to_nvg_item; no external
             # or user-supplied XML is parsed here.
@@ -1130,9 +1110,13 @@ class NVGFeedCache:
                 item_root = SafeET.fromstring(item_xml)
             except (SafeET.ParseError, DefusedXmlException):
                 continue
+            if item_root.get("classification"):
+                markings.append(item_root.get("classification"))
             for child in item_root:
                 root.append(child)
                 count += 1
+        if markings:
+            root.set("classification", _document_marking(markings))
         for beam in _beam_elements({uid for uid, _ in snapshot}):
             root.append(beam)
             count += 1
@@ -1142,9 +1126,9 @@ class NVGFeedCache:
         return body, count
 
 
-# Force tracking reaches SitaWare only through NFFI/FFI (nffi_layer.py, ffi_layer.py), never through this NVG feed, so a TAK user is never
+# Force tracking reaches SitaWare only through NFFI/FFI (a deployment's own feeds), never through this NVG feed, so a TAK user is never
 # drawn twice or on two layers. The NVG route for TAK users was removed, not switched off: on SitaWare 6.22 its APP-6D
-# person symbol drew a "?" under the "app06" tag (measured 2026-12-16; 6.21 drew "app6d" as "?" too), and there is no setting to bring it back.
+# person symbol drew a "?" under the "app06" tag (measured; 6.21 drew "app6d" as "?" too), and there is no setting to bring it back.
 def _left_out_of_nvg(track: dict) -> bool:
     """A TAK client (ground_unit.is_tak_client, the same test as the NFFI and FFI layers): force tracking, never in the NVG feed."""
     return track.get("_ingress") == "tak_server" and ground_unit.is_tak_client(track)

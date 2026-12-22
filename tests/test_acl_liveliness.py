@@ -24,3 +24,14 @@ def test_first_party_rule_also_matches_the_advanced_publisher_chunks():
     text = (ROOT / "examples" / "zenoh-router.json5.tmpl").read_text()
     match = re.search(r'id: "pod-firstparty".*?key_exprs: \[([^\]]*)\]', text, re.S)
     assert match and "${DATA_TOPIC_ROOT}/**/@adv/**" in match.group(1)
+
+
+def test_the_router_neither_searches_for_routers_nor_tells_a_neighbour_the_addresses_of_the_others():
+    text = (ROOT / "examples" / "zenoh-router.json5.tmpl").read_text()
+    assert "scouting: { multicast: { enabled: false }, gossip: { enabled: false } }," in text
+
+
+def test_an_edge_carries_no_map_and_no_config_of_other_routers():
+    """No program on an edge reads or writes these keys: every certificate of the authority could use them."""
+    text = (ROOT / "examples" / "zenoh-router.json5.tmpl").read_text()
+    assert "@topology" not in text and "@config" not in text and "pod-federation-config" not in text

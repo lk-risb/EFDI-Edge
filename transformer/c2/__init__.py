@@ -1,13 +1,13 @@
-"""c2: direct mode's connections to the C2 systems themselves (TAK Server, SitaWare HQ), with no Zenoh and no gateway in the path.
+"""c2: direct mode's connections to the C2 systems themselves (TAK Server, SitaWare HQ), with no Zenoh and no router in the path.
 
 The engine publishes a decoded record through `publish_dual(session, topic, record, message, ...)` and `session.put(...)`; in direct mode the
 "session" is a `Fanout` that hands each record to the C2 sinks (tak.TakSink, sitaware.NvgSink) instead of a router. How a marker looks is the
-gateway's own layer code, copied unchanged (layers/vendors/tak/tak_layer.py, layers/vendors/sitaware/sitaware_layer.py); this package is the glue.
+same layer code every deployment uses (layers/vendors/tak/tak_layer.py, layers/vendors/sitaware/sitaware_layer.py); this package is the glue.
 
 The topic a record gets from its route (`<root>/<domain>/<source>/<affiliation>/<entity>`) is kept: the layers choose the CoT type and the
-SIDC from it with the same key patterns the gateway subscribes with, matched here by `key_matches` instead of by a router.
+SIDC from it with the layers' own key patterns, matched here by `key_matches` instead of by a router.
 
-Echo guards (the gateway's rules): a record that came from TAK carries `_ingress: tak_server` and the TAK sink never sends it back; one from
+Echo guards: a record that came from TAK carries `_ingress: tak_server` and the TAK sink never sends it back; one from
 SitaWare's NVG export carries `_ingress: sitaware_nvg` and the NVG sink never serves it back. Objects SitaWare exports with a `urn:efdi:` uri
 (what this system served it) are dropped by protocols/vendors/sitaware/nvg.py, and CoT this system sent that TAK Server reflects back
 (detail/efdi role fabric-export) is dropped by protocols/vendors/tak/cot.py.
@@ -42,7 +42,7 @@ def first_match(patterns, key: str):
 
 
 class Merged:
-    """track_merge.py for direct mode (--merge): what the gateway's fusion service and its output layers do together, in one process."""
+    """track_merge.py for direct mode (--merge): what a fusion service and the output layers do together, in one process."""
 
     def __init__(self) -> None:
         from translator.fusion.track_merge import About, HeldBack, Settings, TrackMerge
@@ -96,7 +96,7 @@ class Fanout:
 
 
 def publish_dual(session: Fanout, topic: str, record: dict, message=None, **_views) -> None:
-    """The engine's `publish_dual` in direct mode: no views to build, the record goes to the sinks. Stamped like the gateway's: a radar track gets the
+    """The engine's `publish_dual` in direct mode: no views to build, the record goes to the sinks. Stamped as a published one is: a radar track gets the
     identity of its radar and number, else every move would be a new marker."""
     session.deliver(topic, stamp(record))
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CoT in a JSON envelope (a partner's "tak_cot" messages) -> normalized tracks. Pure: no Zenoh, sockets, keys, roots, env or state paths.
 
-The envelope (seen on a real feed, 2026-11-12) carries an ordinary CoT XML event as text:
+The envelope (seen on a real feed) carries an ordinary CoT XML event as text:
 
     {"kind": "tak_cot", "site_id": "...", "sequence": 40091, "timestamp": "<ISO 8601>", "cot_uid": "...", "cot_type": "a-u-A-M-F-Q",
      "cot_xml": "<event ...>...</event>", "synthetic": true}
@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import xml.etree.ElementTree as ET
 
+from protocols.vendors.random.identity import XML_FORBIDDEN
 from protocols.vendors.tak import cot
 
 _MAX_BYTES = 256 * 1024
@@ -40,7 +41,7 @@ def decode(data: bytes, origin: str = "") -> list:
     doc = _envelope(data)
     if doc is None:
         return []
-    out = cot.decode(doc["cot_xml"].encode("utf-8"), origin or "cot-json")
+    out = cot.decode(XML_FORBIDDEN.sub("", doc["cot_xml"]).encode("utf-8"), origin or "cot-json")
     for record, _ in out:
         record["_ingress"] = "cot-json"
         if doc.get("synthetic") is True:
@@ -53,8 +54,10 @@ def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None
     return data if _envelope(data) is not None else None
 
 
-def envelope(xml: str, site_id: str, sequence: int, timestamp: str) -> bytes | None:
-    """The encoder: one CoT event as the "tak_cot" envelope (uid and type read from the event itself), or None when the XML is not an event."""
+def envelope(xml: str, site_id: str, sequence: int, timestamp: str, synthetic: bool = False) -> bytes | None:
+    """The encoder: one CoT event as the "tak_cot" envelope (uid and type read from the event itself), or None when the XML is not an event.
+    `synthetic` marks a simulated or test track for the receiver. A character XML cannot carry is dropped, never the event."""
+    xml = XML_FORBIDDEN.sub("", xml)
     try:
         event = ET.fromstring(xml)
     except ET.ParseError:
@@ -62,4 +65,4 @@ def envelope(xml: str, site_id: str, sequence: int, timestamp: str) -> bytes | N
     if event.tag != "event" or not event.get("uid"):
         return None
     return json.dumps({"kind": KIND, "site_id": site_id, "sequence": sequence, "timestamp": timestamp, "cot_uid": event.get("uid"),
-                       "cot_type": event.get("type", ""), "cot_xml": xml, "synthetic": False}, separators=(",", ":")).encode("utf-8")
+                       "cot_type": event.get("type", ""), "cot_xml": xml, "synthetic": bool(synthetic)}, separators=(",", ":")).encode("utf-8")

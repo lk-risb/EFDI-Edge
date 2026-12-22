@@ -35,7 +35,7 @@ cleanup_stale_pycache() {
 # Remove compose/state/.pids/<name>.pid and compose/state/logs/<name>.log for
 # a control-plane script deleted upstream — these are only ever meaningful
 # while that script still exists to be started/stopped by start.sh/stop.sh.
-# EFDI-Edge's fixed service names (zenoh, admin-control, cert-renewer,
+# EFDI-Edge's fixed service names (zenoh, cert-renewer,
 # supervisor, presence) don't share this problem the way the parent EFDI
 # repo's per-bridge scripts do, but this stays cheap insurance for whatever
 # gets added to compose/control/ later.

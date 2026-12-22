@@ -1,6 +1,5 @@
 """CAT-062 encoder: what we encode, our own decoder reads back (the two were written from the same item layouts)."""
 
-import math
 import os
 import pathlib
 import sys

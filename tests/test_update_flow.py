@@ -94,3 +94,11 @@ def test_a_setting_that_is_not_in_the_env_file_does_not_end_the_update(checkout,
     """Started without a terminal (by the gateway) the script reads these three; a missing line ended it before the download, without a word."""
     code, calls, text = checkout(without=line)
     assert code == 0 and _runs(calls), text[-1500:]
+
+
+def test_an_update_takes_the_secrets_of_the_removed_control_agent_out_of_the_settings(checkout, tmp_path):
+    settings = next(tmp_path.glob("**/compose/.env"))
+    settings.write_text(settings.read_text() + "EFDI_CONTROL_TOKEN=made-up\nZENOH_ADMIN_SECRET_KEY=made-up\nUDP_INGRESS_PORT=50000\n")
+    code, calls, text = checkout()
+    assert code == 0 and _runs(calls), text[-1500:]
+    assert "made-up" not in settings.read_text() and "UDP_INGRESS_PORT=50000" in settings.read_text()

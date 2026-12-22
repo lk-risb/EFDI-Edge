@@ -317,15 +317,21 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
     out: list[tuple[dict, dict]] = []
     known = _identities.setdefault(host, {})
 
+    if not isinstance(payload, dict):
+        return []
     try:
         ref_ts = float(payload.get("startTime") or 0) or time.time()
     except (TypeError, ValueError):                  # a text time once stopped every later sample: times are compared below
         ref_ts = time.time()
-    body = payload.get("data") or {}
-    trackings = body.get("trackings") or []
+    body = payload.get("data")
+
+    def entries(name: str) -> list:
+        """The objects of a list in the message: one odd entry, or a field that is no list, must not cost the others."""
+        values = body.get(name) if isinstance(body, dict) else None
+        return [item for item in values if isinstance(item, dict)] if isinstance(values, list) else []
 
     antenna_positions: list[tuple[float, float]] = []
-    for antenna in body.get("antennas") or []:
+    for antenna in entries("antennas"):
         site = antenna_to_site(antenna, ref_ts)
         if site is None:
             continue
@@ -336,7 +342,7 @@ def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
         out.append((site, {"event": "site", "sensor_id": stable_uid}))
 
     current = []
-    for tracking in trackings:
+    for tracking in entries("trackings"):
         track_id = tracking.get("trackID")
         if track_id is None or not tracking.get("trackValid", True):
             continue

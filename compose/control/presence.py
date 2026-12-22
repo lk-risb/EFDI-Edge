@@ -4,7 +4,7 @@
 Panoscope (and any fabric inspection surface) draws a NODE from a liveliness
 token, not from data traffic: a producer that is merely quiet looks the same as
 one that died unless it declares presence.  This service is the pod's producer
-side of the reference `examples/liveliness_presence.py` pattern — it declares one
+side of that pattern — it declares one
 token per running data service under the slot root:
 
     <NAMESPACE_PREFIX>/<PARTNER_NAMESPACE>/_meta/alive/<service>
@@ -31,7 +31,7 @@ PID_DIR = os.path.join(os.environ.get("POD_STATE_DIR", os.path.join(os.path.dirn
 SWEEP_SECONDS = int(os.environ.get("PRESENCE_SWEEP_SECONDS", "10"))
 
 # Infrastructure processes are not data feeds; keep the node graph to producers.
-_EXCLUDE = {"presence", "admin-control", "supervisor"}
+_EXCLUDE = {"presence", "supervisor"}
 
 
 def _live_services() -> set[str]:

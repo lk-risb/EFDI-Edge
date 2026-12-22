@@ -54,3 +54,18 @@ def test_a_decoder_that_writes_it_differently_publishes_the_clean_form():
     [(_, record)] = engine.process({"protocol": "x", "input": "{root}/raw/x/**", "output": "{root}/air/x"}, "r/raw/x/y",
                                    b'{"icao24": "ICAO 4CA7B1", "squawk": 21, "mmsi": 2771000}', "r", {}, wild)
     assert (record["icao24"], record["squawk"], record["mmsi"]) == ("4ca7b1", "0021", "002771000")
+
+
+def test_an_mmsi_is_nine_digits_or_nothing():
+    from protocols.vendors.random import identity
+    for value, wanted in ((2655123, "002655123"), ("MMSI: 277123456", "277123456"), ("277123456.0", "277123456"), (0, ""), ("000000000", ""), (None, ""), (True, ""),
+                          ("27712345x", ""), ("2771234567", "")):
+        assert identity.mmsi(value) == wanted, value
+
+
+def test_only_an_aircraft_loses_the_filler_of_its_call_sign():
+    from protocols.vendors.random import identity
+    assert identity.normalize({"icao24": "4ca7b1", "callsign": "LOT123__"})["callsign"] == "LOT123"
+    assert identity.normalize({"squawk": "4512", "registration": " SP-LRA_@ "})["registration"] == "SP-LRA"
+    assert identity.normalize({"callsign": "ALPHA_"})["callsign"] == "ALPHA_"
+    assert identity.normalize({"callsign": "A\x00B\x07"})["callsign"] == "AB"

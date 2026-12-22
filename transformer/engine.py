@@ -234,8 +234,11 @@ class RouteRunner:
                 if len(self.buffers) > 1024:
                     del self.buffers[next(iter(self.buffers))]
                 for frame in frames_of(self.route, self.protocol, buffer, self.io["payload_bytes"](sample), self.decoder, carry=False):
-                    for topic, record, spec in process(self.route, key, frame, self.root, self.stages, self.decoder, specs=True, transforms=self.transforms):
-                        publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame)
+                    try:
+                        for topic, record, spec in process(self.route, key, frame, self.root, self.stages, self.decoder, specs=True, transforms=self.transforms):
+                            publish(self.session, topic, record, spec, self.message, self.io["publish_dual"], frame=frame)
+                    except Exception as exc:  # noqa: BLE001 — one bad block must not drop the blocks behind it
+                        print("{} error on {}: {}: {}".format(self.name, key, type(exc).__name__, exc), flush=True)
         except Exception as exc:  # noqa: BLE001 — one bad message must not stop the stream
             print("{} error on {}: {}".format(self.name, sample.key_expr, exc), flush=True)
 
