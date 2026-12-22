@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """EUROCONTROL ASTERIX codecs: CAT-001/002/004/007/008/009/010/011/015/016/
-017/018/019/020/021/023/025/032/034/048/062/063/065/150/205/240/247.
+017/018/019/020/021/023/025/032/034/048/062/063/065/129/150/205/240/247.
 
 Helpers that are the same in several categories are in common.py beside this file; one that differs stays in its
 category's section.
@@ -6227,6 +6227,85 @@ def _cat65_decode_cat065(data: bytes) -> dict | None:
 
 
 # ==========================================================================
+# CAT-129 — UAS Identification Reports, Ed.1.2 (EUROCONTROL-SPEC-0149-29)
+#
+# What a drone says of itself (remote identification), sent by the drone or by the receiver that heard it: maker, model, serial number, place,
+# height and speed. A statement, not a measurement: the route gives it no `kind`, so it is never joined to a radar track by place.
+#
+# Where the item text and the UAP disagree the UAP counts: I129/120 is one octet, I129/220 is the first item of the third FSPEC octet.
+# The special purpose field is skipped.
+# ==========================================================================
+
+
+_cat129__SIZES = (2, 2, 3, 3, 12, 2, 3, 8, 3, 3, 2, 1, 0, 5, 3)          # by FRN; 0 = its first octet holds the length (special purpose field)
+_cat129__CATEGORY = {1: "open", 2: "specific", 3: "certified"}
+_cat129__R95 = 2.0789                                                   # 95 % radius of a circular error whose 50 % radius is 1
+
+
+def _cat129__text(raw: bytes) -> str:
+    text = raw.decode("ascii", "replace").strip("\x00 ")
+    return text if text.isascii() and text.isprintable() else raw.hex()
+
+
+def _cat129_decode_cat129_record(data: bytes, pos: int):
+    fspec, pos = parse_fspec(data, pos)
+    track = {"_ts": time.time(), "_src": "ASTERIX CAT-129 Ed.1.2", "target_type": "uas"}
+    for frn, present in enumerate(fspec):
+        if not present:
+            continue
+        if frn >= len(_cat129__SIZES):
+            return track, len(data)                 # reserved: its length is unknown, so is everything after it
+        if not _cat129__SIZES[frn]:
+            pos = skip_len_field(data, pos)
+            continue
+        raw = data[pos:pos + _cat129__SIZES[frn]]
+        pos += _cat129__SIZES[frn]
+        if len(raw) < _cat129__SIZES[frn]:
+            return track, len(data)
+        if frn == 0:                    # I129/010 Data Source Identification
+            track["sac"], track["sic"] = raw
+        elif frn == 1:                  # I129/015 Data Destination Identification
+            track["dest_sac"], track["dest_sic"] = raw
+        elif frn in (2, 3, 4, 5):       # I129/020, 030, 040, 050
+            text = _cat129__text(raw)
+            if text:
+                track[("uas_manufacturer", "uas_model", "uas_serial", "uas_registration_country")[frn - 2]] = text
+        elif frn == 6:                  # I129/070 Time of Day
+            track["tod_s"] = int.from_bytes(raw, "big") / 128.0
+        elif frn == 7:                  # I129/080 Position in WGS-84
+            lat, lon = (s32(raw[k:k + 4]) * 180.0 / 2**30 for k in (0, 4))
+            if abs(lat) <= 90 and abs(lon) <= 180:
+                track["lat_deg"], track["lon_deg"] = round(lat, 7), round(lon, 7)
+        elif frn == 8:                  # I129/090 Altitude above Mean Sea Level
+            track["alt_m"] = round(s24(raw) * 0.1, 1)
+        elif frn == 9:                  # I129/100 Altitude above Ground Level
+            track["alt_agl_m"] = round(s24(raw) * 0.1, 1)
+        elif frn == 10:                 # I129/110 GNSS Signal Accuracy (50 % radius; 0 = unknown or more than 255 m)
+            cep = u16(raw)
+            if cep:
+                track["gnss_cep50_m"] = cep
+                track["position_accuracy_m"] = round(cep * _cat129__R95, 1)
+        elif frn == 11:                 # I129/120 Operational Risk Levels
+            if raw[0] >> 6:             # category unknown: the rest of the octet says nothing either (0 would read as class 1)
+                track["uas_category"] = _cat129__CATEGORY[raw[0] >> 6]
+                track["air_risk_class"] = (raw[0] >> 4 & 3) + 1
+                track["airspace_encounter_category"] = raw[0] & 15
+        elif frn == 13:                 # I129/185 Horizontal Velocity (east, north)
+            word = int.from_bytes(raw, "big")
+            east, north = signed_bits(word >> 20, 20) * 0.01, signed_bits(word & 0xFFFFF, 20) * 0.01
+            track["speed_ms"] = round(math.hypot(east, north), 2)
+            if east or north:
+                track["heading_deg"] = round(math.degrees(math.atan2(east, north)) % 360, 2)
+        elif frn == 14:                 # I129/220 Vertical Velocity
+            track["vertical_rate_ms"] = round(signed_bits(int.from_bytes(raw, "big") & 0xFFFFF, 20) * 0.01, 2)
+    if "uas_serial" in track:           # without a serial number nothing tells two drones apart: no name, each report stands for itself
+        names = (track.get(k) for k in ("uas_registration_country", "uas_manufacturer", "uas_model", "uas_serial"))
+        track["uid"] = "UAS-" + "-".join(name for name in names if name)
+        track["callsign"] = track["uas_serial"]
+    return track, pos
+
+
+# ==========================================================================
 # CAT-150 — MADAP Plan Server - Flight Data Message, Ed.3.0
 #
 # Maastricht UAC's legacy MADAP flight-data-processing system distributing
@@ -6911,6 +6990,11 @@ def _cat18_records(data: bytes, options: dict, state: dict) -> list:
             for track, raw in _each_record(data, _cat18_decode_cat018_record, *_site_of(options))]
 
 
+def _cat129_records(data: bytes, options: dict, state: dict) -> list:
+    return [(track, {"event": "track", "source": _asterix_source(track), "native": _data_block(129, raw)})
+            for track, raw in _each_record(data, _cat129_decode_cat129_record) if "lat_deg" in track]
+
+
 def _positioned(category: int, decode_record):
     """A multi-record track category with its own WGS-84 position: every record that has one, with its own bytes for the raw view."""
     def records(data: bytes, options: dict, state: dict) -> list:
@@ -7022,6 +7106,7 @@ CATEGORIES = {
     62: _positioned(62, _cat62_decode_cat62_record),
     63: _status(_cat63_decode_cat063, "ASTERIX CAT-63 Ed.1.7"),
     65: _status(_cat65_decode_cat065, "ASTERIX CAT-65 Ed.1.6"),
+    129: _cat129_records,
     150: _status(_cat150_decode_cat150, "ASTERIX CAT-150 Ed.3.0", source_of=_cat150_source),
     205: None,                                           # set below: needs its site option
     240: _status(_cat240_decode_cat240, "ASTERIX CAT-240 Ed.1.3"),

@@ -1,0 +1,23 @@
+{
+  "input_hex": "81003effff80070901024142435831202020534e2d303031323334354c5454600010000000e00000000004d2fffff1000a93044142430012cffe700fff06",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "tod_s": 43200.0,
+        "lat_deg": 45.0,
+        "lon_deg": -90.0,
+        "alt_m": 123.4,
+        "alt_agl_m": -1.5,
+        "uas_serial": "SN-0012345",
+        "uas_registration_country": "LT",
+        "speed_ms": 5.0,
+        "vertical_rate_ms": -2.5,
+        "uid": "UAS-LT-ABC-X1-SN-0012345"
+      }
+    }
+  ],
+  "source": "Independent: written by hand from the item descriptions and the UAP of EUROCONTROL-SPEC-0149-29, edition 1.2, not by an encoder of this repository."
+}
