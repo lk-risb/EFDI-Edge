@@ -12,12 +12,20 @@
     dest: "{{ efdi_repo_dir }}"
     version: "{{ efdi_repo_version }}"
     update: true
+    recursive: false
   environment:
     GIT_TERMINAL_PROMPT: "0"
     GIT_CONFIG_COUNT: "1"
-    GIT_CONFIG_KEY_0: http.extraHeader
+    GIT_CONFIG_KEY_0: "http.https://{{ efdi_repo_url | urlsplit('netloc') }}/.extraheader"      # only to this server: the submodule comes from GitHub
     GIT_CONFIG_VALUE_0: "Authorization: Basic {{ (vault_forgejo_user ~ ':' ~ vault_forgejo_token) | b64encode }}"
   no_log: true
+
+- name: The program in transformer/ (a git submodule; also moves a host over that still has the plain folder)
+  ansible.builtin.command:
+    argv: [bash, -c, ". scripts/_release.sh; before=$(git submodule status); release_modules || exit 1; [ \"$before\" = \"$(git submodule status)\" ] || echo moved"]
+    chdir: "{{ efdi_repo_dir }}"
+  register: efdi_modules
+  changed_when: "'moved' in efdi_modules.stdout"
 
 - name: Certificate directory (private)
   ansible.builtin.file:

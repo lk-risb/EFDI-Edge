@@ -71,6 +71,7 @@ if [ ! -f "$COMPOSE_FILE" ]; then
     else
         git clone "$REPO_URL" "$INSTALL_DIR"
     fi
+    git -C "$INSTALL_DIR" submodule update --init
     exec bash "$INSTALL_DIR/scripts/install.sh" </dev/tty
 fi
 
@@ -108,6 +109,10 @@ dump_service_logs() {
 . "$SCRIPT_DIR/scripts/_deps.sh"
 # shellcheck source=scripts/_lan.sh
 . "$SCRIPT_DIR/scripts/_lan.sh"
+# shellcheck source=scripts/_release.sh
+. "$SCRIPT_DIR/scripts/_release.sh"
+# transformer/ is empty after a plain `git clone`
+[ -f "$SCRIPT_DIR/transformer/main.py" ] || (cd "$SCRIPT_DIR" && release_modules) || err "transformer/ is missing: git submodule update --init"
 
 # Before anything is changed, keep a copy of what an earlier install left, so a failed run can be undone with scripts/restore-install.sh.
 backup_install_state() {

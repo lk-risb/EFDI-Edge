@@ -106,3 +106,121 @@ def test_a_rollback_does_not_remember_the_version_it_left():
     text = (ROOT / "scripts" / "update.sh").read_text()
     line = next(row for row in text.splitlines() if "release_remember " in row)
     assert line.startswith('[ "$ROLLBACK" = 1 ] || ')
+
+
+# --- the program shared with other repositories is a submodule, transformer/ ---
+
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    """A host whose first version has the program as a plain folder and whose later ones link it: (work, [plain, link to v1, link to v2], module)."""
+    for i, (k, v) in enumerate((("protocol.file.allow", "always"), ("user.name", "t"), ("user.email", "t@t"))):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", k)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", v)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
+    module, origin, work = tmp_path / "module", tmp_path / "origin.git", tmp_path / "work"
+    git(tmp_path, "init", "-q", "-b", "main", str(module))
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    dev = tmp_path / "dev"
+    git(tmp_path, "clone", "-q", str(origin), str(dev))
+    (dev / ".gitignore").write_text("__pycache__/\ntransformer/generated/\n")
+    (dev / "transformer").mkdir()
+    (dev / "transformer" / "main.py").write_text("plain")
+    git(dev, "add", "-A")
+    git(dev, "commit", "-q", "-m", "plain folder")
+    commits = [git(dev, "rev-parse", "HEAD")]
+    git(dev, "rm", "-q", "-r", "transformer")
+    for n in (1, 2):
+        (module / "main.py").write_text(f"module {n}")
+        git(module, "add", "-A")
+        git(module, "commit", "-q", "-m", f"m{n}")
+        if n == 1:
+            git(dev, "submodule", "add", "-q", str(module), "transformer")
+        else:
+            git(dev / "transformer", "pull", "-q")
+        git(dev, "add", "-A")
+        git(dev, "commit", "-q", "-m", f"link {n}")
+        commits.append(git(dev, "rev-parse", "HEAD"))
+    git(dev, "push", "-q", "origin", "main")
+    git(tmp_path, "clone", "-q", str(origin), str(work))
+    git(work, "reset", "-q", "--hard", commits[0])
+    (work / "transformer" / "generated").mkdir()
+    (work / "transformer" / "generated" / "a_pb2.py").write_text("built here")
+    (work / "transformer" / "__pycache__").mkdir()
+    (work / "transformer" / "__pycache__" / "main.pyc").write_text("x")
+    return work, commits, module
+
+
+def main_py(work):
+    return (work / "transformer" / "main.py").read_text()
+
+
+def test_an_old_host_moves_from_the_plain_folder_to_the_submodule_and_on(linked):
+    work, (_, one, two), _ = linked
+    done = sh(work, f"release_apply {one}")
+    assert done.returncode == 0, done.stderr
+    assert main_py(work) == "module 1"
+    assert sh(work, f"release_apply {two}").returncode == 0 and main_py(work) == "module 2"
+    assert git(work, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_the_old_update_script_leaves_an_empty_folder_and_the_new_one_fills_it(linked):
+    work, (_, _, two), _ = linked
+    git(work, "merge", "-q", "--ff-only", two)                      # all that the version before this one did
+    assert not (work / "transformer" / "main.py").exists()
+    done = sh(work, f"release_apply {two}")                       # the script starts itself again from the new version and comes here
+    assert done.returncode == 0 and main_py(work) == "module 2", done.stderr
+
+
+def test_back_to_the_plain_folder_and_forward_again(linked):
+    work, (plain, _, two), _ = linked
+    assert sh(work, f"release_apply {two}").returncode == 0
+    back = sh(work, f"release_apply {plain}")
+    assert back.returncode == 0 and main_py(work) == "plain", back.stderr
+    assert git(work, "status", "--porcelain", "--untracked-files=no") == ""
+    assert sh(work, f"release_apply {two}").returncode == 0 and main_py(work) == "module 2"
+
+
+def test_back_to_an_older_link_needs_no_network(linked):
+    work, (_, one, two), module = linked
+    assert sh(work, f"release_apply {one}; release_apply {two}").returncode == 0
+    module.rename(module.with_name("gone"))
+    assert sh(work, f"release_apply {one}").returncode == 0 and main_py(work) == "module 1"
+
+
+def test_a_program_that_cannot_be_fetched_leaves_the_host_on_its_version(linked):
+    work, (plain, one, _), module = linked
+    module.rename(module.with_name("gone"))
+    failed = sh(work, f"release_apply {one}")
+    assert failed.returncode != 0 and "transformer" in failed.stderr
+    assert git(work, "rev-parse", "HEAD") == plain and main_py(work) == "plain"
+    module.with_name("gone").rename(module)
+    assert sh(work, f"release_apply {one}").returncode == 0
+    dev = work.with_name("dev")                                     # a third version, made after the last fetch
+    git(module, "commit", "-q", "--allow-empty", "-m", "m3")
+    git(dev / "transformer", "pull", "-q")
+    git(dev, "commit", "-q", "-a", "-m", "link 3")
+    git(dev, "push", "-q", "origin", "main")
+    git(work, "fetch", "-q", "--no-recurse-submodules")
+    module.rename(module.with_name("gone"))
+    assert sh(work, "release_apply origin/main").returncode != 0
+    assert git(work, "rev-parse", "HEAD") == one and main_py(work) == "module 1"
+
+
+def test_a_file_someone_left_in_the_old_folder_is_kept(linked):
+    work, (_, one, _), _ = linked
+    (work / "transformer" / "notes.txt").write_text("mine")
+    assert sh(work, f"release_apply {one}").returncode == 0 and main_py(work) == "module 1"
+    assert [p.read_text() for p in work.glob("transformer.old-*/notes.txt")] == ["mine"]
+
+
+def test_an_edited_program_file_is_put_back(linked):
+    work, (_, one, _), _ = linked
+    sh(work, f"release_apply {one}")
+    (work / "transformer" / "main.py").write_text("patched on the host")
+    assert sh(work, f"release_apply {one}").returncode == 0 and main_py(work) == "module 1"
+
+
+def test_an_update_does_not_stash_the_link():
+    """After a move whose fetch failed the link differs from the folder. git stash cannot hold that, and the drop after it would end the update."""
+    text = (ROOT / "scripts" / "update.sh").read_text(encoding="utf-8")
+    assert 'if [ -n "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ]' in text

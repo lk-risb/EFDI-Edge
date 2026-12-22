@@ -75,9 +75,5 @@ GEMINI.md
 .mcp.json
 compose/control/state/
 
-# The transformer (shared program): bindings and counters made by its tests
-transformer/generated/
-transformer/state/
-
 # this site's own Ansible values (main.yml beside it holds the neutral defaults)
 ansible/inventory/group_vars/*/site.yml

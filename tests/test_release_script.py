@@ -182,3 +182,51 @@ def test_a_link_past_the_newest_version_is_refused(linked):
     git(linked.path, "commit", "-qam", "newer link")
     done = release(linked, "--yes")
     assert done.returncode == 1 and "release the transformer first" in done.stderr and linked.version() == "unreleased"
+
+
+def github(repo, tmp_path, code=0):
+    """The work copy as one of GitHub, and a stand-in for `gh` that writes down how it was called."""
+    origin = subprocess.run(["git", "config", "remote.origin.url"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    for k, v in (("remote.origin.url", "https://github.com/xx/demo.git"), (f"url.{origin}.insteadOf", "https://github.com/xx/demo.git")):
+        subprocess.run(["git", "config", k, v], cwd=repo, check=True)
+    (tmp_path / "bin").mkdir()
+    gh = tmp_path / "bin" / "gh"
+    gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> {tmp_path}/gh-calls\nexit {code}\n')
+    gh.chmod(0o755)
+    import os
+    return {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+
+
+def test_the_tag_gets_a_release_page_on_github(repo, tmp_path):
+    env = github(repo, tmp_path)
+    done = run(repo, "bash", "tools/release.sh", "--yes", **env)
+    assert done.returncode == 0, done.stderr
+    call = (tmp_path / "gh-calls").read_text()
+    assert call.startswith("release\ncreate\nv0.1.0\n--repo\nxx/demo\n--verify-tag\n") and "- c1" in call
+
+
+def test_the_release_page_lists_only_what_is_new(repo, tmp_path):
+    env = github(repo, tmp_path)
+    run(repo, "bash", "tools/release.sh", "--yes", **env)
+    (tmp_path / "gh-calls").unlink()
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "c2"], cwd=repo, check=True)
+    run(repo, "bash", "tools/release.sh", "--yes", **env)
+    call = (tmp_path / "gh-calls").read_text()
+    assert "- c2" in call and "- c1" not in call
+
+
+def test_no_page_where_a_workflow_makes_it_or_the_remote_is_not_github(repo, tmp_path):
+    env = github(repo, tmp_path)
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "release.yml").write_text("on:\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "w"], cwd=repo, check=True)
+    assert run(repo, "bash", "tools/release.sh", "--yes", **env).returncode == 0
+    assert not (tmp_path / "gh-calls").exists()
+
+
+def test_a_failed_page_does_not_undo_the_tag_and_says_what_to_run(repo, tmp_path):
+    env = github(repo, tmp_path, code=1)
+    done = run(repo, "bash", "tools/release.sh", "--yes", **env)
+    assert done.returncode == 0 and "v0.1.0 signed and pushed" in done.stdout
+    assert "gh release create v0.1.0 --repo xx/demo" in done.stderr

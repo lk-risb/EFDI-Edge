@@ -138,9 +138,9 @@ old_head="$(git rev-parse HEAD)"
 # real commit is pulled — this router is never the place such a change
 # should live.
 autostash=0
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+if [ -n "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ]; then
     warn "Tracked files were locally modified on this router — stashing them so the pull can proceed (they will be discarded, not restored, since this router's checkout should always match the repo):"
-    git status --porcelain --untracked-files=no
+    git status --porcelain --untracked-files=no --ignore-submodules=all
     git stash push -q -m "update.sh-autostash-$(date +%s)"
     autostash=1
 fi

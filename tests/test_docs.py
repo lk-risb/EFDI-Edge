@@ -35,8 +35,8 @@ ME = Path(__file__).name
 
 @cache
 def repo_files():
-    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "-co", "--exclude-standard"],
-                         capture_output=True, check=True).stdout.decode()
+    out = "".join(subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", *args], capture_output=True, check=True).stdout.decode()
+                  for args in (("-co", "--exclude-standard"), ("--recurse-submodules",)))
     return tuple(sorted(f for f in set(out.split("\0")) if f and (ROOT / f).exists()))
 
 
