@@ -1,0 +1,62 @@
+<mxfile host="app.diagrams.net" agent="Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0">
+  <diagram name="Page-1" id="uzP-00VQFTFnuR1iDr__">
+    <mxGraphModel dx="847" dy="1170" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-5" edge="1" parent="1" source="Iv2QpmYX1lFCZAoZOCWe-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;curved=1;startArrow=none;startFill=0;" target="Iv2QpmYX1lFCZAoZOCWe-2">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;" value="data&lt;br&gt;(any form/protocol)" vertex="1">
+          <mxGeometry height="60" width="120" x="40" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-6" edge="1" parent="1" source="Iv2QpmYX1lFCZAoZOCWe-2" style="rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;edgeStyle=orthogonalEdgeStyle;curved=1;startArrow=classic;startFill=1;" target="Iv2QpmYX1lFCZAoZOCWe-3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-7" edge="1" parent="1" source="Iv2QpmYX1lFCZAoZOCWe-2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="Iv2QpmYX1lFCZAoZOCWe-8">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="240" y="200" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;" value="&lt;div&gt;zenoh-router&lt;/div&gt;&lt;div&gt;(docker)&lt;/div&gt;" vertex="1">
+          <mxGeometry height="60" width="80" x="200" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="VUnxA62Wk9hiJU4NR_7L-2" edge="1" parent="1" source="Iv2QpmYX1lFCZAoZOCWe-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;elbow=vertical;entryX=0.575;entryY=-0.1;entryDx=0;entryDy=0;entryPerimeter=0;" target="VUnxA62Wk9hiJU4NR_7L-4">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="440" y="200" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;" value="&lt;div&gt;zenoh-gateway&lt;/div&gt;&lt;div&gt;(WebUI + zenoh-admin)&lt;/div&gt;" vertex="1">
+          <mxGeometry height="60" width="160" x="360" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-8" parent="1" style="rounded=1;whiteSpace=wrap;html=1;" value="&lt;div&gt;edge-control&lt;/div&gt;&lt;div&gt;presence manager&lt;/div&gt;&lt;div&gt;supervisor&lt;/div&gt;&lt;div&gt;cert-renewer&lt;/div&gt;" vertex="1">
+          <mxGeometry height="80" width="120" x="180" y="240" as="geometry" />
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-9" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;div&gt;mTLS&lt;/div&gt;&lt;div&gt;7447/tcp&lt;/div&gt;" vertex="1">
+          <mxGeometry height="30" width="60" x="290" y="70" as="geometry" />
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-10" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;div&gt;?????/udp&lt;/div&gt;" vertex="1">
+          <mxGeometry height="30" width="60" x="130" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="Iv2QpmYX1lFCZAoZOCWe-11" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;div&gt;7448/tcp&lt;/div&gt;" vertex="1">
+          <mxGeometry height="30" width="60" x="240" y="160" as="geometry" />
+        </mxCell>
+        <mxCell id="VUnxA62Wk9hiJU4NR_7L-5" edge="1" parent="1" source="VUnxA62Wk9hiJU4NR_7L-4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;" target="Iv2QpmYX1lFCZAoZOCWe-8" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="VUnxA62Wk9hiJU4NR_7L-4" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;div&gt;config push/restart, cert enrollment, PKI signing, mesh VPN&lt;/div&gt;" vertex="1">
+          <mxGeometry height="30" width="200" x="325" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="VUnxA62Wk9hiJU4NR_7L-6" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="SENSOR" vertex="1">
+          <mxGeometry height="30" width="60" x="50" y="40" as="geometry" />
+        </mxCell>
+        <mxCell id="VUnxA62Wk9hiJU4NR_7L-7" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="EDGE" vertex="1">
+          <mxGeometry height="30" width="60" x="210" y="40" as="geometry" />
+        </mxCell>
+        <mxCell id="VUnxA62Wk9hiJU4NR_7L-8" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;div&gt;EFDI CENTRAL GATEWAY&lt;/div&gt;" vertex="1">
+          <mxGeometry height="30" width="160" x="360" y="40" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

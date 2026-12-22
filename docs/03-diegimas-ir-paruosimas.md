@@ -1,0 +1,109 @@
+# 03 — Diegimas
+
+Šis puslapis skirtas Linux mašinai su `apt` arba `dnf` ir `bash`. Router'io OS'ui, pvz., Teltonika RutOS, žr. [05](05-edge-iranga.md). Visas checklist'as: [06](06-edge-router-paruosimas.md).
+
+## Prieš pradedant
+
+| Reikia | Pastabos |
+|---|---|
+| Debian 13 | RHEL, Rocky ir Alma palaikomi tik kiek įmanoma |
+| NetBird setup key ir management URL | installer'is prisijungia prie mesh |
+| Gateway'o WebUI URL | pvz., `https://gateway.example.org` |
+| Zenoh endpoint'as | pvz., `tls/gateway1.example.org:7447` |
+| Router'io vardas | baigiasi `-edge`, pvz., `site-a-edge` |
+| Sertifikatas | vienkartinis step-ca token'as, enrollment token'as arba sertifikato failai |
+
+## Paleidimas
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main/scripts/install.sh | bash
+```
+
+Pirmas paleidimas klonuoja į `/edge` (keičia `INSTALL_DIR`). Po klaidos paleiskite dar kartą; ankstesni atsakymai lieka numatytieji.
+
+Installer'is:
+
+1. Atnaujina OS'ą ir įjungia automatinius saugumo atnaujinimus (`EFDI_OS_AUTO_SECURITY=0` praleidžia). Jei prašo reboot, perkraukite ir paleiskite iš naujo.
+2. Įdiegia Python 3.10+, OpenSSL, Docker Engine ir Compose iš Docker repozitorijos. Po naujo Docker diegimo prisijunkite iš naujo ir paleiskite dar kartą.
+3. Jei reikia, prisijungia prie NetBird (`scripts/_netbird.sh`). Paprašo peer'io vardo ir setup key, tada patikrina rezultatą. Sustoja, jei mašina jau turi kitą NetBird tapatybę.
+4. Paprašo `POD_STATE_DIR` (numatyta `~/efdi-edge-state`).
+5. Paprašo gateway'o URL, router'io vardo, endpoint'o, namespace prefix'o (numatyta `EFDI`), UDP klausymo adreso ir sensorių tinklo.
+6. Gauna sertifikatą.
+7. Įrašo router'io config'ą, `compose/.env` ir valdymo token'ą, tada paleidžia paslaugas.
+
+Router'io image'as: `efdi-zenoh-router:1.10.2-pq-crl-acl` (`compose/zenoh-router/`, zenohd 1.10.2 su X25519MLKEM768 ir X25519 fallback'u). Jis veikia kaip 10001:10001.
+
+Host'e su systemd installer'is įjungia `efdi-edge.service`, kuris boot'o metu paleidžia `start.sh --restore`.
+
+## Sertifikatai
+
+| Būdas | Kaip |
+|---|---|
+| step-ca (numatytas) | Atsakykite `1`. Įveskite CA URL, root fingerprint'ą ir token'ą. Atnaujina `cert-renewer` |
+| Gateway'o enrollment | Atsakykite `2`. Įveskite enrollment token'ą. Raktai sukuriami router'yje; išeina tik CSR |
+| Failai | Prieš diegdami įdėkite `<vardas>-cert.pem`, `<vardas>-key.pem`, `efdi-ca-root.pem` į `<POD_STATE_DIR>/certs/efdi/`. Be step-ca URL neatnaujinami |
+
+CA provisioner slaptažodžio turėtojas sukuria token'ą su `step` CLI:
+
+```bash
+scripts/pki/new-token.sh https://ca.example.org:9000 <root-fingerprint> site-a-edge
+```
+
+Token'as veikia vieną kartą, kelias minutes, tik tam vardui. `EFDI_STEP_EXTRA_SANS=192.0.2.5,router.example.org` prideda vardų. Sertifikatą galima gauti ir be installer'io:
+
+```bash
+EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> site-a-edge ~/efdi-edge-state/certs/efdi
+```
+
+`cert-renewer` atnaujina likus 8 valandoms iki galiojimo pabaigos ir perkrauna router'į. Žiūrėkite `<POD_STATE_DIR>/logs/cert-renewer.log`. Pasibaigusiam sertifikatui reikia naujo token'o.
+
+## Firewall'as
+
+Debian pagal nutylėjimą firewall'o neturi. `bootstrap.sh` jį nustato. Po `install.sh` leiskite tik: 22/tcp iš administratorių, 50000/udp iš sensorių, 7447/tcp iš kitų edge router'ių (mesh).
+
+## CRL tikrinimas
+
+Router'is gali atmesti atšauktą sertifikatą. `compose/.env` nurodykite mirror'us ir paleiskite `scripts/update.sh`:
+
+```
+EFDI_CRL_MIRRORS="http://pki.example.org http://192.0.2.80"
+```
+
+- `scripts/install-crl-fetch.sh` įdiegia kas valandą veikiantį `efdi-crl-fetch.timer`. Jis rašo `<POD_STATE_DIR>/zenoh/tls/crl.pem`, patikrintą pagal `ca-root.pem` (`EFDI_CRL_ROOT`, `EFDI_CRL_CAS`).
+- Router'io config'e `revocation_list` atsiranda tik kol failas yra ir netuščias.
+- Tuščias `EFDI_CRL_MIRRORS` reiškia, kad netikrinama. Native router'is (pod'as) CRL netikrina.
+
+`scripts/install-journald-cap.sh` riboja sistemos journal'ą (`EFDI_JOURNAL_MAX`, `EFDI_JOURNAL_RUNTIME_MAX`, `EFDI_JOURNAL_KEEP`; `--print` parodo failą).
+
+## Diegimas be klausimų
+
+`EFDI_INSTALL_UNATTENDED=1` kiekvieną atsakymą ima iš to paties vardo aplinkos kintamojo arba numatytosios reikšmės. Jei trūksta privalomos reikšmės, diegimas sustoja.
+
+| Kintamasis | Reikšmė |
+|---|---|
+| `EFDI_INSTALL_ACTION` | `reconfigure` arba `cancel`, kai jau įdiegta |
+| `EFDI_INSTALL_CONNECT` | `yes` arba `no` (jungtis prie NetBird) |
+| `EFDI_INSTALL_YES` | `1` priima paskutinį klausimą |
+| `NETBIRD_PEER_NAME`, `NETBIRD_SETUP_KEY`, `NETBIRD_MGMT_URL` | NetBird prisijungimas |
+| `EFDI_REPO_URL` | pirmo klono repozitorija |
+
+Slaptas reikšmes perduokite paleidimo metu; nesaugokite jų. Daugeliui router'ių naudokite [Ansible](../ansible/README.md).
+
+## Vienas enrollment kodas (`bootstrap.sh`)
+
+Taip švari Debian mašina tampa edge su vienu kodu. CA reikia JWK provisioner `edge-enroll`, apriboto `*-edge` vardais, ir NetBird API token'o, galinčio kurti setup key.
+
+1. Centre, kur veikia `step` ir NetBird API:
+   ```bash
+   scripts/pki/make-enroll-code.sh site-a-edge https://netbird.example.org EDGE https://ca.example.org:9000 <root-fingerprint> > code.txt
+   ```
+   Paklausia provisioner slaptažodžio ir API token'o (arba skaito `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). Kode yra vienkartinis NetBird key ir step-ca token'as, galiojantys 24 h (`EFDI_ENROLL_TTL`).
+2. Įrenginyje: `sudo scripts/bootstrap.sh code.txt` (`--check` tik parodo planą).
+
+Jis nustato nftables firewall'ą (įeinantis deny; 22/tcp ir 50000/udp iš privačių tinklų ir NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` prideda vieną SSH diapazoną), prisijungia prie NetBird, deda sertifikatą į `/etc/efdi/identity` ir pasitikrina. `EFDI_BOOTSTRAP_INSTALL=1` paleidžia ir `install.sh`.
+
+## Priklausomybės
+
+`compose/requirements.lock` fiksuoja versijas ir SHA-256. Script'ai diegia su `--require-hashes`. Pakeitę reikalavimus, paleiskite `tools/relock.sh` ir commit'inkite; tai tikrina `tests/test_lock_fresh.py`.
+
+Problemos: [04](04-dazniausios-problemos.md).

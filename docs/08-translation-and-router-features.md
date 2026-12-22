@@ -1,0 +1,36 @@
+# 08 — Translation on the router
+
+By default the router sends raw data and the gateway decodes it. With `edge-translate` the router also translates ASTERIX, with the same code as the gateway (`transformer/`).
+
+## Turn it on
+
+In `compose/.env`:
+
+```
+EDGE_TRANSLATE=1
+EDGE_TRANSLATE_CATEGORIES=34,48     # default
+```
+
+Start the services. The first start installs `compose/requirements-translate.txt` (protobuf compiler) and builds the bindings. Stop: `scripts/stop.sh edge-translate`.
+
+| Item | Behaviour |
+|---|---|
+| Input | this router's `raw/asterix/cat<N>`, from `edge-udp-ingress` |
+| Output | SAPIENT, JSON and protobuf under the router's own namespace |
+| Raw frames | still sent, so the gateway can decode them again |
+| Direction | nothing comes down to the translator |
+
+On the gateway, name the router in the translated roots so tracks do not appear twice (`TRANSLATED_ROOTS`, `EDGE_TRANSLATES_ROOTS`).
+
+## Capacity
+
+Translation costs much more than relaying. An estimate scaled from a laptop, not measured on a router: some hundreds of records per second per ARM core with all three views. Measure CPU and memory on your device before you enable more than one or two categories.
+
+## Router features (RUTC50)
+
+| Feature | Use |
+|---|---|
+| 5G/LTE, dual SIM | second uplink |
+| 5 Ethernet ports, Wi-Fi 6 | sensor LAN |
+| GNSS with NMEA forwarding | can send its position to a server. EFDI does not read NMEA yet |
+| 1 GB RAM, -40 to 75 °C, 9 to 50 V | limits |
