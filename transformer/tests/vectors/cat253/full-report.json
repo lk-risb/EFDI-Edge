@@ -1,0 +1,39 @@
+{
+  "input_hex": "fd0041fffe070901020102030405060023c802000100025460000102030201000003910010026601000102030405060708090a0b0c0d0e0f04aabbcc02ee03abcd",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "source_local_id": 1,
+        "destinations": [
+          {
+            "sac": 1,
+            "sic": 2,
+            "local_id": 3
+          },
+          {
+            "sac": 4,
+            "sic": 5,
+            "local_id": 6
+          }
+        ],
+        "source_application_id": 35,
+        "msg_type": "command_message",
+        "high_priority": true,
+        "ack_required": true,
+        "msg_sequence_ids": [
+          1,
+          2
+        ],
+        "tod_s": 43200.0,
+        "total_blocks": 2,
+        "block_number": 1,
+        "app_data_hex": "000102030405060708090a0b0c0d0e0f",
+        "transparent_data_hex": "aabbcc"
+      }
+    }
+  ],
+  "source": "Independent: written by hand from section 2 (standard UAP, 2.2) of the CAT-253 specification, edition 12.0, not by an encoder of this repository."
+}

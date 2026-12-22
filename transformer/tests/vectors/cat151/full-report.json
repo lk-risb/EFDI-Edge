@@ -1,0 +1,20 @@
+{
+  "input_hex": "97001cfe010207090412343132303041424331323320054e4f204944",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "dest_centre": 1,
+        "dest_workstation": 2,
+        "msg_type": "negative_acknowledgement",
+        "association_id": 4660,
+        "squawk": "1200",
+        "callsign": "ABC123",
+        "error_text": "NO ID"
+      }
+    }
+  ],
+  "source": "Independent: written by hand from section 4.1.6 of the MADAP Interface Design Description, edition 3.0, not by an encoder of this repository."
+}

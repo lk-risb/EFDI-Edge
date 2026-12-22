@@ -1,0 +1,28 @@
+{
+  "input_hex": "ef0024ffd0070901002a546000200000c000001e0554420002030c83858763656603abcd",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "message_type": "fod_alert",
+        "alert_id": 42,
+        "tod_s": 43200.0,
+        "lat_deg": 45.0,
+        "lon_deg": -90.0,
+        "target_length_m": 0.3,
+        "target_width_m": 0.05,
+        "first_detected_tod_s": 43140.0,
+        "fod_codes": [
+          3,
+          12
+        ],
+        "potential_source": "ABC123",
+        "special_purpose_hex": "abcd",
+        "uid": "FOD-007-009-42"
+      }
+    }
+  ],
+  "source": "Independent: written by hand from the item descriptions and the UAP (table 3) of EUROCONTROL-SPEC-0149-26, edition 1.0, not by an encoder of this repository."
+}

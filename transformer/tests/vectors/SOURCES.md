@@ -44,7 +44,8 @@ A vector says what `decode()` must return for one input. Two kinds, named in eac
   are returned as names, address and identity items as strings, and two items that are alternatives of each other, such as I021/130 and /131 or I240/040 and /041,
   overwrite one another in the decoder: not errors). Not built this way: items that are not simple fixed ones (compound, extended, repetitive, strings), so the
   polar plot categories 1 and 7, 4, 15 and 34 are only covered by the hand-built vectors above.
-- **CAT-129**: `cat129/full-report.json` is written by hand from the EUROCONTROL document (SPEC-0149-29, edition 1.2); more cases in `tests/test_cat129.py`.
+- **CAT-033, 061, 129, 151, 152, 153, 204, 237, 238, 239, 244, 253**: the input is written by hand from the EUROCONTROL document of the category; more cases in
+  `tests/test_cat<N>.py`.
 - **CAP**: `cap/independent-oasis-spec-example-polygon.json` is the OASIS CAP 1.2 example alert and polygon, with the time and centre worked out by hand.
 
 Independent vectors (hand-built, built from the specification files, or external from goat-transformers) exist for: the ASTERIX categories above, CAT-004 (alive

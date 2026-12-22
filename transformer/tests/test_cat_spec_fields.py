@@ -224,3 +224,41 @@ def test_a_block_of_another_edition_is_not_read_as_targets():
     decoder = cat.new_decoder({"category": "62"})
     assert len(decoder.decode(block(46000.0), "x")) == 1
     assert decoder.decode(block(122880.0), "x") == []
+
+
+# --- Mode 1 and Mode 5 height ---
+
+def test_mode_1_is_three_bits_and_two_bits():
+    """A4 A2 A1 B2 B1 (the order I048/065 gives): the first digit goes to 7, the second to 3. Read as one octal number 73 became 37."""
+    from protocols.vendors.asterix.common import mode1_text
+    assert [mode1_text(bits) for bits in (0b11111, 0b10001, 0b00110, 0)] == ["73", "41", "12", "00"]
+
+
+def test_every_category_with_mode_1_reads_it_so():
+    source = Path(cat.__file__).read_text(encoding="utf-8")
+    assert source.count("mode1_text(b & 0x1F)") == 3 and "{:02o}" not in source          # CAT-007, 020, 048
+
+
+def test_the_mode_5_height_is_in_25_feet_whatever_its_resolution():
+    """I062/110 GA: the resolution bit says how the height was measured, not the unit of the number."""
+    for resolution in (0x00, 0x40):
+        out, end = cat._cat7__decode_085(bytes([0x10, resolution | 0x01, 0x90]), 0)      # 400 x 25 ft
+        assert out["mode5_gnss_alt_ft"] == 10000 and end == 3
+
+
+def test_the_extended_mode_1_code_of_cat_062_keeps_its_four_digits():
+    # FRN 24 is I062/110; one subfield, #5: spare(4) and twelve bits. A position (FRN 5) so that the track counts.
+    record = bytes.fromhex("89010120") + bytes([1, 2]) + (1 << 24).to_bytes(4, "big") + (1 << 23).to_bytes(4, "big") + bytes([0x08, 0x0E, 0xCA])
+    [(track, _)] = cat.new_decoder({"category": "62"}).decode(bytes([62]) + (len(record) + 3).to_bytes(2, "big") + record, "x")
+    assert track["mode1"] == "7312"
+
+
+def test_mode_1_gets_no_invented_meaning():
+    remarks = tak_layer.track_to_cot({"uid": "A", "lat_deg": 54, "lon_deg": 25, "mode1": "31", "_ts": 1.0}, "a-u-A")
+    assert "MODE 1 (NATO MIL ID): 31" in remarks and "AWACS" not in remarks
+
+
+def test_the_mode_1_confidence_bits_of_cat_007():
+    """I007/065 (FRN 28): three spare bits, then A4 A2 A1 B2 B1."""
+    record = cat._cat7_decode_cat007(bytes.fromhex("01010102" + "12"))
+    assert [name for name, low in record["mode1_confidence"].items() if low] == ["qa4", "qb2"]

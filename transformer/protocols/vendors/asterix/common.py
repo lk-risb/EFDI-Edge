@@ -95,6 +95,11 @@ def u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
 def s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
 
 
+def mode1_text(bits: int) -> str:
+    """The two digits of a Mode 1 code from its five bits A4 A2 A1 B2 B1: the first goes to 7, the second to 3."""
+    return "{}{}".format(bits >> 2 & 7, bits & 3)
+
+
 def decode_callsign(raw: bytes) -> str:
     """Decode 8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
     bits = int.from_bytes(raw, "big")

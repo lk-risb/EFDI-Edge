@@ -1,0 +1,16 @@
+{
+  "input_hex": "98000be001020709546000",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "dest_centre": 1,
+        "dest_workstation": 2,
+        "tod_s": 43200.0
+      }
+    }
+  ],
+  "source": "Independent: written by hand from section 4.2 of the MADAP Interface Design Description, edition 3.0, not by an encoder of this repository."
+}

@@ -1,0 +1,61 @@
+{
+  "input_hex": "3d00a0ffffff8607092105035460000204800300800000ff0000000000000000000000ff80000001000000ffc40578020709ffc0020123ffff01abcdef010420f1cb3820019280015858414101585842420141423120010709aad1b700834101024a50640340070981010200bff89500a04008400a0804101e05020001010202010203048180000affc0003c800032008000644000004000c8200003abcd02ee",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "msg_type": "service_definition_request",
+        "user_id": 5,
+        "service_id": 3,
+        "tod_s": 43200.0,
+        "batch_number": 2,
+        "application_version": 4,
+        "default_volume": "sdps_coverage",
+        "geographical_area": [
+          {
+            "lat_deg": 45.0,
+            "lon_deg": -90.0
+          },
+          {
+            "lat_deg": 0.0,
+            "lon_deg": 0.0
+          },
+          {
+            "lat_deg": -45.0,
+            "lon_deg": 90.0
+          }
+        ],
+        "lower_limit_fl": -15.0,
+        "upper_limit_fl": 350.0,
+        "connection_report_codes": [
+          7,
+          9
+        ],
+        "selected_track_items": [
+          1,
+          7,
+          9,
+          28
+        ],
+        "service_report_codes": [
+          1,
+          258
+        ],
+        "selected_sensors": [
+          {
+            "sac": 1,
+            "sic": 2
+          },
+          {
+            "sac": 3,
+            "sic": 4
+          }
+        ],
+        "sensor_update_period_s": 10
+      }
+    }
+  ],
+  "source": "Independent: written by hand from the item descriptions and the UAP (table 3) of SUR.ET1.ST05.2000-STD-11-01, edition 1.2, not by an encoder of this repository."
+}

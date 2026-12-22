@@ -77,21 +77,6 @@ _DETECTION_TYPE_LABEL = {
     "mode_s_roll_call_psr": "MODE-S ROLL-CALL + PSR",
 }
 
-# NATO Mode 1 mission-type codes (5-bit, displayed as 2-digit octal 00–37)
-_MODE1_LABEL = {
-    "00": "default",         "01": "air defense",     "02": "interceptor",
-    "03": "ground attack",   "04": "close air support","05": "interdiction",
-    "06": "deep strike",     "07": "anti-sub",
-    "10": "fighter",         "11": "attack",          "12": "transport",
-    "13": "reconnaissance",  "14": "electronic warfare","15": "tanker",
-    "16": "helicopter",      "17": "search & rescue",
-    "20": "maritime patrol", "21": "training",        "22": "VIP/government",
-    "23": "cargo",           "24": "utility",         "25": "liaison",
-    "26": "admin",           "27": "reserved",
-    "30": "UAV",             "31": "AWACS/AEW",       "32": "refuelling",
-    "33": "medevac",         "34": "special ops",     "35": "mine countermeasures",
-    "36": "test/evaluation", "37": "reserved",
-}
 # AIS nav status values that indicate vessel distress — labels the track's own
 # CoT remarks text (_build_remarks below); see the module docstring note above
 # _EMERGENCY_SQUAWK for where the actual GeoChat broadcast now lives.
@@ -756,12 +741,7 @@ def _build_remarks_base(track: dict, cot_type: str) -> str:
         _r("DRONE COUNTRY",   track.get("uas_registration_country"), ident_l)
 
         # ── IFF / MODES ──
-        m1 = track.get("mode1")
-        if m1 is not None:
-            m1_str = str(m1)
-            label  = _MODE1_LABEL.get(m1_str.zfill(2))
-            iff_l.append("MODE 1 (NATO MIL ID): {}{}".format(
-                m1_str, " ({})".format(label) if label else ""))
+        _r("MODE 1 (NATO MIL ID)", track.get("mode1"), iff_l)        # what a code means is in the day's orders, not in a table
         _r("MODE 2 (military code)", track.get("mode2"), iff_l)
         _r("MODE 3 (squawk)", track.get("squawk"), iff_l)
         if track.get("squawk_not_extracted"):

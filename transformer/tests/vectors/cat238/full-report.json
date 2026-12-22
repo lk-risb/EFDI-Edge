@@ -1,0 +1,47 @@
+{
+  "input_hex": "ee0034f1f007095460000200002b056500000065000258180a00030002004a3e0002ffff0700030001000bc6050afe7f04abcdef",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "tod_s": 43200.0,
+        "record_type": "service_prediction_report",
+        "message_id": 43,
+        "iodsvd": 5,
+        "report_generated_unix_s": 1694498816,
+        "start_unix_s": 1694499416,
+        "time_intervals": 24,
+        "interval_length_s": 300,
+        "total_predictions": 3,
+        "predictions": [
+          {
+            "tile_id": 74,
+            "tile_count": 7,
+            "status": "unserviceable",
+            "offset_intervals": 0,
+            "duration_intervals": 2
+          },
+          {
+            "all_tiles": true,
+            "status": "unknown",
+            "offset_intervals": 0,
+            "duration_intervals": 3
+          },
+          {
+            "tile_id": 11,
+            "tile_count": 24,
+            "status": "unserviceable",
+            "offset_intervals": 5,
+            "duration_intervals": 10,
+            "min_alt_ft": -2000,
+            "max_alt_ft": 127000
+          }
+        ],
+        "special_purpose_hex": "abcdef"
+      }
+    }
+  ],
+  "source": "Independent: written by hand from the item descriptions and the UAP (table 3) of EUROCONTROL-SPEC-0149-27, edition 1.1, not by an encoder of this repository."
+}
