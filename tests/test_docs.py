@@ -338,15 +338,15 @@ def shape(text):
 
 
 def pairs(files):
-    """Twins: docs/NN-*.md by number, and X.md with X.lt.md."""
+    """Twins: docs/NN-*.md by number, and X.md with X-LT.md."""
     groups = {}
     for f in files:
         m = re.match(r"docs/(\d+)-[^/]*\.md$", f)
         if m:
             groups.setdefault(f"docs/{m[1]}", []).append(f)
-        elif f.endswith(".lt.md"):
+        elif f.endswith("-LT.md"):
             groups.setdefault(f[:-6], []).append(f)
-        elif f[:-3] + ".lt.md" in files:
+        elif f[:-3] + "-LT.md" in files:
             groups.setdefault(f[:-3], []).append(f)
     return groups
 

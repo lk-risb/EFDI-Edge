@@ -1,0 +1,32 @@
+{
+  "input_hex": "ed011dfffffffff0070901050202030400000064585841415a515a585858424200000000007b98c1007a98c1585858584d524c431940802880c80037fffd006402585841415858424200015180800002a300093036303020313830300648454c4c4f2040fffc8064016ddb06af9b08c8000ad8af0ad18003534654010102800180c1b20000fff80341424304564f4c4307313233342d3536d6ffb8034e41560019010e0302d6ffb8d7ffb9c01403573434044c3737350456414143024e4b4b46ffff0441414242434309ffffc0409b0c181e1964201e5001251880024c49524102841440001ff903f5015348016e202794016c250c5f0134b15a01a0898fbc795241000000000203f503e64d5347303030303103abcd0005574f524c44",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "message_type": "notamn",
+        "notam_number": 123,
+        "notam_year": 24,
+        "notam_series": "A",
+        "fir": "XXXX",
+        "notam_code": "QMRLC",
+        "lat_deg": 55.0,
+        "lon_deg": -3.0,
+        "radius_km": 18.52,
+        "locations": [
+          "XXAA",
+          "XXBB"
+        ],
+        "start_unix_s": 1577923200,
+        "end_unix_s": 1578009600,
+        "text": "HELLO WORLD",
+        "lower_ft": -100,
+        "upper_ft": 2500,
+        "message_id": "MSG00001"
+      }
+    }
+  ],
+  "source": "Independent: written by hand from the item descriptions and the UAP (table 3) of EUROCONTROL-SPEC-0149-32, edition 1.2, not by an encoder of this repository."
+}

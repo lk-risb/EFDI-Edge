@@ -130,9 +130,12 @@ def test_cot_type_for_gives_type_and_lifetime():
 
 # --- every key a publisher can build reaches both tables, once ---
 
-# No position: nothing to put on a map.
+# Messages: nothing to put on a map.
 POSITIONLESS = {"air/s/fpps/civ/miniplan": "CAT-032 flight plan", "air/s/madap/civ/flightplan": "CAT-150 flight plan",
-                "land/s/radar/neutral/video": "CAT-240 radar video"}
+                "land/s/radar/neutral/video": "CAT-240 radar video", "land/s/sdps/neutral/message": "CAT-061 session control",
+                "air/s/madap/neutral/message": "CAT-151 to 153 plan server", "land/s/rap/neutral/message": "CAT-204 orders",
+                "air/s/aeronautical/neutral/message": "CAT-237 NOTAM", "land/s/surveillance/neutral/prediction": "CAT-238 predictions",
+                "land/s/runway/neutral/debris": "CAT-239 debris alert", "land/s/station_control/neutral/message": "CAT-253 station control"}
 SIDES = ("friendly", "hostile", "neutral", "unknown")
 
 

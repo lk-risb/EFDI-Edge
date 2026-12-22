@@ -1,0 +1,35 @@
+{
+  "input_hex": "cc003693df0108070908494c02000007e5b70d300010000000e000000030028008400009c4000302000003e8c04a1b2c0420f1cb3820",
+  "origin": "vector",
+  "expect": [
+    {
+      "record": {
+        "sac": 7,
+        "sic": 9,
+        "uid": "LINK16-TN-135763",
+        "nato_track_num": "AB123",
+        "track_num": 135763,
+        "object_status": "cyclic_update",
+        "tod_s": 43200.0,
+        "lat_deg": 45.0,
+        "lon_deg": -90.0,
+        "alt_m": 1000,
+        "speed_ms": 250.0,
+        "heading_deg": 90.0,
+        "vertical_rate_ms": -5.0,
+        "identity": "friend",
+        "affiliation": "friendly",
+        "environment": "air",
+        "icao24": "4a1b2c",
+        "callsign": "ABC123"
+      },
+      "hints": {
+        "event": "track",
+        "domain": "air",
+        "affil": "friendly",
+        "entity": "aircraft"
+      }
+    }
+  ],
+  "source": "Independent: written by hand from the item descriptions and the UAP of the CAT-204 specification, edition 1.0 (V1.0/02.04.2012), not by an encoder of this repository."
+}

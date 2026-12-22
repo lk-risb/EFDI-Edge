@@ -104,3 +104,81 @@ def test_a_repos_own_release_test_sh_replaces_the_default_checks(repo, body, mar
         assert result.returncode == 0 and tags == "v0.1.0", result.stderr
     else:
         assert result.returncode == 1 and marker in result.stderr and not tags, result.stderr
+
+
+# --- the transformer is a submodule: a release takes its newest signed version along, when the tests pass with it ---
+
+FILE_PROTOCOL = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"}
+
+
+def git(cwd, *argv):
+    done = run(cwd, "git", *argv, **FILE_PROTOCOL)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def linked(repo, tmp_path):
+    """`repo` with transformer/ linked to v0.1.0; `linked.publish(tag)` makes a newer version there."""
+    source = tmp_path / "transformer"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    for key in ("user.name", "user.email", "gpg.format", "user.signingkey"):
+        git(source, "config", key, git(repo, "config", key))
+
+    def publish(tag, *how):
+        (source / "version").write_text(tag)
+        git(source, "add", "-A")
+        git(source, "commit", "-q", "-m", tag)
+        git(source, "tag", *(how or ("-s", "-m", tag)), tag)
+
+    publish("v0.1.0")
+    git(repo, "submodule", "add", "-q", str(source), "transformer")
+    git(repo, "commit", "-q", "-m", "link")
+    git(repo, "push", "-q", "origin", "main")
+    repo_ = type("Linked", (), {"path": repo, "publish": staticmethod(publish), "version": staticmethod(lambda: (repo / "transformer/version").read_text()),
+                                "log": staticmethod(lambda: git(repo, "log", "-1", "--format=%s")), "clean": staticmethod(lambda: git(repo, "status", "--porcelain") == "")})
+    return repo_
+
+
+def release(linked, *argv, **env):
+    return run(linked.path, "bash", "tools/release.sh", *argv, **{**FILE_PROTOCOL, **env})
+
+
+def test_a_release_takes_the_newest_signed_transformer_along(linked):
+    linked.publish("v0.9.0")
+    linked.publish("v0.10.0")                                 # newer than v0.9.0, though not by spelling
+    done = release(linked, "--yes", RELEASE_TEST_CMD="grep -q v0.10.0 transformer/version")        # the tests see the new one
+    assert done.returncode == 0, done.stderr
+    assert linked.version() == "v0.10.0" and linked.log() == "Transformer v0.10.0" and linked.clean()
+    assert git(linked.path, "rev-parse", "v0.1.0^{commit}") == git(linked.path, "rev-parse", "origin/main")
+
+
+def test_nothing_newer_moves_nothing(linked):
+    done = release(linked, "--yes")
+    assert done.returncode == 0 and linked.log() == "link", done.stderr
+
+
+@pytest.mark.parametrize("argv,env", [(("--yes",), {"RELEASE_TEST_CMD": "false"}), (("--dry-run",), {}), ((), {})])
+def test_failed_checks_a_dry_run_and_a_no_leave_the_link_where_it_was(linked, argv, env):
+    linked.publish("v0.2.0")
+    done = release(linked, *argv, **env)
+    assert linked.version() == "v0.1.0" and linked.log() == "link" and linked.clean(), done.stdout + done.stderr
+    assert not git(linked.path, "tag")
+
+
+def test_a_version_not_signed_by_the_release_key_is_refused(linked, tmp_path):
+    linked.publish("v0.2.0", "-a", "-m", "unsigned")
+    done = release(linked, "--yes")
+    assert done.returncode == 1 and "v0.2.0" in done.stderr and "signed" in done.stderr
+    assert linked.version() == "v0.1.0" and linked.clean() and not git(linked.path, "tag")
+
+
+def test_a_link_past_the_newest_version_is_refused(linked):
+    """Else the release would take the transformer back to older code."""
+    sub = linked.path / "transformer"
+    (sub / "version").write_text("unreleased")
+    git(sub, "-c", "user.name=t", "-c", "user.email=me@x", "commit", "-qam", "work")
+    git(linked.path, "commit", "-qam", "newer link")
+    done = release(linked, "--yes")
+    assert done.returncode == 1 and "release the transformer first" in done.stderr and linked.version() == "unreleased"

@@ -7,7 +7,8 @@
 # it exists. The tests are this repo's own tools/release-test.sh when that is executable, else the default below (pytest); RELEASE_TEST_CMD
 # overrides both. Then: next version from the last v* tag (patch by default; v0.1.0 when there is none),
 # a signed tag (git tag -s), the tag verified against the allowed-signers line made from your public key, and one push of main plus the tag
-# (RELEASE_REMOTE, default origin). It prints the allowed_signers line every gateway and edge needs once.
+# (RELEASE_REMOTE, default origin). Where transformer/ is a submodule, its newest version signed with the same key is taken along: the checks run
+# with it, and the link moves only when they pass and you agree. It prints the allowed_signers line every gateway and edge needs once.
 #
 # One-time setup (SSH signing):  ssh-keygen -t ed25519 -f ~/.ssh/efdi_release -C you@example
 #                                git config --global gpg.format ssh; git config --global user.signingkey ~/.ssh/efdi_release.pub
@@ -45,6 +46,34 @@ case "$pub" in
   *) if [ -f "$pub.pub" ]; then pub="$pub.pub"; else die "give user.signingkey as the .pub file"; fi ;;
 esac
 
+line="$(git config user.email || echo release@efdi) namespaces=\"git\" $(cut -d' ' -f1,2 "$pub")"
+signers="$(mktemp)" pg="" linked=""
+printf '%s\n' "$line" > "$signers"
+signed() { git -C "$1" -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$2" >/dev/null 2>&1; }
+cleanup() {
+    rm -f "$signers"
+    [ -z "$pg" ] || docker rm -f "$pg" >/dev/null 2>&1 || true
+    [ -z "$linked" ] || { git reset -q -- transformer && git -C transformer checkout -q "$linked"; }      # the link was moved, but no release came of it
+}
+trap cleanup EXIT
+
+newest=""
+if [ "$(git config -f .gitmodules submodule.transformer.path 2>/dev/null || true)" = transformer ]; then
+    { git submodule update -q --init transformer && git -C transformer fetch -q --tags origin; } || die "cannot fetch the transformer"
+    newest="$(git -C transformer tag --list --sort=-v:refname | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+    [ -n "$newest" ] || die "the transformer has no version: release the transformer first"
+    signed transformer "$newest" || die "transformer $newest is not signed with your release key"
+    git -C transformer merge-base --is-ancestor HEAD "$newest" || die "transformer/ is newer than its last version $newest: release the transformer first"
+    if [ "$(git -C transformer rev-parse HEAD)" = "$(git -C transformer rev-parse "$newest^{commit}")" ]; then
+        newest=""
+    else
+        linked="$(git -C transformer rev-parse HEAD)"
+        git -C transformer checkout -q "$newest"
+        git add transformer
+        echo "release: transformer/ -> $newest, if the checks pass with it"
+    fi
+fi
+
 echo "release: running the checks..."
 out="$(mktemp)"
 if [ -n "${RELEASE_TEST_CMD:-}" ]; then
@@ -57,7 +86,6 @@ else
     py=python3; [ -x compose/zenoh-admin/.venv/bin/python ] && py=compose/zenoh-admin/.venv/bin/python
     # The opt-in end-to-end tests (real routers in docker) run for a release; a skipped test is not a pass, so any skip refuses the tag (no switch).
     # The admin-database test needs a disposable PostgreSQL: start one in docker for the run (port and credentials are throwaway) and remove it after.
-    pg=""
     if [ -f tests/test_admin_db.py ] && command -v docker >/dev/null 2>&1; then
         pg="efdi-release-pg-$$"
         if docker run -d --rm --name "$pg" -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=admin -p 127.0.0.1:15434:5432 postgres:18@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280 >/dev/null 2>&1; then
@@ -65,7 +93,6 @@ else
             export EFDI_TEST_POSTGRES=1 ZENOH_ADMIN_DB_USER=test ZENOH_ADMIN_DB_PASSWORD=test ZENOH_ADMIN_DB_ADDRESS=127.0.0.1:15434
         else pg=""; fi
     fi
-    trap '[ -z "${pg:-}" ] || docker rm -f "$pg" >/dev/null 2>&1' EXIT
     # --color=no: a host that forces colour (PY_COLORS/FORCE_COLOR) put codes before SKIPPED, the grep below found nothing, and with
     # pipefail the script ended right there with no message (seen on the gateway, 2026-11-30). The `|| true` keeps the listing from
     # deciding the exit in any case.
@@ -84,19 +111,20 @@ else
     case "$bump" in major) next="v$((major + 1)).0.0" ;; minor) next="v${major}.$((minor + 1)).0" ;; *) next="v${major}.${minor}.$((patch + 1))" ;; esac
 fi
 git rev-parse -q --verify "refs/tags/$next" >/dev/null && die "tag $next already exists"
-line="$(git config user.email || echo release@efdi) namespaces=\"git\" $(cut -d' ' -f1,2 "$pub")"
 
-echo "release: $(git rev-parse --short HEAD) -> $next (last: ${last:-none})"
+echo "release: $(git rev-parse --short HEAD) -> $next (last: ${last:-none})${newest:+, with transformer $newest}"
 [ "$dry" = 1 ] && { echo "release: dry run, nothing tagged or pushed"; exit 0; }
 if [ "$yes" != 1 ]; then
     read -r -p "Sign $next and push main and the tag to $remote? [y/N] " answer
     [ "$answer" = y ] || die "cancelled"
 fi
 
+if [ -n "$newest" ]; then
+    git commit -q -m "Transformer $newest" -- transformer
+    linked=""
+fi
 git tag -s "$next" -m "$next"
-signers="$(mktemp)"; trap 'rm -f "$signers"; [ -z "${pg:-}" ] || docker rm -f "$pg" >/dev/null 2>&1' EXIT
-printf '%s\n' "$line" > "$signers"
-git -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$next" >/dev/null 2>&1 || { git tag -d "$next" >/dev/null; die "the new tag does not verify against your key; tag removed"; }
+signed . "$next" || { git tag -d "$next" >/dev/null; die "the new tag does not verify against your key; tag removed"; }
 git push "$remote" main "$next"
 echo "release: $next signed and pushed."
 [ ! -x tools/schema-baseline.py ] || echo "next: run tools/schema-baseline.py and commit tests/fixtures/schema-baseline.json (the schema the next upgrade starts from)."
