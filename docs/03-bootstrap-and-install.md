@@ -1,0 +1,109 @@
+# 03 — Install
+
+This page is for a Linux machine with `apt` or `dnf` and `bash`. For a router OS such as Teltonika RutOS, see [05](05-edge-hardware.md). The full checklist is [06](06-standing-up-an-edge-router.md).
+
+## Before you start
+
+| Need | Notes |
+|---|---|
+| Debian 13 | RHEL, Rocky and Alma are best effort |
+| NetBird setup key and management URL | the installer joins the mesh |
+| Gateway WebUI URL | for example `https://gateway.example.org` |
+| Zenoh endpoint | for example `tls/gateway1.example.org:7447` |
+| Router name | ends in `-edge`, for example `site-a-edge` |
+| Certificate | a one-time step-ca token, an enrollment token, or certificate files |
+
+## Run
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lk-risb/EFDI-Edge/main/scripts/install.sh | bash
+```
+
+The first run clones to `/edge` (`INSTALL_DIR` changes it). Run it again after any failure; it keeps earlier answers as defaults.
+
+The installer:
+
+1. Updates the OS, then turns on unattended security upgrades (`EFDI_OS_AUTO_SECURITY=0` skips this). If it asks for a reboot, reboot and run it again.
+2. Installs Python 3.10+, OpenSSL, Docker Engine and Compose from Docker's repository. After a new Docker install, log in again and re-run.
+3. Joins NetBird if needed (`scripts/_netbird.sh`). It asks for the peer name and the setup key, and checks the result. It stops if the machine already has another NetBird identity.
+4. Asks for `POD_STATE_DIR` (default `~/efdi-edge-state`).
+5. Asks for the gateway URL, router name, endpoint, namespace prefix (default `EFDI`), UDP listen address and sensor network.
+6. Gets the certificate.
+7. Writes the router config, `compose/.env` and the control token, then starts the services.
+
+The router image is `efdi-zenoh-router:1.10.2-pq-crl-acl` (`compose/zenoh-router/`, zenohd 1.10.2 with X25519MLKEM768 and X25519 fallback). It runs as 10001:10001.
+
+On a systemd host the installer enables `efdi-edge.service`, which runs `start.sh --restore` at boot.
+
+## Certificates
+
+| Way | How |
+|---|---|
+| step-ca (default) | Answer `1`. Give the CA URL, root fingerprint and token. `cert-renewer` renews it |
+| Gateway enrollment | Answer `2`. Give the enrollment token. Keys are made on the router; only CSRs leave it |
+| Files | Put `<name>-cert.pem`, `<name>-key.pem`, `efdi-ca-root.pem` in `<POD_STATE_DIR>/certs/efdi/` before you install. Not renewed without a step-ca URL |
+
+The holder of the CA provisioner password makes a token with the `step` CLI:
+
+```bash
+scripts/pki/new-token.sh https://ca.example.org:9000 <root-fingerprint> site-a-edge
+```
+
+The token works once, for a few minutes, for that name. `EFDI_STEP_EXTRA_SANS=192.0.2.5,router.example.org` adds names. To request the certificate without the installer:
+
+```bash
+EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> site-a-edge ~/efdi-edge-state/certs/efdi
+```
+
+`cert-renewer` renews 8 hours before expiry and restarts the router. Check `<POD_STATE_DIR>/logs/cert-renewer.log`. An expired certificate needs a new token.
+
+## Firewall
+
+Debian has no firewall by default. `bootstrap.sh` sets one. After `install.sh`, allow only: 22/tcp from administrators, 50000/udp from sensors, 7447/tcp from other edge routers (mesh).
+
+## CRL check
+
+The router can refuse a revoked certificate. Set the mirrors in `compose/.env`, then run `scripts/update.sh`:
+
+```
+EFDI_CRL_MIRRORS="http://pki.example.org http://192.0.2.80"
+```
+
+- `scripts/install-crl-fetch.sh` installs the hourly `efdi-crl-fetch.timer`. It writes `<POD_STATE_DIR>/zenoh/tls/crl.pem`, checked against `ca-root.pem` (`EFDI_CRL_ROOT`, `EFDI_CRL_CAS`).
+- The router config gets `revocation_list` only while that file exists and is not empty.
+- Empty `EFDI_CRL_MIRRORS` means no check. A native router (pod) has no CRL check.
+
+`scripts/install-journald-cap.sh` limits the system journal (`EFDI_JOURNAL_MAX`, `EFDI_JOURNAL_RUNTIME_MAX`, `EFDI_JOURNAL_KEEP`; `--print` shows the file).
+
+## Unattended install
+
+`EFDI_INSTALL_UNATTENDED=1` reads every answer from the environment variable with the same name, or the default. A missing required value stops the install.
+
+| Variable | Value |
+|---|---|
+| `EFDI_INSTALL_ACTION` | `reconfigure` or `cancel` for an existing install |
+| `EFDI_INSTALL_CONNECT` | `yes` or `no` (join NetBird) |
+| `EFDI_INSTALL_YES` | `1` accepts the final question |
+| `NETBIRD_PEER_NAME`, `NETBIRD_SETUP_KEY`, `NETBIRD_MGMT_URL` | NetBird join |
+| `EFDI_REPO_URL` | repository for the first clone |
+
+Pass secrets at run time; do not store them. For many routers, use [Ansible](../ansible/README.md).
+
+## One enrollment code (`bootstrap.sh`)
+
+This makes a fresh Debian machine an edge with one code. You need a JWK provisioner `edge-enroll` on the CA, limited to `*-edge`, and a NetBird API token that can make setup keys.
+
+1. Central, where `step` and the NetBird API work:
+   ```bash
+   scripts/pki/make-enroll-code.sh site-a-edge https://netbird.example.org EDGE https://ca.example.org:9000 <root-fingerprint> > code.txt
+   ```
+   It asks for the provisioner password and the API token (or reads `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). The code holds a single-use NetBird key and step-ca token, valid 24 h (`EFDI_ENROLL_TTL`).
+2. On the device: `sudo scripts/bootstrap.sh code.txt` (`--check` shows the plan only).
+
+It sets an nftables firewall (inbound deny; 22/tcp and 50000/udp from private ranges and NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` adds one SSH range), joins NetBird, puts the certificate in `/etc/efdi/identity`, and checks itself. `EFDI_BOOTSTRAP_INSTALL=1` also runs `install.sh`.
+
+## Dependencies
+
+`compose/requirements.lock` pins versions and SHA-256 hashes. Scripts install with `--require-hashes`. After editing requirements, run `tools/relock.sh` and commit; `tests/test_lock_fresh.py` checks this.
+
+Problems: [04](04-troubleshooting.md).
