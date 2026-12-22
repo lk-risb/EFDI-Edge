@@ -4,7 +4,7 @@
 
 **A small Zenoh router for a box connected to sensors, controlled from a gateway.**
 
-[![License](https://img.shields.io/badge/License-Apache--2.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/License-EUPL--1.2-blue)](LICENSE)
 
 </div>
 
@@ -64,4 +64,4 @@ tail -f <POD_STATE_DIR>/logs/<service>.log
 
 ## License
 
-Apache-2.0. See [`LICENSE`](LICENSE).
+EUPL-1.2. See [`LICENSE`](LICENSE).

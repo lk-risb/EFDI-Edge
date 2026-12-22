@@ -19,7 +19,7 @@ shellcheck <changed scripts>
 
 After a change to a requirements file, run `tools/relock.sh` (needs `uv`) and commit `compose/requirements.lock`.
 
-Open a pull request against `main`. Contributions are under Apache-2.0.
+Open a pull request against `main`. Contributions are under the EUPL-1.2.
 
 ## Releases
 
