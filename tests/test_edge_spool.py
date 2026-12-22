@@ -121,12 +121,12 @@ def test_spool_is_default_deny_for_radar_and_unknown_content():
 def test_only_clean_json_track_views_are_spooled():
     import json as _json
     import edge_udp_ingress_bridge as b
-    root = "LTU/SP/SP-C-edge"
+    root = "XX/UNIT/SP-C-edge"
     good = _json.dumps({"uid": "t1", "lat_deg": 54.1, "lon_deg": 24.2, "speed_ms": 200, "heading_deg": 90}).encode()
     ok = lambda key, payload=good: b.track_spoolable(key, payload, root)
     assert ok(root + "/air/asterix/unknown/aircraft/a/1/tracks/v1")
     # not under this root, not a track view, a typed/raw view, a control or admin key, empty or oversized or not an object
-    assert not ok("LTU/SP/other/air/x/y/z/1/tracks/v1")
+    assert not ok("XX/UNIT/other/air/x/y/z/1/tracks/v1")
     assert not ok(root + "/air/x/y/z/1/status")
     for view in ("sapient", "proto", "raw"):
         assert not ok(root + "/air/x/y/z/1/{}/tracks/v1".format(view)), view

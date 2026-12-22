@@ -31,6 +31,7 @@
         }
       },
       "output": "{root}/air/stanag_4586/telemetry/civ/aircraft",
+      "kind": "telemetry",
       "message": "protocols.vendors.random.proto.stanag_pb2:Stanag4586Track"
     },
     {

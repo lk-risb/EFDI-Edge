@@ -4,8 +4,8 @@ vault_netbird_setup_key: "<NetBird setup key>"
 # Used ONLY for the first checkout of the repository at bring-up. Later updates fetch the credential from the gateway (WebUI: Fleet, Deploy credentials); nothing is stored on the router.
 vault_forgejo_user: "<Forgejo user name>"
 vault_forgejo_token: "<read-only Forgejo token>"
-# One-time step-ca tokens per router name, made on ca1 by the provisioner-password holder with scripts/pki/make-fleet-tokens.sh
+# One-time step-ca tokens per router name, made by the provisioner-password holder with scripts/pki/make-fleet-tokens.sh
 # (valid about 5 minutes, usable once: make them for one batch right before the run).
 vault_step_tokens:
-  site-a-01-edge: "<token>"
-  site-a-02-edge: "<token>"
+  SITE-A-01-edge: "<token>"
+  SITE-A-02-edge: "<token>"

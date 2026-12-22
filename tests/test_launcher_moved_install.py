@@ -1,5 +1,5 @@
 """After the install folder moved (old path kept as a symlink), start.sh must still recognise a service started through the old
-path and stop.sh must still stop it (copied from EFDI-Gateway tests/test_launcher_orphans.py, 2026-12-10)."""
+path and stop.sh must still stop it (copied from EFDI-Gateway tests/test_launcher_orphans.py)."""
 import os
 import re
 import shutil
@@ -51,7 +51,7 @@ def _bash_functions(text, *names):
 
 
 def _moved_install(tmp_path):
-    """The install folder moved and the old path is a symlink to the new one (gateway4, 2026-12-10)."""
+    """The install folder moved and the old path is a symlink to the new one."""
     real = tmp_path / "gateway"
     (real / "compose/bridges").mkdir(parents=True)
     (real / "scripts").mkdir()
@@ -99,7 +99,7 @@ def _spawn_route(old):
 
 
 def test_start_sh_recognises_a_transformer_route_through_the_old_install_path(tmp_path):
-    # 2026-12-10: canonicalising the whole path sent compose/../transformer outside compose/ and the venv python3 to
+    # Canonicalising the whole path sent compose/../transformer outside compose/ and the venv python3 to
     # /usr/bin, so the 15 routes looked foreign: stop.sh left them running and start.sh started second copies.
     real, old = _moved_install(tmp_path)
     functions = _bash_functions((ROOT / "scripts/start.sh").read_text(), "_canon", "is_bridge_pid")

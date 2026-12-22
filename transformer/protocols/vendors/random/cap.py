@@ -61,11 +61,12 @@ def _point(value: str) -> tuple[float, float] | None:
 def _geometry(area) -> tuple[dict | None, tuple[float, float] | None]:
     polygons: list[list[list[float]]] = []
     circles: list[dict] = []
+    spots: list[tuple[float, float]] = []
     for child in area.iter():
         local = child.tag.split("}")[-1]
         text = (child.text or "").strip()
         if local == "polygon" and text:
-            points = [_point(p) for p in text.split(" ")]
+            points = [_point(p) for p in text.split()]            # any white space: a long polygon is often wrapped
             points = [p for p in points if p]
             if len(points) >= 3:
                 ring = [[lon, lat] for lat, lon in points]
@@ -79,7 +80,9 @@ def _geometry(area) -> tuple[dict | None, tuple[float, float] | None]:
                 radius_km = float(parts[1]) if len(parts) > 1 else 0.0
             except ValueError:
                 radius_km = 0.0
-            if point and math.isfinite(radius_km) and radius_km > 0:
+            if point and radius_km == 0:
+                spots.append(point)                 # a circle without a size is a place
+            elif point and math.isfinite(radius_km) and radius_km > 0:
                 circles.append({"type": "Circle", "center": [point[1], point[0]],
                                 "radius_km": min(radius_km, 1000.0)})
     if polygons:
@@ -92,10 +95,7 @@ def _geometry(area) -> tuple[dict | None, tuple[float, float] | None]:
         circle = circles[0]
         lon, lat = circle["center"]
         return circle, (lat, lon)
-    description = _text(area, "areaDesc")
-    match = re.search(r"(-?\d+(?:\.\d+)?)[, ]+(-?\d+(?:\.\d+)?)", description)
-    point = _point(match.group(0).replace(" ", ",")) if match else None
-    return None, point
+    return None, spots[0] if spots else None       # never read out of the area's description: "Road sectors 12 14" is not a position
 
 
 def parse_cap(xml: bytes, now: float | None = None) -> list[dict]:
@@ -108,6 +108,7 @@ def parse_cap(xml: bytes, now: float | None = None) -> list[dict]:
     now = time.time() if now is None else float(now)
     identifier = _text(root, "identifier") or "cap-" + str(int(now))
     status = (_text(root, "status") or "actual").lower()
+    live = status == "actual" and (_text(root, "msgType") or "alert").lower() in ("alert", "update")      # not a test, an exercise or a cancellation
     sent = _timestamp(_text(root, "sent")) or now
     records: list[dict] = []
     infos = [element for element in root.iter()
@@ -144,7 +145,7 @@ def parse_cap(xml: bytes, now: float | None = None) -> list[dict]:
                 "cap_sent": sent,
                 "cap_effective": effective,
                 "cap_expires": expires,
-                "cap_active": effective <= now and (expires is None or now <= expires),
+                "cap_active": live and effective <= now and (expires is None or now <= expires),
             }
             if geometry:
                 record["geometry"] = geometry
@@ -208,13 +209,54 @@ def build_cap(records: list[dict], sender: str = "efdi", now: float | None = Non
             elif geometry.get("type") == "Circle":
                 lon, lat = geometry["center"]
                 StdET.SubElement(area, "{%s}circle" % _NS).text = "{:.6f},{:.6f} {}".format(lat, lon, geometry["radius_km"])
+            else:
+                StdET.SubElement(area, "{%s}circle" % _NS).text = "{:.6f},{:.6f} 0".format(record["lat_deg"], record["lon_deg"])
         alerts.append(alert)
     return [StdET.tostring(alert, encoding="utf-8") for alert in alerts]
 
 
+def _replaced(data: bytes) -> list[str]:
+    """The identifiers of the earlier alerts this one replaces or cancels: <references> holds "sender,identifier,sent" triples."""
+    try:
+        root = ET.fromstring(data) if len(data) <= MAX_XML else None
+    except (ET.ParseError, ValueError):
+        return []
+    if root is None or (_text(root, "msgType") or "").lower() not in ("update", "cancel") or (_text(root, "status") or "actual").lower() != "actual":
+        return []
+    return [item.split(",")[1] for item in _text(root, "references").split() if item.count(",") >= 2]
+
+
+class Decoder:
+    """CAP 1.2 XML -> [(record, hints)]. Remembers what each alert drew, so that an Update or a Cancel, which has a new identifier, takes the old
+    alert away. No keys, no session: the route file beside this protocol decides where the result goes (and whether inactive alerts pass)."""
+
+    def __init__(self, options: dict | None = None) -> None:
+        self.drawn: dict = {}                       # identifier -> the records' id, place and kind
+
+    def decode(self, data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
+        records = parse_cap(data)
+        out = []
+        for identifier in _replaced(data):
+            for old in self.drawn.pop(identifier[:160], ()):
+                out.append((dict(old, _ts=time.time(), _src="cap", _delete=True, cap_active=True), {}))
+        for record in records:
+            if record["cap_active"]:
+                kept = {key: record[key] for key in ("uid", "lat_deg", "lon_deg", "source_kind")}
+                have = self.drawn.setdefault(record["cap_identifier"], [])
+                if kept not in have:
+                    have.append(kept)
+        while len(self.drawn) > 5000:
+            del self.drawn[next(iter(self.drawn))]
+        return out + [(record, {}) for record in records]
+
+
+def new_decoder(options: dict | None = None) -> Decoder:
+    return Decoder(options)
+
+
 def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
-    """CAP 1.2 XML -> [(record, hints)]. No keys, no session: the route file beside this protocol decides where the result goes (and whether inactive alerts pass)."""
-    return [(record, {}) for record in parse_cap(data)]
+    """One document on its own (no memory of earlier alerts)."""
+    return Decoder().decode(data, origin)
 
 
 encode = build_cap         # the encoder of this protocol sits in the same file

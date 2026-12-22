@@ -1,6 +1,6 @@
 # Stand up (or re-run on) edge routers: system, NetBird, Docker, certificate, EFDI-Edge. Idempotent: running it again changes nothing that is already right.
 #   ansible-playbook playbooks/edge.yml --ask-vault-pass            all routers, efdi_batch at a time
-#   ansible-playbook playbooks/edge.yml --limit site-a-01-edge   one router
+#   ansible-playbook playbooks/edge.yml --limit SITE-A-01-edge   one router
 #   ansible-playbook playbooks/edge.yml --check --diff               what it would change
 - name: Stand up edge routers
   hosts: edges

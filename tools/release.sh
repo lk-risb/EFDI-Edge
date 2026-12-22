@@ -3,8 +3,9 @@
 #
 #   tools/release.sh [major|minor|patch] [--yes] [--dry-run]
 #
-# Checks first: clean tree, on main, up to date with the remote, a signing key is configured, the tests pass (RELEASE_TEST_CMD overrides the
-# default), tools/check-shared.sh passes when it exists. Then: next version from the last v* tag (patch by default; v0.1.0 when there is none),
+# Checks first: clean tree, on main, up to date with the remote, a signing key is configured, the tests pass, tools/check-shared.sh passes when
+# it exists. The tests are this repo's own tools/release-test.sh when that is executable, else the default below (pytest); RELEASE_TEST_CMD
+# overrides both. Then: next version from the last v* tag (patch by default; v0.1.0 when there is none),
 # a signed tag (git tag -s), the tag verified against the allowed-signers line made from your public key, and one push of main plus the tag
 # (RELEASE_REMOTE, default origin). It prints the allowed_signers line every gateway and edge needs once.
 #
@@ -48,6 +49,10 @@ echo "release: running the checks..."
 out="$(mktemp)"
 if [ -n "${RELEASE_TEST_CMD:-}" ]; then
     bash -c "$RELEASE_TEST_CMD" >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed"; }
+elif [ -x tools/release-test.sh ]; then
+    # A repo's own checks. Any "skipped" refuses the tag here too: they run tools other than pytest, so the word alone is enough.
+    tools/release-test.sh >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
+    if grep -qiw skipped "$out"; then { grep -iw skipped "$out" || true; } | head -n 15 >&2; rm -f "$out"; die "checks were skipped: a skipped test is not a pass (reasons above)"; fi
 else
     py=python3; [ -x compose/zenoh-admin/.venv/bin/python ] && py=compose/zenoh-admin/.venv/bin/python
     # The opt-in end-to-end tests (real routers in docker) run for a release; a skipped test is not a pass, so any skip refuses the tag (no switch).
@@ -55,7 +60,7 @@ else
     pg=""
     if [ -f tests/test_admin_db.py ] && command -v docker >/dev/null 2>&1; then
         pg="efdi-release-pg-$$"
-        if docker run -d --rm --name "$pg" -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=admin -p 127.0.0.1:15434:5432 postgres:16-alpine >/dev/null 2>&1; then
+        if docker run -d --rm --name "$pg" -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=admin -p 127.0.0.1:15434:5432 postgres:18@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280 >/dev/null 2>&1; then
             for _ in $(seq 1 30); do docker exec "$pg" pg_isready -U test -d admin >/dev/null 2>&1 && break; sleep 1; done
             export EFDI_TEST_POSTGRES=1 ZENOH_ADMIN_DB_USER=test ZENOH_ADMIN_DB_PASSWORD=test ZENOH_ADMIN_DB_ADDRESS=127.0.0.1:15434
         else pg=""; fi
@@ -95,5 +100,5 @@ git -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$next" >/dev/null 2>&1 
 git push "$remote" main "$next"
 echo "release: $next signed and pushed."
 [ ! -x tools/schema-baseline.py ] || echo "next: run tools/schema-baseline.py and commit tests/fixtures/schema-baseline.json (the schema the next upgrade starts from)."
-echo "allowed_signers line (put it in \${POD_STATE_DIR}/allowed_signers on every gateway and edge, once):"
+echo "allowed_signers line (enter it once on a gateway's Fleet page, Release signers; the edge routers get it from there):"
 echo "$line"

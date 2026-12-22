@@ -103,6 +103,7 @@ class NvgFeedServer(ThreadingHTTPServer):
 
 class NvgFeedHandler(BaseHTTPRequestHandler):
     server: NvgFeedServer
+    timeout = 30                                     # a client that says nothing is dropped
     server_version = "NVG/1.0"
     sys_version = ""
 
@@ -167,7 +168,9 @@ class NvgSink:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(tls_cert, tls_key)
-            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+            # The handshake runs in each client's own thread (its first read), under the handler's timeout: here it would run in the accept loop,
+            # and one silent client would stop the feed for everyone.
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True, do_handshake_on_connect=False)
             scheme = "https"
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.5}, name="nvg-feed", daemon=True).start()
@@ -304,7 +307,10 @@ class NvgExportSource:
     def run(self) -> None:
         print("SitaWare NVG export: polling {} ({}) every {}s".format(self.name, self.host, self.poll_s), flush=True)
         while True:
-            status = self.poll_once()
+            try:
+                status = self.poll_once()
+            except Exception as exc:  # noqa: BLE001 — one object that cannot be handled must not end the import for good
+                status = {"ok": False, "error": "{} while handling the export".format(type(exc).__name__)}
             if not status["ok"]:
                 print("SitaWare NVG export {} ({}): {}".format(self.name, self.host, status["error"]), flush=True)
             elif self.verbose or status["sent"] or status["retracted"]:

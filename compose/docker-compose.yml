@@ -4,8 +4,7 @@
 # containerized. The control plane (admin-control, presence, supervisor,
 # cert-renewer) runs as native Python processes via ../start.sh; there is
 # no zenoh-admin WebUI here — this pod is configured and restarted remotely
-# by the central zenoh-gateway, over the same Zenoh control-plane
-# topics and the admin-control HTTP agent below.
+# by signed commands from the parent zenoh-gateway over Zenoh (edge-control).
 #
 # network_mode: host so each service binds the pod's mesh IP directly. No
 # netns sidecar, no NAT gymnastics — same convention as the parent EFDI repo.
@@ -15,12 +14,12 @@
 
 services:
   zenoh-router:
-    # zenoh 1.10.2-pq-crl: the one EFDI router image (Debian 13, zenohd 1.10.2 + patches/: hybrid PQ key exchange; storage_manager plugin
+    # zenoh 1.10.2-pq-crl-acl: the one EFDI router image (Debian 13, zenohd 1.10.2 + patches/: hybrid PQ key exchange; storage_manager plugin
     # built with it). compose/zenoh-router/Dockerfile is byte-identical to EFDI-Gateway compose/zenoh-router/ and EFDI-RouterIN/OUT
-    # docker/zenoh/. Registry copies: registry.example.org/efdi/efdi-zenoh-router:1.10.2-pq-crl, ghcr.io/lk-risb/efdi-zenoh-router:1.10.2-pq-crl
+    # docker/zenoh/. Registry copies: registry.example.org/efdi/efdi-zenoh-router:1.10.2-pq-crl-acl, ghcr.io/lk-risb/efdi-zenoh-router:1.10.2-pq-crl-acl
     # (set EFDI_ZENOH_ROUTER_TAG to one to pull instead of build).
     build: ./zenoh-router
-    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq-crl}
+    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq-crl-acl}
     container_name: efdi-edge-zenoh-router
     # uid 10001 with gid 10001: the router's files are group 10001 (scripts/update.sh, request-cert.sh).
     user: "10001:10001"
@@ -37,7 +36,7 @@ services:
     environment:
       - RUST_LOG=${ZENOH_LOG:-info}
     volumes:
-      # Rendered from examples/zenoh-router.json5.tmpl (or scripts/pki/*) by first-boot.sh.
+      # Rendered from examples/zenoh-router.json5.tmpl (or scripts/pki/*) by scripts/install.sh.
       - ${POD_STATE_DIR:?set in .env}/zenoh/config.json5:/etc/zenoh/config.json5:ro
       - ${POD_STATE_DIR}/zenoh/tls:/etc/zenoh/tls:ro
       - ${POD_STATE_DIR}/zenoh/rocksdb:/var/lib/zenoh/rocksdb

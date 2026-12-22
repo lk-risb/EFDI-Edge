@@ -19,7 +19,7 @@ fi
 
 # <ca-url> is this node's CA; EFDI_STEP_CA_URLS (space separated) lists the other node CAs. They are tried in order: one that does
 # not answer is skipped, the first that answers renews, and its refusal (revoked) is final. Another node CA renews this certificate
-# when it has a provisioner of the same name (guide 2.6.4, 2.7.3; tested 2026-12-09). Same rule as EFDI-Gateway's copy.
+# when it has a provisioner of the same name. Same rule as EFDI-Gateway's copy.
 CA_URL=$1
 ROOT_CERT=$2
 shift 2
@@ -56,7 +56,7 @@ step_renew() {   # renew <url> <cert> <key>
 }
 
 renew_once() {
-    local changed=0 pair cert key before after renewed_cert="" url renewed_at
+    local rc=0 pair cert key before after url renewed_at pending=()
     for pair in "$@"; do
         cert=${pair%%:*}
         key=${pair#*:}
@@ -73,30 +73,35 @@ renew_once() {
                 echo "CA $url is not reachable, trying the next one" >&2
                 continue
             fi
-            step_renew "$url" "$cert" "$key" || return 1   # a refusal from a CA that answers is final
+            step_renew "$url" "$cert" "$key" || { rc=1; continue 2; }   # a refusal from a CA that answers is final; the other pairs still count
             renewed_at=$url
             break
         done
-        [[ -n "$renewed_at" ]] || { echo "no CA reachable for $cert" >&2; return 1; }
+        [[ -n "$renewed_at" ]] || { echo "no CA reachable for $cert" >&2; rc=1; continue; }
         after=$(sha256sum "$cert" | cut -d' ' -f1)
         chmod 644 "$cert"   # step writes 0600; the router (uid 10001 in the efdi-zenoh-router image) must still read the public certificate
         if [[ "$before" != "$after" ]]; then
-            changed=1
-            renewed_cert=$cert
+            : >"$cert.needs-restart" || pending+=("$cert")      # stays until the restart worked, also over a restart of this script
         fi
     done
-    if [[ "$changed" == "1" ]]; then
+    for pair in "$@"; do
+        cert=$(readlink -f "${pair%%:*}")
+        [[ -e "$cert.needs-restart" ]] && pending+=("$cert")
+    done
+    if [[ ${#pending[@]} -gt 0 ]]; then
         if [[ -n "${EFDI_STEP_RENEW_RUNTIME_CERT_PATH:-}" ]]; then
-            install -m 644 "$renewed_cert" "$EFDI_STEP_RENEW_RUNTIME_CERT_PATH"   # public; the router (uid 10001) reads it
+            install -m 644 "${pending[-1]}" "$EFDI_STEP_RENEW_RUNTIME_CERT_PATH" || return 1   # public; the router (uid 10001) reads it
         fi
         if [[ "$(zenoh_mode)" == native ]]; then
-            zenoh_restart >/dev/null
+            zenoh_restart >/dev/null || { echo "the router did not restart, trying again" >&2; return 1; }
         else
-        docker restart "${ZENOH_ROUTER_CONTAINER:-efdi-pod-zenoh-router}" >/dev/null
-        docker restart "${ZENOH_ADMIN_CONTAINER:-efdi-pod-zenoh-admin}" >/dev/null 2>&1 || true
+            docker restart "${ZENOH_ROUTER_CONTAINER:-efdi-pod-zenoh-router}" >/dev/null || { echo "the router did not restart, trying again" >&2; return 1; }
+            docker restart "${ZENOH_ADMIN_CONTAINER:-efdi-pod-zenoh-admin}" >/dev/null 2>&1 || true
         fi
+        rm -f "${pending[@]/%/.needs-restart}"
         echo "renewed transport identity and restarted certificate consumers"
     fi
+    return "$rc"
 }
 
 if [[ "$DAEMON" == "0" ]]; then

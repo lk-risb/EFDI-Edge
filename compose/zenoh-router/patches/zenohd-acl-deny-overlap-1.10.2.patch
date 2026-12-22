@@ -1,0 +1,33 @@
+diff --git a/zenoh/src/net/routing/interceptor/authorization.rs b/zenoh/src/net/routing/interceptor/authorization.rs
+index e64d56a..9d55fcf 100644
+--- a/zenoh/src/net/routing/interceptor/authorization.rs
++++ b/zenoh/src/net/routing/interceptor/authorization.rs
+@@ -601,12 +601,22 @@ impl PolicyEnforcer {
+         }
+         match policy_map.get(&subject) {
+             Some(single_policy) => {
+-                let deny_result = single_policy
+-                    .flow(flow)
+-                    .action(message)
+-                    .deny
+-                    .nodes_including(key_expr)
+-                    .any(|n| n.weight().is_some());
++                let deny = &single_policy.flow(flow).action(message).deny;
++                // EFDI patch: a message that carries data is delivered to every key its own key expression matches, so a deny
++                // applies as soon as the two overlap. Upstream denies only when the rule includes the whole key expression, and
++                // a put on `a/*/c` passed a deny on `a/b/**`. The same for a key without wildcards. Subscriptions, queries and
++                // queryables keep the upstream rule: they may be wider than what is denied, their data is checked on its own.
++                let deny_result = match message {
++                    AclMessage::Put
++                    | AclMessage::Delete
++                    | AclMessage::Reply
++                    | AclMessage::LivelinessToken => deny
++                        .intersecting_nodes(key_expr)
++                        .any(|n| n.weight().is_some()),
++                    _ => deny
++                        .nodes_including(key_expr)
++                        .any(|n| n.weight().is_some()),
++                };
+                 if deny_result {
+                     return Ok(Permission::Deny);
+                 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """direct.py: the transformer straight to the C2 systems, TAK Server and SitaWare HQ, with no Zenoh and no gateway in the path.
 
-    direct.py [ROUTE@SOURCE ...] --to tak,sitaware [--from tak,sitaware] [-v]
+    direct.py [ROUTE@SOURCE ...] --to tak,sitaware [--from tak,sitaware] [--merge] [-v]
 
 ROUTE@SOURCE runs a route from a socket: a source the route itself names (`sapient@tcp_listen`, `cat48@udp_listen`, configured by that
 route's own variables), or, for any route, `tcp_listen:PORT` / `udp_listen:PORT` (`generic_json@udp_listen:5500`), bound to DIRECT_BIND
@@ -12,7 +12,8 @@ datagram (or one read from a TCP connection) is one message, so send JSON over U
 --to names where every decoded record goes: `tak` (CoT to TAK Server) and/or `sitaware` (the NVG 2.0 feed SitaWare pulls).
 --from adds the C2 systems as sources: `tak` (TAK Server's stream, through the `cot` route) and/or `sitaware` (SitaWare's NVG export,
 through the `nvg` route), so TAK -> SitaWare and SitaWare -> TAK work without anything else. A record never goes back to the C2 system it
-came from. The settings (environment) are listed in README.md, "Direct to TAK and SitaWare".
+came from. --merge draws one marker for one object: two radars that see the same target, and radar with ADS-B by ICAO address or squawk
+(fusion/track_merge.py). The settings (environment) are listed in README.md, "Direct to TAK and SitaWare".
 
 Zenoh is never imported: the engine's sources and outputs are given a `c2.Fanout` in place of a session, and translator/fabric.py loads
 Zenoh only when a Zenoh helper is asked for.
@@ -26,7 +27,7 @@ import signal
 import threading
 
 from translator import engine
-from translator.c2 import IO, Fanout, without_raw_views
+from translator.c2 import IO, Fanout, Merged, without_raw_views
 
 ROOT = "direct"                                  # the topics are only used inside this process, to choose the CoT type and the SIDC
 GENERIC_SOURCES = ("tcp_listen", "udp_listen")
@@ -55,7 +56,7 @@ def make_sinks(names: list[str], verbose: bool) -> list:
     for name in names:
         if name == "tak":
             from translator.c2.tak import TakSink
-            port, tls = int(_env("TAK_PORT", "8089")), _true("TAK_TLS")
+            port, tls = int(_env("TAK_PORT", "8089")), _true("TAK_TLS", "1")
             _tak_tls(tls, _env("TAK_CA"))
             if not tls:
                 print("WARNING: sending CoT to TAK Server over plain TCP. Use TAK_TLS=1 with a client certificate on the streaming port (8089).",
@@ -100,6 +101,7 @@ def run(argv=None) -> None:
     parser.add_argument("routes", nargs="*", metavar="ROUTE@SOURCE")
     parser.add_argument("--to", required=True, help="tak,sitaware: where the records go")
     parser.add_argument("--from", dest="sources", default="", help="tak,sitaware: the C2 systems that are sources too")
+    parser.add_argument("--merge", action="store_true", help="one marker for one object seen by several sources")
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args(argv)
     sink_names = [name.strip() for name in args.to.split(",") if name.strip()]
@@ -115,19 +117,22 @@ def run(argv=None) -> None:
     if "sitaware" in c2_sources and not _env("SITAWARE_NVG_EXPORT_URL_FILE"):
         raise SystemExit("--from sitaware needs SITAWARE_NVG_EXPORT_URL_FILE (a file holding the export URL, chmod 600)")
     sinks = make_sinks(sink_names, args.verbose)
+    merge = Merged() if args.merge else None                            # one for all sources: that is what it compares
     workers = []
     for name, route, kind in planned:
         try:
-            workers.append(engine.TcpSource(Fanout(sinks, ROOT, verbose=args.verbose), name, route, ROOT, IO, kind).run)
-        except (ValueError, KeyError) as exc:                           # a route that refuses its options does not stop the others
+            source = engine.TcpSource(Fanout(sinks, ROOT, verbose=args.verbose, merge=merge), name, route, ROOT, IO, kind)
+            source.open()
+            workers.append(source.run)
+        except (ValueError, KeyError, OSError) as exc:                  # refused options or a port in use do not stop the others
             print("{}: not started: {}".format(name, exc), flush=True)
     if "tak" in c2_sources:
         from translator.c2.tak import TakSource
         port = int(_env("TAK_INGEST_PORT") or _env("TAK_PORT", "8089"))
-        tls = (_env("TAK_INGEST_TLS") or _env("TAK_TLS", "1")) == "1"
+        tls = _true("TAK_INGEST_TLS", _env("TAK_TLS", "1"))
         ca = _env("TAK_INGEST_CA") or _env("TAK_CA")
         _tak_tls(tls, ca)
-        workers.append(TakSource(without_raw_views(routes["cot"]), ROOT, Fanout(sinks, ROOT, ingress="tak_server", verbose=args.verbose), IO,
+        workers.append(TakSource(without_raw_views(routes["cot"]), ROOT, Fanout(sinks, ROOT, ingress="tak_server", verbose=args.verbose, merge=merge), IO,
                                  _hosts(port, "TAK_INGEST_HOST", "TAK_HOST", "TAK_HOST_FALLBACK"), tls=tls,
                                  cert=_env("TAK_INGEST_CERT") or _env("TAK_CERT") or None, key=_env("TAK_INGEST_KEY") or _env("TAK_KEY") or None,
                                  ca=ca or None, server_name=_env("TAK_TLS_SERVER_NAME") or None,
@@ -135,7 +140,7 @@ def run(argv=None) -> None:
     if "sitaware" in c2_sources:
         from translator.c2.sitaware import NvgExportSource, read_export_url
         path = _env("SITAWARE_NVG_EXPORT_URL_FILE")
-        workers.append(NvgExportSource(without_raw_views(routes["nvg"]), ROOT, Fanout(sinks, ROOT, verbose=args.verbose), IO,
+        workers.append(NvgExportSource(without_raw_views(routes["nvg"]), ROOT, Fanout(sinks, ROOT, verbose=args.verbose, merge=merge), IO,
                                        read_export_url(path), name=_env("SITAWARE_NVG_NAME", "sitaware"),
                                        poll_s=float(_env("SITAWARE_NVG_POLL_S", "10")), republish_s=float(_env("SITAWARE_NVG_REPUBLISH_S", "60")),
                                        ca_file=_env("SITAWARE_NVG_CA_FILE") or None, allow_http=_true("SITAWARE_NVG_ALLOW_INSECURE_HTTP"),
@@ -145,7 +150,7 @@ def run(argv=None) -> None:
 
     stop = threading.Event()
     for work in workers:
-        threading.Thread(target=work, daemon=True).start()
+        engine.worker(work, type(getattr(work, "__self__", work)).__name__)
 
     def on_signal(signum, _frame):
         print("shutting down on {}".format(signal.Signals(signum).name), flush=True)

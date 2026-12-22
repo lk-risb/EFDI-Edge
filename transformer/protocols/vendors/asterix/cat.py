@@ -2,6 +2,9 @@
 """EUROCONTROL ASTERIX codecs: CAT-001/002/004/007/008/009/010/011/015/016/
 017/018/019/020/021/023/025/032/034/048/062/063/065/150/205/240/247.
 
+Helpers that are the same in several categories are in common.py beside this file; one that differs stays in its
+category's section.
+
 Sections below are ordered by ascending CAT number for easy lookup — search
 for "# CAT-NNN" to jump to a category. Each edition-scoped decoder (and its
 encoder) stays isolated in its own prefix-namespaced section.
@@ -21,6 +24,12 @@ from __future__ import annotations
 import math
 import struct
 import time
+
+from protocols.vendors.asterix.common import (
+    CHARSET_6BIT, GATOAT, MODE_S_COM, RVSM, cartesian_to_wgs84, clamp, decode_bds10, decode_bds17, decode_bds30, decode_bds40,
+    decode_bds50, decode_bds60, decode_callsign, decode_fx_repetitive, encode_fspec, gillham_to_ft, parse_fspec, polar_to_wgs84, presence, s16, s24, s24_indexed,
+    s32, s8, signed_bits, skip_len_field, u16, u32,
+)
 
 
 def _asterix_source(track: dict) -> str:
@@ -52,8 +61,6 @@ def _asterix_source(track: dict) -> str:
 # ==========================================================================
 
 
-_cat1_CAT_001 = 1
-
 _cat1__SSR_PSR = {0: "no_detection", 1: "sole_primary", 2: "sole_secondary", 3: "combined"}
 _cat1__EMERGENCY = {0: "none", 1: "unlawful_interference", 2: "radio_failure", 3: "emergency"}
 _cat1__WARNING_CODES = {
@@ -69,24 +76,6 @@ _cat1__CONF_PULSES_ABCD = ("qa4", "qa2", "qa1", "qb4", "qb2", "qb1",
 # I001/100's byte-3 confidence bits use a different pulse order.
 _cat1__CONF_PULSES_MODEC = ("qc1", "qa1", "qc2", "qa2", "qc4", "qa4",
                              "qb1", "qd1", "qb2", "qd2", "qb4", "qd4")
-
-
-def _cat1_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat1__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
 
 
 def _cat1__decode_020(data: bytes, pos: int, msg: dict) -> int:
@@ -122,17 +111,9 @@ def _cat1__decode_020(data: bytes, pos: int, msg: dict) -> int:
 def _cat1__decode_polar(data: bytes, pos: int) -> tuple[float, float, int] | None:
     if pos + 4 > len(data):
         return None
-    rho   = _cat1__u16(data[pos:pos + 2]) / 128.0
-    theta = _cat1__u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0)
+    rho   = u16(data[pos:pos + 2]) / 128.0
+    theta = u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0)
     return round(rho, 4), round(theta, 4), pos + 4
-
-
-def _cat1__u16(raw: bytes) -> int:
-    return struct.unpack(">H", raw)[0]
-
-
-def _cat1__s16(raw: bytes) -> int:
-    return struct.unpack(">h", raw)[0]
 
 
 def _cat1__decode_mode_code(data: bytes, pos: int) -> tuple[int, bool, bool, bool, int] | None:
@@ -150,23 +131,12 @@ def _cat1__decode_mode_code(data: bytes, pos: int) -> tuple[int, bool, bool, boo
 def _cat1__decode_confidence12(data: bytes, pos: int, pulse_order: tuple) -> tuple[dict, int] | None:
     if pos + 2 > len(data):
         return None
-    raw = _cat1__u16(data[pos:pos + 2]) & 0x0FFF
+    raw = u16(data[pos:pos + 2]) & 0x0FFF
     quality = {}
     for index, name in enumerate(pulse_order):
         shift = len(pulse_order) - 1 - index
         quality[name] = bool(raw & (1 << shift))
     return quality, pos + 2
-
-
-def _cat1__decode_repetitive(data: bytes, pos: int) -> tuple[list, int]:
-    """Repetitive item with FX-as-last-bit-of-each-byte (I001/030, I001/130, I001/210)."""
-    items = []
-    while pos < len(data):
-        b = data[pos]; pos += 1
-        items.append(b >> 1)
-        if not (b & 0x01):
-            break
-    return items, pos
 
 
 # FRN-index (0-based, counting from FRN3 i.e. index 0 = FRN3) -> item tag.
@@ -181,33 +151,10 @@ _cat1__TRACK_ITEMS = ("161", "040", "042", "200", "070", "090", "141",
 # regardless of variant — handled by the generic RE/SP/spare fallthrough.
 
 
-def _cat1__polar_to_wgs84(radar_lat: float, radar_lon: float,
-                            range_nm: float, azimuth_deg: float):
-    """Haversine forward: slant-polar radar plot -> WGS-84 lat/lon."""
-    d    = range_nm * 1852.0
-    R    = 6_371_000.0
-    lat1 = math.radians(radar_lat)
-    lon1 = math.radians(radar_lon)
-    az   = math.radians(azimuth_deg)
-    lat2 = math.asin(math.sin(lat1) * math.cos(d / R) +
-                     math.cos(lat1) * math.sin(d / R) * math.cos(az))
-    lon2 = lon1 + math.atan2(math.sin(az) * math.sin(d / R) * math.cos(lat1),
-                              math.cos(d / R) - math.sin(lat1) * math.sin(lat2))
-    return math.degrees(lat2), math.degrees(lon2)
-
-
-def _cat1__cartesian_to_wgs84(origin_lat: float, origin_lon: float, x_m: float, y_m: float):
-    """Local X=east/Y=north metres to WGS-84 for short-range sites."""
-    lat = origin_lat + y_m / 111_320.0
-    lon_scale = 111_320.0 * math.cos(math.radians(origin_lat))
-    lon = origin_lon + (x_m / lon_scale if lon_scale else 0.0)
-    return lat, lon
-
-
 def _cat1_decode_cat001(data: bytes, site_lat=None, site_lon=None) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat1_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     if len(fspec) < 1 or not fspec[0]:
@@ -217,7 +164,8 @@ def _cat1_decode_cat001(data: bytes, site_lat=None, site_lon=None) -> dict | Non
     msg["sac"] = data[pos]; msg["sic"] = data[pos + 1]; pos += 2
 
     if len(fspec) < 2 or not fspec[1]:
-        return msg if msg else None
+        msg["_end"] = pos
+        return msg
     pos = _cat1__decode_020(data, pos, msg)
 
     items = _cat1__TRACK_ITEMS if msg.get("is_track") else _cat1__PLOT_ITEMS
@@ -227,33 +175,30 @@ def _cat1_decode_cat001(data: bytes, site_lat=None, site_lon=None) -> dict | Non
             continue
         if offset >= len(items):
             # SP / rfs / spare tail — length-prefixed, safe to skip generically.
-            pos = _cat1__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
             continue
         tag = items[offset]
         if tag == "161":                # Track/Plot Number
             if pos + 2 > len(data): break
-            msg["track_num"] = _cat1__u16(data[pos:pos + 2]); pos += 2
+            msg["track_num"] = u16(data[pos:pos + 2]); pos += 2
         elif tag == "040":               # Polar position
             result = _cat1__decode_polar(data, pos)
             if result is None: break
             msg["rho_nm"], msg["theta_deg"], pos = result
-            if site_lat is not None and site_lon is not None:
-                lat, lon = _cat1__polar_to_wgs84(site_lat, site_lon, msg["rho_nm"], msg["theta_deg"])
-                msg.setdefault("lat_deg", round(lat, 7)); msg.setdefault("lon_deg", round(lon, 7))
         elif tag == "042":               # Cartesian position
             if pos + 4 > len(data): break
-            x_nm = round(_cat1__s16(data[pos:pos + 2]) / 64.0, 4)
-            y_nm = round(_cat1__s16(data[pos + 2:pos + 4]) / 64.0, 4)
+            x_nm = round(s16(data[pos:pos + 2]) / 64.0, 4)
+            y_nm = round(s16(data[pos + 2:pos + 4]) / 64.0, 4)
             msg["x_nm"] = x_nm; msg["y_nm"] = y_nm
             pos += 4
             if site_lat is not None and site_lon is not None:
-                lat, lon = _cat1__cartesian_to_wgs84(site_lat, site_lon, x_nm * 1852.0, y_nm * 1852.0)
+                lat, lon = cartesian_to_wgs84(site_lat, site_lon, x_nm * 1852.0, y_nm * 1852.0)
                 msg.setdefault("lat_deg", round(lat, 7)); msg.setdefault("lon_deg", round(lon, 7))
         elif tag == "200":               # Calculated track velocity (polar)
             if pos + 4 > len(data): break
-            gsp_raw = _cat1__u16(data[pos:pos + 2])
+            gsp_raw = u16(data[pos:pos + 2])
             msg["speed_ms"] = round(gsp_raw / 16384.0 * 1852.0, 3)
-            msg["heading_deg"] = round(_cat1__u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0), 4)
+            msg["heading_deg"] = round(u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0), 4)
             pos += 4
         elif tag in ("070", "050"):      # Mode-3/A or Mode-2 code (octal)
             result = _cat1__decode_mode_code(data, pos)
@@ -277,7 +222,7 @@ def _cat1_decode_cat001(data: bytes, site_lat=None, site_lon=None) -> dict | Non
             pos += 2
         elif tag == "141":                # Truncated time of day
             if pos + 2 > len(data): break
-            msg["tod_trunc_s"] = round(_cat1__u16(data[pos:pos + 2]) / 128.0, 4)
+            msg["tod_trunc_s"] = round(u16(data[pos:pos + 2]) / 128.0, 4)
             pos += 2
         elif tag == "120":                # Doppler speed
             if pos + 1 > len(data): break
@@ -316,10 +261,11 @@ def _cat1_decode_cat001(data: bytes, site_lat=None, site_lon=None) -> dict | Non
             msg["maneuvering"] = bool(b1 & 0x20)
             msg["doubtful_association"] = bool(b1 & 0x10)
             msg["rdp_chain"] = 2 if (b1 & 0x08) else 1
+            msg["ghost_track"] = bool(b1 & 0x02)
             if b1 & 0x01:
                 if pos + 1 > len(data): break
                 b2 = data[pos]; pos += 1
-                msg["ghost_track"] = bool(b2 & 0x80)
+                if b2 & 0x80: msg["_delete"] = True      # TRE: last report of the track
                 if b2 & 0x01:
                     if pos + 1 > len(data): break
                     pos += 1   # byte 3 all spare
@@ -330,16 +276,21 @@ def _cat1_decode_cat001(data: bytes, site_lat=None, site_lon=None) -> dict | Non
             msg["x_pulse_modec"]  = bool(b & 0x20)
             msg["x_pulse_mode2"]  = bool(b & 0x04)
         elif tag == "raw030":              # Warning/error conditions (repetitive)
-            codes, pos = _cat1__decode_repetitive(data, pos)
+            codes, pos = decode_fx_repetitive(data, pos)
             msg["warnings"] = [_cat1__WARNING_CODES.get(c, "code_{}".format(c)) for c in codes]
         elif tag == "raw130":              # Radar plot characteristics (repetitive, app-defined)
-            values, pos = _cat1__decode_repetitive(data, pos)
+            values, pos = decode_fx_repetitive(data, pos)
             if values: msg["plot_characteristics_raw"] = values
         elif tag == "raw210":              # Track quality (repetitive, app-defined)
-            values, pos = _cat1__decode_repetitive(data, pos)
+            values, pos = decode_fx_repetitive(data, pos)
             if values: msg["track_quality_raw"] = values
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
+    if "rho_nm" in msg and "lat_deg" not in msg and site_lat is not None and site_lon is not None:
+        lat, lon = polar_to_wgs84(site_lat, site_lon, _ground_nm(msg, msg["rho_nm"]), msg["theta_deg"])
+        msg["lat_deg"], msg["lon_deg"] = round(lat, 7), round(lon, 7)
     return msg if msg else None
 
 
@@ -353,8 +304,6 @@ def _cat1_decode_cat001(data: bytes, site_lat=None, site_lon=None) -> dict | Non
 # ==========================================================================
 
 
-_cat2_CAT_002 = 2
-
 _cat2__MSG_TYPES = {
     1: "north_marker", 2: "sector_crossing", 3: "south_marker",
     8: "blind_zone_filtering_start", 9: "blind_zone_filtering_stop",
@@ -362,39 +311,10 @@ _cat2__MSG_TYPES = {
 _cat2__PLOT_COUNT_IDENT = {1: "sole_primary", 2: "sole_ssr", 3: "combined"}
 
 
-def _cat2_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat2__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat2__decode_fx_repetitive(data: bytes, pos: int) -> tuple[list, int]:
-    """FX-chained repetitive: 7 data bits + 1 FX bit per byte (I002/050, 060, 080)."""
-    items = []
-    while pos < len(data):
-        b = data[pos]; pos += 1
-        items.append(b >> 1)
-        if not (b & 0x01):
-            break
-    return items, pos
-
-
 def _cat2_decode_cat002(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat2_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -418,10 +338,10 @@ def _cat2_decode_cat002(data: bytes) -> dict | None:
             msg["antenna_rotation_s"] = round(struct.unpack(">H", data[pos:pos + 2])[0] / 128.0, 4)
             pos += 2
         elif frn == 5:                  # I002/050 Station Configuration Status (FX-repetitive)
-            values, pos = _cat2__decode_fx_repetitive(data, pos)
+            values, pos = decode_fx_repetitive(data, pos)
             if values: msg["station_configuration_raw"] = values
         elif frn == 6:                  # I002/060 Station Processing Mode (FX-repetitive)
-            values, pos = _cat2__decode_fx_repetitive(data, pos)
+            values, pos = decode_fx_repetitive(data, pos)
             if values: msg["station_processing_mode_raw"] = values
         elif frn == 7:                  # I002/070 Plot Count Values (REP-count + 2B entries)
             if pos >= len(data): break
@@ -449,12 +369,14 @@ def _cat2_decode_cat002(data: bytes) -> dict | None:
             msg["azimuth_error_deg"] = round(struct.unpack("b", bytes((data[pos + 1],)))[0] * (360.0 / 16384.0), 4)
             pos += 2
         elif frn == 10:                 # I002/080 Warning/Error Conditions (FX-repetitive)
-            values, pos = _cat2__decode_fx_repetitive(data, pos)
+            values, pos = decode_fx_repetitive(data, pos)
             if values: msg["warnings_raw"] = values
         elif frn in (11, 12, 13):       # spare / SP / rfs
-            pos = _cat2__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -473,57 +395,10 @@ def _cat2_decode_cat002(data: bytes) -> dict | None:
 # ==========================================================================
 
 
-_cat4_CAT_004 = 4
-
 _cat4__MSG_TYPES = {1: "alive_message", 17: "end_of_conflict"}
 _cat4__AREA_STATUS = {0: "inactive", 1: "active", 2: "pre_active"}
-_cat4__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
-_cat4__GATOAT = {0: "unknown", 1: "gat", 2: "oat", 3: "not_applicable"}
 _cat4__FR1FR2 = {0: "ifr", 1: "vfr", 2: "not_applicable", 3: "cvfr"}
-_cat4__RVSM = {0: "unknown", 1: "approved", 2: "exempt", 3: "not_approved"}
 _cat4__CDM = {0: "maintaining", 1: "climbing", 2: "descending", 3: "invalid"}
-
-
-def _cat4_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat4__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat4__s16(raw: bytes) -> int:
-    return struct.unpack(">h", raw)[0]
-
-
-def _cat4__u16(raw: bytes) -> int:
-    return struct.unpack(">H", raw)[0]
-
-
-def _cat4__s24(raw: bytes) -> int:
-    v = int.from_bytes(raw, "big")
-    return v - (1 << 24) if v & (1 << 23) else v
-
-
-def _cat4__s32(raw: bytes) -> int:
-    return struct.unpack(">i", raw)[0]
-
-
-def _cat4__decode_callsign(raw: bytes) -> str:
-    """8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat4__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
 
 
 def _cat4__decode_sdps_list(data: bytes, pos: int) -> tuple[list, int]:
@@ -629,7 +504,7 @@ def _cat4__decode_120(data: bytes, pos: int) -> tuple[dict, int] | None:
     # the outer I004/000 message type — kept as a raw 3-bit value rather
     # than an interpreted label (see module docstring).
     if pos + 1 > len(data):
-        return out
+        return out, len(data)
     b = data[pos]; pos += 1
     out["conflict_table_id"] = (b >> 4) & 0x0F
     out["conflict_properties_raw"] = (b >> 1) & 0x07
@@ -637,12 +512,12 @@ def _cat4__decode_120(data: bytes, pos: int) -> tuple[dict, int] | None:
 
     # CP — 1 byte unsigned, scale 0.5%
     if pos + 1 > len(data):
-        return out
+        return out, len(data)
     out["conflict_probability_pct"] = round(data[pos] * 0.5, 2); pos += 1
 
     # CD — 3 bytes unsigned, scale 1/128 s
     if pos + 3 > len(data):
-        return out
+        return out, len(data)
     raw = (data[pos] << 16) | (data[pos + 1] << 8) | data[pos + 2]
     out["conflict_duration_s"] = round(raw / 128.0, 4); pos += 3
 
@@ -669,13 +544,13 @@ def _cat4__decode_070(data: bytes, pos: int) -> tuple[dict, int] | None:
         out["current_horizontal_separation_m"] = round(raw * 0.5, 2); pos += 3
     if fx & 0x10:
         if pos + 2 > len(data): return out, pos
-        out["min_horizontal_separation_m"] = round(_cat4__u16(data[pos:pos + 2]) * 0.5, 2); pos += 2
+        out["min_horizontal_separation_m"] = round(u16(data[pos:pos + 2]) * 0.5, 2); pos += 2
     if fx & 0x08:
         if pos + 2 > len(data): return out, pos
-        out["current_vertical_separation_ft"] = round(_cat4__u16(data[pos:pos + 2]) * 25.0, 1); pos += 2
+        out["current_vertical_separation_ft"] = round(u16(data[pos:pos + 2]) * 25.0, 1); pos += 2
     if fx & 0x04:
         if pos + 2 > len(data): return out, pos
-        out["min_vertical_separation_ft"] = round(_cat4__u16(data[pos:pos + 2]) * 25.0, 1); pos += 2
+        out["min_vertical_separation_ft"] = round(u16(data[pos:pos + 2]) * 25.0, 1); pos += 2
     return out, pos
 
 
@@ -687,7 +562,7 @@ def _cat4__decode_100(data: bytes, pos: int) -> tuple[dict, int] | None:
     out = {}
     if fx & 0x80:                      # AN — 6 bytes, 6-bit ICAO chars
         if pos + 6 > len(data): return out, pos
-        out["area_name"] = _cat4__decode_callsign(data[pos:pos + 6]); pos += 6
+        out["area_name"] = decode_callsign(data[pos:pos + 6]); pos += 6
     if fx & 0x40:                      # CAN — 7 bytes ASCII
         if pos + 7 > len(data): return out, pos
         out["crossing_area_name"] = data[pos:pos + 7].decode("ascii", "replace").strip(); pos += 7
@@ -708,11 +583,11 @@ def _cat4__decode_100(data: bytes, pos: int) -> tuple[dict, int] | None:
 
 def _cat4__decode_ac(raw: bytes) -> dict:
     """AC1/AC2 Aircraft Characteristics — 2 bytes of bit-packed enums."""
-    w = _cat4__u16(raw)
+    w = u16(raw)
     return {
-        "gat_oat": _cat4__GATOAT.get((w >> 14) & 0x03, "undefined"),
+        "gat_oat": GATOAT.get((w >> 14) & 0x03, "undefined"),
         "flight_rules": _cat4__FR1FR2.get((w >> 12) & 0x03, "undefined"),
-        "rvsm": _cat4__RVSM.get((w >> 10) & 0x03, "undefined"),
+        "rvsm": RVSM.get((w >> 10) & 0x03, "undefined"),
         "high_priority": bool(w & 0x0200),
         "climb_descend": _cat4__CDM.get((w >> 7) & 0x03, "undefined"),
         "primary": bool(w & 0x0040),
@@ -726,29 +601,29 @@ def _cat4__decode_aircraft_block(data: bytes, pos: int, prefix: str) -> tuple[di
         return None
     out = {}
     out["{}_callsign".format(prefix)] = data[pos:pos + 7].decode("ascii", "replace").strip(); pos += 7
-    m31 = _cat4__u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
+    m31 = u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
     out["{}_mode3a_squawk".format(prefix)] = "{:04o}".format(m31)
-    out["{}_wgs84_lat_deg".format(prefix)] = round(_cat4__s32(data[pos:pos + 4]) * 180.0 / 2**25, 7); pos += 4
-    out["{}_wgs84_lon_deg".format(prefix)] = round(_cat4__s32(data[pos:pos + 4]) * 180.0 / 2**25, 7); pos += 4
-    out["{}_wgs84_alt_ft".format(prefix)] = round(_cat4__s16(data[pos:pos + 2]) * 25.0, 1); pos += 2
-    out["{}_cart_x_m".format(prefix)] = round(_cat4__s24(data[pos:pos + 3]) * 0.5, 2); pos += 3
-    out["{}_cart_y_m".format(prefix)] = round(_cat4__s24(data[pos:pos + 3]) * 0.5, 2); pos += 3
-    out["{}_cart_z_ft".format(prefix)] = round(_cat4__s16(data[pos:pos + 2]) * 25.0, 1); pos += 2
+    out["{}_wgs84_lat_deg".format(prefix)] = round(s32(data[pos:pos + 4]) * 180.0 / 2**25, 7); pos += 4
+    out["{}_wgs84_lon_deg".format(prefix)] = round(s32(data[pos:pos + 4]) * 180.0 / 2**25, 7); pos += 4
+    out["{}_wgs84_alt_ft".format(prefix)] = round(s16(data[pos:pos + 2]) * 25.0, 1); pos += 2
+    out["{}_cart_x_m".format(prefix)] = round(s24(data[pos:pos + 3]) * 0.5, 2); pos += 3
+    out["{}_cart_y_m".format(prefix)] = round(s24(data[pos:pos + 3]) * 0.5, 2); pos += 3
+    out["{}_cart_z_ft".format(prefix)] = round(s16(data[pos:pos + 2]) * 25.0, 1); pos += 2
     raw = (data[pos] << 16) | (data[pos + 1] << 8) | data[pos + 2]
     out["{}_time_to_threshold_s".format(prefix)] = round(raw / 128.0, 4); pos += 3
-    out["{}_distance_to_threshold_m".format(prefix)] = round(_cat4__u16(data[pos:pos + 2]) * 0.5, 2); pos += 2
+    out["{}_distance_to_threshold_m".format(prefix)] = round(u16(data[pos:pos + 2]) * 0.5, 2); pos += 2
     out["{}_characteristics".format(prefix)] = _cat4__decode_ac(data[pos:pos + 2]); pos += 2
-    out["{}_mode_s_id".format(prefix)] = _cat4__decode_callsign(data[pos:pos + 6]); pos += 6
+    out["{}_mode_s_id".format(prefix)] = decode_callsign(data[pos:pos + 6]); pos += 6
     fp = int.from_bytes(data[pos:pos + 4], "big") & 0x07FFFFFF
     out["{}_flight_plan_number".format(prefix)] = fp; pos += 4
-    out["{}_cleared_fl".format(prefix)] = round(_cat4__u16(data[pos:pos + 2]) * 0.25, 2); pos += 2
+    out["{}_cleared_fl".format(prefix)] = round(u16(data[pos:pos + 2]) * 0.25, 2); pos += 2
     return out, pos
 
 
 def _cat4_decode_cat004(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat4_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -769,7 +644,7 @@ def _cat4_decode_cat004(data: bytes) -> dict | None:
             msg["tod_s"] = raw / 128.0; pos += 3
         elif frn == 4:                  # I004/040 Alert Identifier
             if pos + 2 > len(data): break
-            msg["alert_id"] = _cat4__u16(data[pos:pos + 2]); pos += 2
+            msg["alert_id"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 5:                  # I004/045 Area and Alert Status
             if pos + 1 > len(data): break
             b = data[pos]; pos += 1
@@ -781,7 +656,7 @@ def _cat4_decode_cat004(data: bytes) -> dict | None:
             if status: msg["safety_net_status"] = status
         elif frn == 7:                  # I004/030 Track Number 1
             if pos + 2 > len(data): break
-            msg["track_num_1"] = _cat4__u16(data[pos:pos + 2]); pos += 2
+            msg["track_num_1"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 8:                  # I004/170 Aircraft 1
             result = _cat4__decode_aircraft_block(data, pos, "aircraft1")
             if result is None: break
@@ -799,13 +674,13 @@ def _cat4_decode_cat004(data: bytes) -> dict | None:
             if fields: msg["conflict_timing"] = fields
         elif frn == 11:                 # I004/076 Vertical Deviation
             if pos + 2 > len(data): break
-            msg["vertical_deviation_ft"] = round(_cat4__s16(data[pos:pos + 2]) * 25.0, 1); pos += 2
+            msg["vertical_deviation_ft"] = round(s16(data[pos:pos + 2]) * 25.0, 1); pos += 2
         elif frn == 12:                 # I004/074 Longitudinal Deviation
             if pos + 2 > len(data): break
-            msg["longitudinal_deviation_m"] = round(_cat4__s16(data[pos:pos + 2]) * 32.0, 1); pos += 2
+            msg["longitudinal_deviation_m"] = round(s16(data[pos:pos + 2]) * 32.0, 1); pos += 2
         elif frn == 13:                 # I004/075 Transversal Distance Deviation
             if pos + 3 > len(data): break
-            msg["transversal_deviation_m"] = round(_cat4__s24(data[pos:pos + 3]) * 0.5, 2); pos += 3
+            msg["transversal_deviation_m"] = round(s24(data[pos:pos + 3]) * 0.5, 2); pos += 3
         elif frn == 14:                 # I004/100 Area Definition
             result = _cat4__decode_100(data, pos)
             if result is None: break
@@ -813,7 +688,7 @@ def _cat4_decode_cat004(data: bytes) -> dict | None:
             if fields: msg["area"] = fields
         elif frn == 15:                 # I004/035 Track Number 2
             if pos + 2 > len(data): break
-            msg["track_num_2"] = _cat4__u16(data[pos:pos + 2]); pos += 2
+            msg["track_num_2"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 16:                 # I004/171 Aircraft 2
             result = _cat4__decode_aircraft_block(data, pos, "aircraft2")
             if result is None: break
@@ -823,9 +698,11 @@ def _cat4_decode_cat004(data: bytes) -> dict | None:
             items, pos = _cat4__decode_sdps_list(data, pos)
             if items: msg["fdps_sectors"] = items
         elif frn in (18, 19):           # RE / SP
-            pos = _cat4__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -845,10 +722,6 @@ def _cat4_decode_cat004(data: bytes) -> dict | None:
 # CAT-004). Every other item here decodes fully by name.
 # ==========================================================================
 
-
-_cat7_CAT_007 = 7
-
-_cat7__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
 
 _cat7__TYP = {0: "no_detection", 1: "single_psr", 2: "single_ssr", 3: "ssr_psr",
               4: "mode_s_all_call", 5: "mode_s_roll_call",
@@ -888,65 +761,6 @@ _cat7__WARNING_CODES = {
     67: "reject_unable_to_process", 68: "reject_too_many_parallel_requests",
     69: "reject_duplicate_request",
 }
-
-
-def _cat7_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat7__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat7__s16(raw: bytes) -> int:
-    return struct.unpack(">h", raw)[0]
-
-
-def _cat7__u16(raw: bytes) -> int:
-    return struct.unpack(">H", raw)[0]
-
-
-def _cat7__s24(raw: bytes) -> int:
-    v = int.from_bytes(raw, "big")
-    return v - (1 << 24) if v & (1 << 23) else v
-
-
-def _cat7__decode_callsign(raw: bytes) -> str:
-    """8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat7__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-
-def _cat7__polar_to_wgs84(radar_lat: float, radar_lon: float,
-                            range_nm: float, azimuth_deg: float):
-    d    = range_nm * 1852.0
-    R    = 6_371_000.0
-    lat1 = math.radians(radar_lat)
-    lon1 = math.radians(radar_lon)
-    az   = math.radians(azimuth_deg)
-    lat2 = math.asin(math.sin(lat1) * math.cos(d / R) +
-                     math.cos(lat1) * math.sin(d / R) * math.cos(az))
-    lon2 = lon1 + math.atan2(math.sin(az) * math.sin(d / R) * math.cos(lat1),
-                              math.cos(d / R) - math.sin(lat1) * math.sin(lat2))
-    return math.degrees(lat2), math.degrees(lon2)
-
-
-def _cat7__cartesian_to_wgs84(origin_lat: float, origin_lon: float, x_m: float, y_m: float):
-    lat = origin_lat + y_m / 111_320.0
-    lon_scale = 111_320.0 * math.cos(math.radians(origin_lat))
-    lon = origin_lon + (x_m / lon_scale if lon_scale else 0.0)
-    return lat, lon
 
 
 def _cat7__decode_mode_octal(data: bytes, pos: int, width: int) -> tuple[bool, bool, bool, int, int]:
@@ -1028,7 +842,7 @@ def _cat7__decode_170(data: bytes, pos: int, msg: dict) -> int:
 
 def _cat7__decode_conf12(data: bytes, pos: int) -> tuple[dict, int]:
     """Shared 12-bit A/B/C/D pulse-quality group (I007/060, I007/080)."""
-    raw = _cat7__u16(data[pos:pos + 2]) & 0x0FFF
+    raw = u16(data[pos:pos + 2]) & 0x0FFF
     names = ("qa4", "qa2", "qa1", "qb4", "qb2", "qb1",
              "qc4", "qc2", "qc1", "qd4", "qd2", "qd1")
     quality = {}
@@ -1061,8 +875,8 @@ def _cat7__decode_085(data: bytes, pos: int) -> tuple[dict, int] | None:
         out["mode5_mis"] = raw & 0x3F
     if fx & 0x20:                     # POS — LAT/LON 24-bit signed, 180/2^23 deg
         if pos + 6 > len(data): return out, pos
-        out["mode5_lat_deg"] = round(_cat7__s24(data[pos:pos + 3]) * 180.0 / 2**23, 7)
-        out["mode5_lon_deg"] = round(_cat7__s24(data[pos + 3:pos + 6]) * 180.0 / 2**23, 7)
+        out["mode5_lat_deg"] = round(s24(data[pos:pos + 3]) * 180.0 / 2**23, 7)
+        out["mode5_lon_deg"] = round(s24(data[pos + 3:pos + 6]) * 180.0 / 2**23, 7)
         pos += 6
     if fx & 0x10:                     # GA — GNSS altitude
         if pos + 2 > len(data): return out, pos
@@ -1114,9 +928,9 @@ def _cat7__decode_120(data: bytes, pos: int) -> tuple[dict, int] | None:
         for _ in range(rep):
             if pos + 6 > len(data): break
             entries.append({
-                "doppler_ms": _cat7__u16(data[pos:pos + 2]),
-                "ambiguous_doppler_ms": _cat7__u16(data[pos + 2:pos + 4]),
-                "frequency_mhz": _cat7__u16(data[pos + 4:pos + 6]),
+                "doppler_ms": u16(data[pos:pos + 2]),
+                "ambiguous_doppler_ms": u16(data[pos + 2:pos + 4]),
+                "frequency_mhz": u16(data[pos + 4:pos + 6]),
             })
             pos += 6
         if entries: out["raw_doppler"] = entries
@@ -1194,7 +1008,7 @@ def _cat7__decode_450(data: bytes, pos: int) -> tuple[dict, int] | None:
         out["mode5_interrogations_raw"] = data[pos]; pos += 1
     if fx & 0x10:
         if pos + 2 > len(data): return out, pos
-        w = _cat7__u16(data[pos:pos + 2])
+        w = u16(data[pos:pos + 2])
         out["mode_s_all_call_lockout"] = ("no_lockout", "lockout_used", "lockout_override")[min((w >> 8) & 0x03, 2)]
         out["mode_s_all_call_count"] = w & 0xFF
         pos += 2
@@ -1210,7 +1024,7 @@ def _cat7__decode_450(data: bytes, pos: int) -> tuple[dict, int] | None:
 def _cat7_decode_cat007(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat7_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     if len(fspec) < 3:
@@ -1240,7 +1054,7 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
         if not present:
             continue
         if offset >= len(items):
-            pos = _cat7__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
             continue
         tag = items[offset]
         if tag == "140":                # Time of Day
@@ -1249,20 +1063,20 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
             msg["tod_s"] = raw / 128.0; pos += 3
         elif tag == "400":              # Directed Interrogation Request Number
             if pos + 2 > len(data): break
-            w = _cat7__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             msg["request_high_priority"] = bool(w & 0x8000)
             msg["request_number"] = w & 0x7FFF
         elif tag == "020":               # Type and Properties (downlink only)
             pos = _cat7__decode_020(data, pos, msg)
         elif tag == "040":               # Polar position
             if pos + 4 > len(data): break
-            rho = _cat7__u16(data[pos:pos + 2]) / 256.0
-            theta = _cat7__u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0)
+            rho = u16(data[pos:pos + 2]) / 256.0
+            theta = u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0)
             msg["rho_nm"] = round(rho, 4); msg["theta_deg"] = round(theta, 4); pos += 4
         elif tag == "042":               # Cartesian position
             if pos + 4 > len(data): break
-            msg["x_nm"] = round(_cat7__s16(data[pos:pos + 2]) / 128.0, 4)
-            msg["y_nm"] = round(_cat7__s16(data[pos + 2:pos + 4]) / 128.0, 4)
+            msg["x_nm"] = round(s16(data[pos:pos + 2]) / 128.0, 4)
+            msg["y_nm"] = round(s16(data[pos + 2:pos + 4]) / 128.0, 4)
             pos += 4
         elif tag == "070":               # Mode-3/A code
             if pos + 2 > len(data): break
@@ -1288,7 +1102,7 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
             msg["icao24"] = "{:06x}".format(int.from_bytes(data[pos:pos + 3], "big")); pos += 3
         elif tag == "240":               # Aircraft Identification
             if pos + 6 > len(data): break
-            msg["callsign"] = _cat7__decode_callsign(data[pos:pos + 6]); pos += 6
+            msg["callsign"] = decode_callsign(data[pos:pos + 6]); pos += 6
         elif tag == "250":               # Mode S MB Data (repetitive, REP-count)
             if pos >= len(data): break
             rep = data[pos]; pos += 1
@@ -1301,11 +1115,11 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
             if entries: msg["mode_s_mb_data"] = entries
         elif tag == "161":               # Track Number
             if pos + 2 > len(data): break
-            msg["track_num"] = _cat7__u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
+            msg["track_num"] = u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
         elif tag == "200":               # Calculated Track Velocity
             if pos + 4 > len(data): break
-            msg["speed_ms"] = round(_cat7__u16(data[pos:pos + 2]) / 16384.0 * 1852.0, 3)
-            msg["heading_deg"] = round(_cat7__u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0), 4)
+            msg["speed_ms"] = round(u16(data[pos:pos + 2]) / 16384.0 * 1852.0, 3)
+            msg["heading_deg"] = round(u16(data[pos + 2:pos + 4]) * (360.0 / 65536.0), 4)
             pos += 4
         elif tag == "170":
             pos = _cat7__decode_170(data, pos, msg)
@@ -1339,7 +1153,7 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
             msg["mode_c_gray_code"] = modec
             msg["mode_c_validated"] = not v; msg["mode_c_garbled"] = g
             pos += 2
-            raw = _cat7__u16(data[pos:pos + 2]); pos += 2
+            raw = u16(data[pos:pos + 2]); pos += 2
             names = ("qc1", "qa1", "qc2", "qa2", "qc4", "qa4", "qb1", "qd1",
                      "qb2", "qd2", "qb4", "qd4")
             quality = {}
@@ -1349,7 +1163,7 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
             msg["mode_c_confidence"] = quality
         elif tag == "110":               # 3D Height
             if pos + 2 > len(data): break
-            raw14 = _cat7__u16(data[pos:pos + 2]) & 0x3FFF
+            raw14 = u16(data[pos:pos + 2]) & 0x3FFF
             if raw14 & 0x2000: raw14 -= 1 << 14
             msg["height_3d_ft"] = round(raw14 * 25.0, 1); pos += 2
         elif tag == "120":
@@ -1407,10 +1221,10 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
             if fields: msg["required_interrogation_modes"] = fields
         elif tag == "420":               # Directed Interrogation Window
             if pos + 8 > len(data): break
-            msg["window_rho_start_nm"] = round(_cat7__u16(data[pos:pos + 2]) / 256.0, 4)
-            msg["window_rho_end_nm"]   = round(_cat7__u16(data[pos + 2:pos + 4]) / 256.0, 4)
-            msg["window_theta_start_deg"] = round(_cat7__u16(data[pos + 4:pos + 6]) * (360.0 / 65536.0), 4)
-            msg["window_theta_end_deg"]   = round(_cat7__u16(data[pos + 6:pos + 8]) * (360.0 / 65536.0), 4)
+            msg["window_rho_start_nm"] = round(u16(data[pos:pos + 2]) / 256.0, 4)
+            msg["window_rho_end_nm"]   = round(u16(data[pos + 2:pos + 4]) / 256.0, 4)
+            msg["window_theta_start_deg"] = round(u16(data[pos + 4:pos + 6]) * (360.0 / 65536.0), 4)
+            msg["window_theta_end_deg"]   = round(u16(data[pos + 6:pos + 8]) * (360.0 / 65536.0), 4)
             pos += 8
         elif tag == "440":               # BDS Register Request (repetitive, REP-count)
             if pos >= len(data): break
@@ -1423,6 +1237,8 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
             if regs: msg["bds_register_requests"] = regs
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -1440,34 +1256,10 @@ def _cat7_decode_cat007(data: bytes) -> dict | None:
 # ==========================================================================
 
 
-_cat8_CAT_008 = 8
-
 _cat8__MSG_TYPES = {1: "polar_vector", 2: "cartesian_vector_start_length",
                      3: "contour_record", 4: "cartesian_vector_start_end",
                      254: "sop", 255: "eop"}
 _cat8__FSTLST = {0: "intermediate", 1: "last", 2: "first", 3: "first_and_only"}
-
-
-def _cat8_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat8__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat8__s8(b: int) -> int:
-    return b - 256 if b & 0x80 else b
 
 
 def _cat8__decode_rep3(data: bytes, pos: int, names: tuple) -> tuple[list, int]:
@@ -1485,7 +1277,7 @@ def _cat8__decode_rep3(data: bytes, pos: int, names: tuple) -> tuple[list, int]:
 def _cat8_decode_cat008(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat8_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -1512,7 +1304,7 @@ def _cat8_decode_cat008(data: bytes) -> dict | None:
             entries, pos = _cat8__decode_rep3(data, pos, ("x_raw", "y_raw", "length_raw"))
             if entries:
                 for e in entries:
-                    e["x_raw"] = _cat8__s8(e["x_raw"]); e["y_raw"] = _cat8__s8(e["y_raw"])
+                    e["x_raw"] = s8(e["x_raw"]); e["y_raw"] = s8(e["y_raw"])
                 msg["cartesian_vectors"] = entries
         elif frn == 4:                  # I008/034 Polar Vectors (STR 1B + ENDR 1B + AZ 2B)
             if pos >= len(data): break
@@ -1540,7 +1332,7 @@ def _cat8_decode_cat008(data: bytes) -> dict | None:
             points = []
             for _ in range(rep):
                 if pos + 2 > len(data): break
-                points.append({"x_raw": _cat8__s8(data[pos]), "y_raw": _cat8__s8(data[pos + 1])})
+                points.append({"x_raw": s8(data[pos]), "y_raw": s8(data[pos + 1])})
                 pos += 2
             if points: msg["contour_points"] = points
         elif frn == 7:                  # I008/090 Time of Day
@@ -1556,7 +1348,7 @@ def _cat8_decode_cat008(data: bytes) -> dict | None:
             msg["reduction_stage"] = b & 0x07
             q_values = []
             while pos + 2 <= len(data):
-                w = _cat8__u16_local(data[pos:pos + 2]); pos += 2
+                w = u16(data[pos:pos + 2]); pos += 2
                 q_values.append((w >> 1) & 0x7FFF)
                 if not (w & 0x0001):
                     break
@@ -1578,20 +1370,18 @@ def _cat8_decode_cat008(data: bytes) -> dict | None:
             for _ in range(rep):
                 if pos + 4 > len(data): break
                 entries.append({
-                    "x1_raw": _cat8__s8(data[pos]), "y1_raw": _cat8__s8(data[pos + 1]),
-                    "x2_raw": _cat8__s8(data[pos + 2]), "y2_raw": _cat8__s8(data[pos + 3]),
+                    "x1_raw": s8(data[pos]), "y1_raw": s8(data[pos + 1]),
+                    "x2_raw": s8(data[pos + 2]), "y2_raw": s8(data[pos + 3]),
                 })
                 pos += 4
             if entries: msg["weather_vectors"] = entries
         elif frn in (12, 13):           # SP / RFS
-            pos = _cat8__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
-
-
-def _cat8__u16_local(raw: bytes) -> int:
-    return struct.unpack(">H", raw)[0]
 
 
 # ==========================================================================
@@ -1604,34 +1394,14 @@ def _cat8__u16_local(raw: bytes) -> int:
 # ==========================================================================
 
 
-_cat9_CAT_009 = 9
-
 _cat9__MSG_TYPES = {2: "cartesian_vector", 253: "intermediate_update_step",
                      254: "start_of_picture", 255: "end_of_picture"}
-
-
-def _cat9_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat9__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
 
 
 def _cat9_decode_cat009(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat9_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -1709,9 +1479,11 @@ def _cat9_decode_cat009(data: bytes) -> dict | None:
             if pos + 2 > len(data): break
             msg["vector_count"] = struct.unpack(">H", data[pos:pos + 2])[0]; pos += 2
         elif frn in (9, 10, 11, 12, 13):  # spare / SP / RFS
-            pos = _cat9__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -1722,10 +1494,6 @@ def _cat9_decode_cat009(data: bytes) -> dict | None:
 
 # CAT-010 is airport surface movement: a surface movement radar, so `radar`.
 
-
-_cat10_CAT_010 = 0x0A
-
-_cat10__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
 
 _cat10__CAT010_MESSAGE_TYPES = {
     1: "target_report",
@@ -1749,186 +1517,9 @@ _cat10__CAT010_FLEETS = {
 }
 
 
-def _cat10_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-def _cat10__skip_len_field(data: bytes, pos: int) -> int:
-    """Skip an ASTERIX length-prefixed RE/SP item (length includes itself)."""
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    if length < 1 or pos + length > len(data):
-        return len(data)
-    return pos + length
-
-def _cat10__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat10__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat10__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-def _cat10__decode_callsign(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat10__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-def _cat10__decode_bds50(mb: bytes) -> dict:
-    """BDS 5,0 Track and Turn Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    if _bit(1):  out["roll_deg"]         = round(_sgn(2, 11) * 45.0 / 256.0, 1)
-    # bits 13-23 (11 bits: sign + 10-bit magnitude), not 13-22 — see
-    # _cat48__decode_bds50's identical fix for the derivation (verified
-    # against pyModeS's bds50.py).
-    if _bit(12): out["true_track_deg"]   = round(_uns(13, 23) * 360.0 / 2048.0, 2)
-    if _bit(24): out["bds_gs_kt"]        = round(_uns(25, 34) * 2.0, 0)
-    if _bit(35): out["track_rate_degs"]  = round(_sgn(36, 45) * 8.0 / 256.0, 2)
-    if _bit(46): out["tas_kt"]           = round(_uns(47, 56) * 2.0, 0)
-    return out
-
-def _cat10__decode_bds60(mb: bytes) -> dict:
-    """BDS 6,0 Heading and Speed Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    # See _cat48__decode_bds50's true_track_deg fix: same off-by-one-bit
-    # truncation, same fix (11 bits, 360/2048 scale).
-    if _bit(1):  out["mag_hdg_deg"]  = round(_uns(2, 12) * 360.0 / 2048.0, 2)
-    if _bit(13): out["ias_kt"]       = _uns(14, 23)
-    if _bit(24): out["mach"]         = round(_uns(25, 34) * 2.048 / 512.0, 3)
-    if _bit(35): out["baro_vr_fpm"]  = _sgn(36, 45) * 32
-    if _bit(46): out["ivv_fpm"]      = _sgn(47, 56) * 32
-    return out
-
-def _cat10__decode_bds40(mb: bytes) -> dict:
-    """BDS 4,0 Selected Vertical Intention."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    out = {}
-    if _bit(1):  out["sel_alt_mcp_ft"]  = _uns(2, 13) * 16
-    if _bit(14): out["sel_alt_fms_ft"]  = _uns(15, 26) * 16
-    if _bit(27): out["baro_setting_mb"] = round(_uns(28, 39) * 0.1 + 800.0, 1)
-    # MCP mode bits share ONE status gate (bit 48), not three independent
-    # self-gating bits — bits 40-42 (the old positions here) are the
-    # ASTERIX/ICAO Doc 9871 reserved range (39-46, "must be zero"), so this
-    # previously read always-zero spare bits instead of the real vnav/alt-
-    # hold/approach flags at bits 49-51 (verified against pyModeS's
-    # bds40.py).
-    if _bit(48):
-        if _bit(49): out["vnav_active"]     = True
-        if _bit(50): out["alt_hold"]        = True
-        if _bit(51): out["approach_mode"]   = True
-    return out
-
-def _cat10__decode_bds30(mb: bytes) -> dict:
-    """BDS 3,0 ACAS Resolution Advisory (shared by I048/260, I062/380 sub-10, I020/250)."""
-    if len(mb) < 7:
-        return {}
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    # Bit positions verified against pyModeS's bds30.py: ARA[0] (any RA
-    # active) at bit 9, ARA[1] (corrective) at bit 10, ARA[2] (downward
-    # sense) at bit 11, RA-terminated at bit 27, multiple-threat at bit 28
-    # (1-indexed from the payload MSB). The previous bits 5/6/15/16 line up
-    # with none of these — a genuine active TCAS Resolution Advisory
-    # (CLIMB/DESCEND) could be missed or misreported entirely.
-    if not _bit(9):
-        return {}
-    out: dict = {"acas_ra_active": True, "acas_ra_hex": format(v, "014x")}
-    corrective = bool(_bit(10))
-    downward   = bool(_bit(11))
-    if corrective:
-        out["acas_ra_sense"]     = "DESCEND" if downward else "CLIMB"
-        out["acas_ra_corrective"] = True
-    out["acas_ra_terminated"]  = bool(_bit(27))
-    out["acas_multi_threat"]   = bool(_bit(28))
-    return out
-
-# BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
-def _cat10__decode_bds10(mb: bytes) -> dict:
-    """BDS 1,0 Data Link Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    return {
-        "dlc_continuation_flag": bool(_bit(9)),
-        "overlay_command_capability": bool(_bit(15)),
-        "acas_operational": bool(_bit(16)),
-        "mode_s_subnetwork_version": _uns(17, 23),
-        "transponder_level5": bool(_bit(24)),
-        "mode_s_specific_services": bool(_bit(25)),
-        "uplink_elm_throughput": _uns(26, 28),
-        "downlink_elm_throughput": _uns(29, 32),
-        "aircraft_id_capability": bool(_bit(33)),
-        "squitter_capability": bool(_bit(34)),
-        "surveillance_id_capability": bool(_bit(35)),
-        "common_usage_gicb_capability": bool(_bit(36)),
-        "acas_hybrid_surveillance": bool(_bit(37)),
-        "acas_resolution_advisory": bool(_bit(38)),
-        "acas_rtca_version": _uns(39, 40),
-        "dte_status": _uns(41, 56),
-    }
-
-_cat10__BDS17_CAPABILITY = (
-    "0,5", "0,6", "0,7", "0,8", "0,9", "0,A", "2,0", "2,1",
-    "4,0", "4,1", "4,2", "4,3", "4,4", "4,5", "4,8", "5,0",
-    "5,1", "5,2", "5,3", "5,4", "5,5", "5,6", "5,F", "6,0",
-)
-
-def _cat10__decode_bds17(mb: bytes) -> dict:
-    """BDS 1,7 Common Usage GICB Capability Report — which registers this
-    transponder actually supports for ground-initiated Comm-B extraction."""
-    v = int.from_bytes(mb[:7], "big")
-    return {"supported_bds": [code for i, code in enumerate(_cat10__BDS17_CAPABILITY)
-                               if (v >> (56 - (i + 1))) & 1]}
-
-def _cat10__polar_to_wgs84(radar_lat: float, radar_lon: float,
-                    range_nm: float, azimuth_deg: float):
-    """Haversine forward: slant-polar radar plot → WGS-84 lat/lon."""
-    d    = range_nm * 1852.0
-    R    = 6_371_000.0
-    lat1 = math.radians(radar_lat)
-    lon1 = math.radians(radar_lon)
-    az   = math.radians(azimuth_deg)
-    lat2 = math.asin(math.sin(lat1) * math.cos(d / R) +
-                     math.cos(lat1) * math.sin(d / R) * math.cos(az))
-    lon2 = lon1 + math.atan2(math.sin(az) * math.sin(d / R) * math.cos(lat1),
-                              math.cos(d / R) - math.sin(lat1) * math.sin(lat2))
-    return math.degrees(lat2), math.degrees(lon2)
-
-def _cat10__cartesian_to_wgs84(origin_lat: float, origin_lon: float, x_m: float, y_m: float):
-    """Local CAT-010 X=east/Y=north metres to WGS-84 for short airport ranges."""
-    lat = origin_lat + y_m / 111_320.0
-    lon_scale = 111_320.0 * math.cos(math.radians(origin_lat))
-    lon = origin_lon + (x_m / lon_scale if lon_scale else 0.0)
-    return lat, lon
-
-def _cat10__signed_bits(value: int, width: int) -> int:
-    sign = 1 << (width - 1)
-    return value - (1 << width) if value & sign else value
-
 def _cat10_decode_cat010_record(data: bytes, pos: int, site_lat=None, site_lon=None):
     """Decode exactly the public EUROCONTROL CAT-010 Edition 1.1 UAP."""
-    fspec, pos = _cat10_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-10 Ed.1.1"}
 
     for frn, present in enumerate(fspec):
@@ -1968,35 +1559,35 @@ def _cat10_decode_cat010_record(data: bytes, pos: int, site_lat=None, site_lon=N
             track["tod_s"] = int.from_bytes(data[pos:pos + 3], "big") / 128.0; pos += 3
         elif frn == 4:                  # I010/041 WGS-84 Position
             if pos + 8 > len(data): return track, len(data)
-            track["lat_deg"] = round(_cat10__s32(data[pos:pos + 4]) * 180.0 / 2**31, 7)
-            track["lon_deg"] = round(_cat10__s32(data[pos + 4:pos + 8]) * 180.0 / 2**31, 7); pos += 8
+            track["lat_deg"] = round(s32(data[pos:pos + 4]) * 180.0 / 2**31, 7)
+            track["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * 180.0 / 2**31, 7); pos += 8
         elif frn == 5:                  # I010/040 Polar Position
             if pos + 4 > len(data): return track, len(data)
-            range_m = _cat10__u16(data[pos:pos + 2]); azimuth = _cat10__u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0
+            range_m = u16(data[pos:pos + 2]); azimuth = u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0
             track["range_m"] = range_m; track["azimuth_deg"] = round(azimuth, 3); pos += 4
             if site_lat is not None and site_lon is not None:
-                lat, lon = _cat10__polar_to_wgs84(site_lat, site_lon, range_m / 1852.0, azimuth)
+                lat, lon = polar_to_wgs84(site_lat, site_lon, range_m / 1852.0, azimuth)
                 track.setdefault("lat_deg", round(lat, 7)); track.setdefault("lon_deg", round(lon, 7))
         elif frn == 6:                  # I010/042 Cartesian Position
             if pos + 4 > len(data): return track, len(data)
-            x_m, y_m = _cat10__s16(data[pos:pos + 2]), _cat10__s16(data[pos + 2:pos + 4]); pos += 4
+            x_m, y_m = s16(data[pos:pos + 2]), s16(data[pos + 2:pos + 4]); pos += 4
             track["cart_x_m"], track["cart_y_m"] = x_m, y_m
             if site_lat is not None and site_lon is not None:
-                lat, lon = _cat10__cartesian_to_wgs84(site_lat, site_lon, x_m, y_m)
+                lat, lon = cartesian_to_wgs84(site_lat, site_lon, x_m, y_m)
                 track.setdefault("lat_deg", round(lat, 7)); track.setdefault("lon_deg", round(lon, 7))
         elif frn == 7:                  # I010/200 Polar Velocity
             if pos + 4 > len(data): return track, len(data)
-            track["speed_ms"] = round(_cat10__u16(data[pos:pos + 2]) * 1852.0 / 16384.0, 2)
-            track["heading_deg"] = round(_cat10__u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 2); pos += 4
+            track["speed_ms"] = round(u16(data[pos:pos + 2]) * 1852.0 / 16384.0, 2)
+            track["heading_deg"] = round(u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 2); pos += 4
         elif frn == 8:                  # I010/202 Cartesian Velocity
             if pos + 4 > len(data): return track, len(data)
-            vx = _cat10__s16(data[pos:pos + 2]) * 0.25; vy = _cat10__s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
+            vx = s16(data[pos:pos + 2]) * 0.25; vy = s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
             track["velocity_east_ms"] = round(vx, 2); track["velocity_north_ms"] = round(vy, 2)
             track.setdefault("speed_ms", round(math.hypot(vx, vy), 2))
             if vx or vy: track.setdefault("heading_deg", round((math.degrees(math.atan2(vx, vy)) + 360) % 360, 2))
         elif frn == 9:                  # I010/161 Track Number
             if pos + 2 > len(data): return track, len(data)
-            track["track_num"] = _cat10__u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
+            track["track_num"] = u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
         elif frn == 10:                 # I010/170 Track Status
             if pos >= len(data): return track, len(data)
             b = data[pos]; pos += 1
@@ -2017,13 +1608,13 @@ def _cat10_decode_cat010_record(data: bytes, pos: int, site_lat=None, site_lon=N
                     track["ghost_track"] = True
         elif frn == 11:                 # I010/060 Mode 3/A
             if pos + 2 > len(data): return track, len(data)
-            track["squawk"] = "{:04o}".format(_cat10__u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
+            track["squawk"] = "{:04o}".format(u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
         elif frn == 12:                 # I010/220 Target Address
             if pos + 3 > len(data): return track, len(data)
             track["icao24"] = data[pos:pos + 3].hex(); pos += 3
         elif frn == 13:                 # I010/245 Target Identification
             if pos + 7 > len(data): return track, len(data)
-            callsign = _cat10__decode_callsign(data[pos + 1:pos + 7]); pos += 7
+            callsign = decode_callsign(data[pos + 1:pos + 7]); pos += 7
             if callsign: track["callsign"] = callsign
         elif frn == 14:                 # I010/250 Mode-S MB Data
             if pos >= len(data): return track, len(data)
@@ -2032,24 +1623,24 @@ def _cat10_decode_cat010_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 if pos + 8 > len(data): return track, len(data)
                 mb, bds = data[pos:pos + 7], data[pos + 7]; pos += 8
                 code = ((bds >> 4) & 0x0F, bds & 0x0F)
-                if code == (1, 0): track.update(_cat10__decode_bds10(mb))
-                elif code == (1, 7): track.update(_cat10__decode_bds17(mb))
-                elif code == (3, 0): track.update(_cat10__decode_bds30(mb))
-                elif code == (4, 0): track.update(_cat10__decode_bds40(mb))
-                elif code == (5, 0): track.update(_cat10__decode_bds50(mb))
-                elif code == (6, 0): track.update(_cat10__decode_bds60(mb))
+                if code == (1, 0): track.update(decode_bds10(mb))
+                elif code == (1, 7): track.update(decode_bds17(mb))
+                elif code == (3, 0): track.update(decode_bds30(mb))
+                elif code == (4, 0): track.update(decode_bds40(mb))
+                elif code == (5, 0): track.update(decode_bds50(mb))
+                elif code == (6, 0): track.update(decode_bds60(mb))
         elif frn == 15:                 # I010/300 Vehicle Fleet ID
             if pos >= len(data): return track, len(data)
             track["vehicle_fleet"] = _cat10__CAT010_FLEETS.get(data[pos], "fleet_{}".format(data[pos])); pos += 1
             track.setdefault("target_type", "ground_vehicle"); track["on_ground"] = True
         elif frn == 16:                 # I010/090 Flight Level
             if pos + 2 > len(data): return track, len(data)
-            raw = _cat10__u16(data[pos:pos + 2]); pos += 2
-            fl = _cat10__signed_bits(raw & 0x3FFF, 14) * 0.25
+            raw = u16(data[pos:pos + 2]); pos += 2
+            fl = signed_bits(raw & 0x3FFF, 14) * 0.25
             track["flight_level"] = round(fl, 2); track["baro_alt_m"] = round(fl * 100 * 0.3048, 2)
         elif frn == 17:                 # I010/091 Measured Height
             if pos + 2 > len(data): return track, len(data)
-            feet = _cat10__s16(data[pos:pos + 2]) * 6.25; pos += 2
+            feet = s16(data[pos:pos + 2]) * 6.25; pos += 2
             track["measured_height_ft"] = round(feet, 2); track["geo_alt_m"] = round(feet * 0.3048, 2)
         elif frn == 18:                 # I010/270 Target Size / Orientation
             if pos >= len(data): return track, len(data)
@@ -2079,7 +1670,7 @@ def _cat10_decode_cat010_record(data: bytes, pos: int, site_lat=None, site_lon=N
         elif frn == 21:                 # I010/500 Position Standard Deviation
             if pos + 4 > len(data): return track, len(data)
             track["sigma_x_m"] = data[pos] * 0.25; track["sigma_y_m"] = data[pos + 1] * 0.25
-            track["sigma_xy_m2"] = _cat10__s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
+            track["sigma_xy_m2"] = s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
         elif frn == 22:                 # I010/280 Presence (REP x 2)
             if pos >= len(data): return track, len(data)
             rep = data[pos]; pos += 1
@@ -2095,7 +1686,7 @@ def _cat10_decode_cat010_record(data: bytes, pos: int, site_lat=None, site_lon=N
         elif frn == 25:                 # Spare (no encoded item)
             continue
         elif frn in (26, 27):           # SP / RE
-            pos = _cat10__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             return track, len(data)
     return track, pos
@@ -2118,10 +1709,6 @@ decode_cat010_record = _cat10_decode_cat010_record
 # same caveat as every other newly-added category this session.
 # ==========================================================================
 
-
-_cat11_CAT_011 = 11
-
-_cat11__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
 
 _cat11__MSG_TYPES = {
     1: "target_report", 2: "attach_flight_plan", 3: "detach_flight_plan",
@@ -2158,10 +1745,6 @@ _cat11__PREPROG_MSG = {
 
 _cat11__ALERT_SVR = {0: "end_of_alert", 1: "pre_alarm", 2: "severe_alert"}
 
-_cat11__COM = {
-    0: "surveillance_only", 1: "comm_a_b", 2: "comm_a_b_uplink_elm",
-    3: "comm_a_b_uplink_downlink_elm", 4: "level5_transponder",
-}
 
 _cat11__STAT = {
     0: "airborne", 1: "on_ground", 2: "alert_airborne", 3: "alert_on_ground",
@@ -2178,189 +1761,6 @@ _cat11__ECAT = {
 }
 
 _cat11__DAY = {0: "today", 1: "yesterday", 2: "tomorrow"}
-
-
-def _cat11_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat11__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat11__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat11__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat11__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-def _cat11__signed_bits(value: int, width: int) -> int:
-    sign = 1 << (width - 1)
-    return value - (1 << width) if value & sign else value
-
-
-def _cat11__decode_callsign(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat11__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-
-def _cat11__decode_bds50(mb: bytes) -> dict:
-    """BDS 5,0 Track and Turn Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    if _bit(1):  out["roll_deg"]         = round(_sgn(2, 11) * 45.0 / 256.0, 1)
-    # bits 13-23 (11 bits: sign + 10-bit magnitude), not 13-22 — see
-    # _cat48__decode_bds50's identical fix for the derivation (verified
-    # against pyModeS's bds50.py).
-    if _bit(12): out["true_track_deg"]   = round(_uns(13, 23) * 360.0 / 2048.0, 2)
-    if _bit(24): out["bds_gs_kt"]        = round(_uns(25, 34) * 2.0, 0)
-    if _bit(35): out["track_rate_degs"]  = round(_sgn(36, 45) * 8.0 / 256.0, 2)
-    if _bit(46): out["tas_kt"]           = round(_uns(47, 56) * 2.0, 0)
-    return out
-
-
-def _cat11__decode_bds60(mb: bytes) -> dict:
-    """BDS 6,0 Heading and Speed Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    # See _cat48__decode_bds50's true_track_deg fix: same off-by-one-bit
-    # truncation, same fix (11 bits, 360/2048 scale).
-    if _bit(1):  out["mag_hdg_deg"]  = round(_uns(2, 12) * 360.0 / 2048.0, 2)
-    if _bit(13): out["ias_kt"]       = _uns(14, 23)
-    if _bit(24): out["mach"]         = round(_uns(25, 34) * 2.048 / 512.0, 3)
-    if _bit(35): out["baro_vr_fpm"]  = _sgn(36, 45) * 32
-    if _bit(46): out["ivv_fpm"]      = _sgn(47, 56) * 32
-    return out
-
-
-def _cat11__decode_bds40(mb: bytes) -> dict:
-    """BDS 4,0 Selected Vertical Intention."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    out = {}
-    if _bit(1):  out["sel_alt_mcp_ft"]  = _uns(2, 13) * 16
-    if _bit(14): out["sel_alt_fms_ft"]  = _uns(15, 26) * 16
-    if _bit(27): out["baro_setting_mb"] = round(_uns(28, 39) * 0.1 + 800.0, 1)
-    # MCP mode bits share ONE status gate (bit 48), not three independent
-    # self-gating bits — bits 40-42 (the old positions here) are the
-    # ASTERIX/ICAO Doc 9871 reserved range (39-46, "must be zero"), so this
-    # previously read always-zero spare bits instead of the real vnav/alt-
-    # hold/approach flags at bits 49-51 (verified against pyModeS's
-    # bds40.py).
-    if _bit(48):
-        if _bit(49): out["vnav_active"]     = True
-        if _bit(50): out["alt_hold"]        = True
-        if _bit(51): out["approach_mode"]   = True
-    return out
-
-
-def _cat11__decode_bds30(mb: bytes) -> dict:
-    """BDS 3,0 ACAS Resolution Advisory."""
-    if len(mb) < 7:
-        return {}
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    # Bit positions verified against pyModeS's bds30.py: ARA[0] (any RA
-    # active) at bit 9, ARA[1] (corrective) at bit 10, ARA[2] (downward
-    # sense) at bit 11, RA-terminated at bit 27, multiple-threat at bit 28
-    # (1-indexed from the payload MSB). The previous bits 5/6/15/16 line up
-    # with none of these — a genuine active TCAS Resolution Advisory
-    # (CLIMB/DESCEND) could be missed or misreported entirely.
-    if not _bit(9):
-        return {}
-    out: dict = {"acas_ra_active": True, "acas_ra_hex": format(v, "014x")}
-    corrective = bool(_bit(10))
-    downward   = bool(_bit(11))
-    if corrective:
-        out["acas_ra_sense"]     = "DESCEND" if downward else "CLIMB"
-        out["acas_ra_corrective"] = True
-    out["acas_ra_terminated"]  = bool(_bit(27))
-    out["acas_multi_threat"]   = bool(_bit(28))
-    return out
-
-
-# BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
-def _cat11__decode_bds10(mb: bytes) -> dict:
-    """BDS 1,0 Data Link Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    return {
-        "dlc_continuation_flag": bool(_bit(9)),
-        "overlay_command_capability": bool(_bit(15)),
-        "acas_operational": bool(_bit(16)),
-        "mode_s_subnetwork_version": _uns(17, 23),
-        "transponder_level5": bool(_bit(24)),
-        "mode_s_specific_services": bool(_bit(25)),
-        "uplink_elm_throughput": _uns(26, 28),
-        "downlink_elm_throughput": _uns(29, 32),
-        "aircraft_id_capability": bool(_bit(33)),
-        "squitter_capability": bool(_bit(34)),
-        "surveillance_id_capability": bool(_bit(35)),
-        "common_usage_gicb_capability": bool(_bit(36)),
-        "acas_hybrid_surveillance": bool(_bit(37)),
-        "acas_resolution_advisory": bool(_bit(38)),
-        "acas_rtca_version": _uns(39, 40),
-        "dte_status": _uns(41, 56),
-    }
-
-_cat11__BDS17_CAPABILITY = (
-    "0,5", "0,6", "0,7", "0,8", "0,9", "0,A", "2,0", "2,1",
-    "4,0", "4,1", "4,2", "4,3", "4,4", "4,5", "4,8", "5,0",
-    "5,1", "5,2", "5,3", "5,4", "5,5", "5,6", "5,F", "6,0",
-)
-
-def _cat11__decode_bds17(mb: bytes) -> dict:
-    """BDS 1,7 Common Usage GICB Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    return {"supported_bds": [code for i, code in enumerate(_cat11__BDS17_CAPABILITY)
-                               if (v >> (56 - (i + 1))) & 1]}
-
-
-def _cat11__cartesian_to_wgs84(origin_lat: float, origin_lon: float, x_m: float, y_m: float):
-    """Local CAT-011 X=east/Y=north metres to WGS-84 for short airport ranges."""
-    lat = origin_lat + y_m / 111_320.0
-    lon_scale = 111_320.0 * math.cos(math.radians(origin_lat))
-    lon = origin_lon + (x_m / lon_scale if lon_scale else 0.0)
-    return lat, lon
-
-
-def _cat11__presence(data: bytes, pos: int, maximum: int) -> tuple[list[bool], int]:
-    present: list[bool] = []
-    for _ in range(maximum):
-        if pos >= len(data):
-            raise ValueError("truncated ASTERIX compound presence map")
-        byte = data[pos]; pos += 1
-        present.extend(bool(byte & (1 << shift)) for shift in range(7, 0, -1))
-        if not byte & 1:
-            return present, pos
-    if data[pos - 1] & 1:
-        raise ValueError("unsupported ASTERIX compound presence extension")
-    return present, pos
 
 
 def _cat11__decode_170(data: bytes, pos: int) -> tuple[dict, int]:
@@ -2422,7 +1822,7 @@ def _cat11__decode_270(data: bytes, pos: int) -> tuple[dict, int]:
 def _cat11__decode_290(data: bytes, pos: int) -> tuple[dict, int]:
     """I011/290 System Track Update Ages: compound, up to 2 presence bytes, LSB 0.25s."""
     out: dict = {}
-    flags, pos = _cat11__presence(data, pos, 2)
+    flags, pos = presence(data, pos, 2)
     names = ("psr", "ssr", "mda", "mfl", "mds", "ads", "adb", "md1", "md2", "lop", "trk", "mul")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
@@ -2436,7 +1836,7 @@ def _cat11__decode_290(data: bytes, pos: int) -> tuple[dict, int]:
 def _cat11__decode_380(data: bytes, pos: int) -> tuple[dict, int]:
     """I011/380 Mode-S / ADS-B Related Data: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat11__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("mb", "adr", "comacas", "act", "ecat", "avtech")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
@@ -2447,19 +1847,19 @@ def _cat11__decode_380(data: bytes, pos: int) -> tuple[dict, int]:
                 if pos + 8 > len(data): return out, len(data)
                 mb, bds = data[pos:pos + 7], data[pos + 7]; pos += 8
                 code = ((bds >> 4) & 0x0F, bds & 0x0F)
-                if code == (1, 0): out.update(_cat11__decode_bds10(mb))
-                elif code == (1, 7): out.update(_cat11__decode_bds17(mb))
-                elif code == (3, 0): out.update(_cat11__decode_bds30(mb))
-                elif code == (4, 0): out.update(_cat11__decode_bds40(mb))
-                elif code == (5, 0): out.update(_cat11__decode_bds50(mb))
-                elif code == (6, 0): out.update(_cat11__decode_bds60(mb))
+                if code == (1, 0): out.update(decode_bds10(mb))
+                elif code == (1, 7): out.update(decode_bds17(mb))
+                elif code == (3, 0): out.update(decode_bds30(mb))
+                elif code == (4, 0): out.update(decode_bds40(mb))
+                elif code == (5, 0): out.update(decode_bds50(mb))
+                elif code == (6, 0): out.update(decode_bds60(mb))
         elif name == "adr":
             if pos + 3 > len(data): return out, len(data)
             out["icao24"] = data[pos:pos + 3].hex(); pos += 3
         elif name == "comacas":
             if pos + 3 > len(data): return out, len(data)
             b1, b2, b3 = data[pos], data[pos + 1], data[pos + 2]; pos += 3
-            out["com"] = _cat11__COM.get((b1 >> 5) & 0x07, "unknown")
+            out["com"] = MODE_S_COM.get((b1 >> 5) & 0x07, "unknown")
             out["flight_status"] = _cat11__STAT.get((b1 >> 1) & 0x0F, "unknown")
             out["ssc"] = bool(b2 & 0x80); out["altitude_reporting"] = bool(b2 & 0x40)
             out["aircraft_id_capability"] = bool(b2 & 0x20)
@@ -2492,7 +1892,7 @@ def _cat11__decode_390(data: bytes, pos: int) -> tuple[dict, int]:
     than guessed enum names (their tables weren't independently confirmed).
     """
     out: dict = {}
-    flags, pos = _cat11__presence(data, pos, 2)
+    flags, pos = presence(data, pos, 2)
     names = ("fppsid", "csn", "ifpsflightid", "flightcat", "toa", "wtc", "adep",
               "ades", "rwy", "cfl", "ccp", "tod", "ast", "sts")
     for index, name in enumerate(names):
@@ -2537,7 +1937,7 @@ def _cat11__decode_390(data: bytes, pos: int) -> tuple[dict, int]:
             if s: out["runway"] = s
         elif name == "cfl":
             if pos + 2 > len(data): return out, len(data)
-            out["cleared_flight_level"] = round(_cat11__u16(data[pos:pos + 2]) * 0.25, 2); pos += 2
+            out["cleared_flight_level"] = round(u16(data[pos:pos + 2]) * 0.25, 2); pos += 2
         elif name == "ccp":
             if pos + 2 > len(data): return out, len(data)
             out["control_centre"], out["control_position"] = data[pos], data[pos + 1]; pos += 2
@@ -2572,7 +1972,7 @@ def _cat11__decode_390(data: bytes, pos: int) -> tuple[dict, int]:
 def _cat11__decode_500(data: bytes, pos: int) -> tuple[dict, int]:
     """I011/500 Estimated Accuracies: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat11__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("apc", "apw", "ath", "avc", "arc", "aac")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
@@ -2582,17 +1982,17 @@ def _cat11__decode_500(data: bytes, pos: int) -> tuple[dict, int]:
         elif name == "apw":
             if pos + 4 > len(data): return out, len(data)
             scale = 180.0 / 2**31
-            out["pos_accuracy_lat_deg"] = round(_cat11__s16(data[pos:pos + 2]) * scale, 9)
-            out["pos_accuracy_lon_deg"] = round(_cat11__s16(data[pos + 2:pos + 4]) * scale, 9); pos += 4
+            out["pos_accuracy_lat_deg"] = round(s16(data[pos:pos + 2]) * scale, 9)
+            out["pos_accuracy_lon_deg"] = round(s16(data[pos + 2:pos + 4]) * scale, 9); pos += 4
         elif name == "ath":
             if pos + 2 > len(data): return out, len(data)
-            out["height_accuracy_m"] = _cat11__s16(data[pos:pos + 2]) * 0.5; pos += 2
+            out["height_accuracy_m"] = s16(data[pos:pos + 2]) * 0.5; pos += 2
         elif name == "avc":
             if pos + 2 > len(data): return out, len(data)
             out["vel_accuracy_x_ms"] = data[pos] * 0.1; out["vel_accuracy_y_ms"] = data[pos + 1] * 0.1; pos += 2
         elif name == "arc":
             if pos + 2 > len(data): return out, len(data)
-            out["rate_accuracy_ms"] = _cat11__s16(data[pos:pos + 2]) * 0.1; pos += 2
+            out["rate_accuracy_ms"] = s16(data[pos:pos + 2]) * 0.1; pos += 2
         elif name == "aac":
             if pos + 2 > len(data): return out, len(data)
             out["accel_accuracy_x_ms2"] = data[pos] * 0.01; out["accel_accuracy_y_ms2"] = data[pos + 1] * 0.01; pos += 2
@@ -2601,7 +2001,7 @@ def _cat11__decode_500(data: bytes, pos: int) -> tuple[dict, int]:
 
 def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=None):
     """Decode exactly the public EUROCONTROL CAT-011 Edition 1.3 UAP."""
-    fspec, pos = _cat11_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-11 Ed.1.3"}
 
     for frn, present in enumerate(fspec):
@@ -2623,18 +2023,18 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
             elif frn == 4:                  # I011/041 WGS-84 Position
                 if pos + 8 > len(data): return track, len(data)
                 scale = 180.0 / 2**31
-                track["lat_deg"] = round(_cat11__s32(data[pos:pos + 4]) * scale, 7)
-                track["lon_deg"] = round(_cat11__s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
+                track["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 7)
+                track["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
             elif frn == 5:                  # I011/042 Calculated Cartesian Position
                 if pos + 4 > len(data): return track, len(data)
-                x_m, y_m = _cat11__s16(data[pos:pos + 2]), _cat11__s16(data[pos + 2:pos + 4]); pos += 4
+                x_m, y_m = s16(data[pos:pos + 2]), s16(data[pos + 2:pos + 4]); pos += 4
                 track["cart_x_m"], track["cart_y_m"] = x_m, y_m
                 if site_lat is not None and site_lon is not None:
-                    lat, lon = _cat11__cartesian_to_wgs84(site_lat, site_lon, x_m, y_m)
+                    lat, lon = cartesian_to_wgs84(site_lat, site_lon, x_m, y_m)
                     track.setdefault("lat_deg", round(lat, 7)); track.setdefault("lon_deg", round(lon, 7))
             elif frn == 6:                  # I011/202 Calculated Cartesian Velocity
                 if pos + 4 > len(data): return track, len(data)
-                vx = _cat11__s16(data[pos:pos + 2]) * 0.25; vy = _cat11__s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
+                vx = s16(data[pos:pos + 2]) * 0.25; vy = s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
                 track["velocity_east_ms"] = round(vx, 2); track["velocity_north_ms"] = round(vy, 2)
                 track["speed_ms"] = round(math.hypot(vx, vy), 2)
                 if vx or vy: track["heading_deg"] = round((math.degrees(math.atan2(vx, vy)) + 360) % 360, 2)
@@ -2644,17 +2044,17 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 track["accel_north_ms2"] = struct.unpack_from("b", data, pos + 1)[0] * 0.25; pos += 2
             elif frn == 8:                  # I011/060 Mode-3/A
                 if pos + 2 > len(data): return track, len(data)
-                track["squawk"] = "{:04o}".format(_cat11__u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
+                track["squawk"] = "{:04o}".format(u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
             elif frn == 9:                  # I011/245 Target Identification
                 if pos + 7 > len(data): return track, len(data)
                 track["sti"] = _cat11__STI.get((data[pos] >> 6) & 0x03, "unknown")
-                callsign = _cat11__decode_callsign(data[pos + 1:pos + 7]); pos += 7
+                callsign = decode_callsign(data[pos + 1:pos + 7]); pos += 7
                 if callsign: track["callsign"] = callsign
             elif frn == 10:                 # I011/380 Mode-S / ADS-B Related Data
                 extra, pos = _cat11__decode_380(data, pos); track.update(extra)
             elif frn == 11:                 # I011/161 Track Number
                 if pos + 2 > len(data): return track, len(data)
-                track["track_num"] = _cat11__u16(data[pos:pos + 2]) & 0x7FFF; pos += 2
+                track["track_num"] = u16(data[pos:pos + 2]) & 0x7FFF; pos += 2
             elif frn == 12:                 # I011/170 Track Status
                 extra, pos = _cat11__decode_170(data, pos); track.update(extra)
             elif frn == 13:                 # I011/290 System Track Update Ages
@@ -2664,18 +2064,18 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 track["phase_of_flight"] = _cat11__PHASE_OF_FLIGHT.get(data[pos], "unknown"); pos += 1
             elif frn == 15:                 # I011/090 Measured Flight Level
                 if pos + 2 > len(data): return track, len(data)
-                track["flight_level"] = round(_cat11__s16(data[pos:pos + 2]) * 0.25, 2); pos += 2
+                track["flight_level"] = round(s16(data[pos:pos + 2]) * 0.25, 2); pos += 2
             elif frn == 16:                 # I011/093 Calculated Track Barometric Altitude
                 if pos + 2 > len(data): return track, len(data)
-                raw = _cat11__u16(data[pos:pos + 2]); pos += 2
+                raw = u16(data[pos:pos + 2]); pos += 2
                 if raw & 0x8000: track["qnh_correction"] = True
-                track["baro_flight_level"] = round(_cat11__signed_bits(raw & 0x7FFF, 15) * 0.25, 2)
+                track["baro_flight_level"] = round(signed_bits(raw & 0x7FFF, 15) * 0.25, 2)
             elif frn == 17:                 # I011/092 Calculated Track Geometric Altitude
                 if pos + 2 > len(data): return track, len(data)
-                track["geo_alt_ft"] = round(_cat11__s16(data[pos:pos + 2]) * 6.25, 2); track["alt_geom_ft"] = track["geo_alt_ft"]; pos += 2   # alt_geom_ft is the key the C2 layers read
+                track["geo_alt_ft"] = round(s16(data[pos:pos + 2]) * 6.25, 2); track["alt_geom_ft"] = track["geo_alt_ft"]; pos += 2   # alt_geom_ft is the key the C2 layers read
             elif frn == 18:                 # I011/215 Calculated Rate of Climb/Descent
                 if pos + 2 > len(data): return track, len(data)
-                track["climb_rate_fpm"] = round(_cat11__s16(data[pos:pos + 2]) * 6.25, 2); pos += 2
+                track["climb_rate_fpm"] = round(s16(data[pos:pos + 2]) * 6.25, 2); pos += 2
             elif frn == 19:                 # I011/270 Target Size and Orientation
                 extra, pos = _cat11__decode_270(data, pos); track.update(extra)
             elif frn == 20:                 # I011/390 Flight Plan Related Data
@@ -2704,7 +2104,7 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 tracks_in_alert = []
                 for _ in range(rep):
                     if pos + 2 > len(data): break
-                    tracks_in_alert.append(_cat11__u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
+                    tracks_in_alert.append(u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
                 if tracks_in_alert: track["tracks_in_alert"] = tracks_in_alert
             elif frn == 26:                 # I011/610 Holdbar Status
                 if pos >= len(data): return track, len(data)
@@ -2712,11 +2112,11 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 holdbars = []
                 for _ in range(rep):
                     if pos + 2 > len(data): break
-                    v = _cat11__u16(data[pos:pos + 2]); pos += 2
+                    v = u16(data[pos:pos + 2]); pos += 2
                     holdbars.append({"bank": (v >> 12) & 0x0F, "indicators_raw": v & 0x0FFF})
                 if holdbars: track["holdbar_status"] = holdbars
             elif frn in (27, 28):           # I011/SP, I011/RE
-                pos = _cat11__skip_len_field(data, pos)
+                pos = skip_len_field(data, pos)
             else:
                 return track, len(data)
         except ValueError:
@@ -2751,8 +2151,6 @@ def _cat11_decode_cat011_record(data: bytes, pos: int, site_lat=None, site_lon=N
 # ==========================================================================
 
 
-_cat15_CAT_015 = 15
-
 _cat15__MSG_TYPES = {
     1: "measurement_plot", 2: "measurement_track",
     3: "sensor_centric_plot", 4: "sensor_centric_track",
@@ -2763,41 +2161,7 @@ _cat15__TTAX = {0: "actual", 1: "reference", 2: "synthetic", 3: "simulated_repla
 _cat15__SCD = {0: "unknown", 1: "forward", 2: "backward", 3: "static"}
 
 
-def _cat15_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat15__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat15__s8(b: int) -> int: return b - 256 if b & 0x80 else b
-
-def _cat15__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat15__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat15__s24(b: bytes) -> int:
-    v = int.from_bytes(b, "big")
-    return v - (1 << 24) if v & (1 << 23) else v
-
 def _cat15__u24(b: bytes) -> int: return int.from_bytes(b, "big")
-
-def _cat15__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-def _cat15__signed_bits(value: int, width: int) -> int:
-    sign = 1 << (width - 1)
-    return value - (1 << width) if value & sign else value
 
 
 def _cat15__polar_to_wgs84(radar_lat: float, radar_lon: float,
@@ -2815,29 +2179,15 @@ def _cat15__polar_to_wgs84(radar_lat: float, radar_lon: float,
     return math.degrees(lat2), math.degrees(lon2)
 
 
-def _cat15__presence(data: bytes, pos: int, maximum: int) -> tuple[list[bool], int]:
-    present: list[bool] = []
-    for _ in range(maximum):
-        if pos >= len(data):
-            raise ValueError("truncated ASTERIX compound presence map")
-        byte = data[pos]; pos += 1
-        present.extend(bool(byte & (1 << shift)) for shift in range(7, 0, -1))
-        if not byte & 1:
-            return present, pos
-    if data[pos - 1] & 1:
-        raise ValueError("unsupported ASTERIX compound presence extension")
-    return present, pos
-
-
 def _cat15__decode_270(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/270 Target Size and Orientation: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("len", "wdt", "hgt", "ort")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if pos + 2 > len(data): return out, len(data)
-        raw = _cat15__u16(data[pos:pos + 2]); pos += 2
+        raw = u16(data[pos:pos + 2]); pos += 2
         if name == "ort":
             out["orientation_deg"] = round(raw * 360.0 / 65536.0, 3)
         else:
@@ -2848,38 +2198,38 @@ def _cat15__decode_270(data: bytes, pos: int) -> tuple[dict, int]:
 def _cat15__decode_600(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/600 Horizontal Position Information: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("p84", "hpr", "hpp")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "p84":
             if pos + 8 > len(data): return out, len(data)
             scale = 180.0 / 2**31
-            out["lat_deg"] = round(_cat15__s32(data[pos:pos + 4]) * scale, 7)
-            out["lon_deg"] = round(_cat15__s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
+            out["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 7)
+            out["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
         elif name == "hpr":
             if pos + 5 > len(data): return out, len(data)
-            out["hpos_resolution_x_m"] = round(_cat15__u16(data[pos:pos + 2]) * 0.5, 2)
-            out["hpos_resolution_y_m"] = round(_cat15__u16(data[pos + 2:pos + 4]) * 0.5, 2)
-            out["hpos_resolution_corr_xy"] = round(_cat15__s8(data[pos + 4]) / 128.0, 4); pos += 5
+            out["hpos_resolution_x_m"] = round(u16(data[pos:pos + 2]) * 0.5, 2)
+            out["hpos_resolution_y_m"] = round(u16(data[pos + 2:pos + 4]) * 0.5, 2)
+            out["hpos_resolution_corr_xy"] = round(s8(data[pos + 4]) / 128.0, 4); pos += 5
         elif name == "hpp":
             if pos + 5 > len(data): return out, len(data)
-            out["hpos_precision_x_m"] = round(_cat15__u16(data[pos:pos + 2]) * 0.25, 2)
-            out["hpos_precision_y_m"] = round(_cat15__u16(data[pos + 2:pos + 4]) * 0.25, 2)
-            out["hpos_precision_corr_xy"] = round(_cat15__s8(data[pos + 4]) / 128.0, 4); pos += 5
+            out["hpos_precision_x_m"] = round(u16(data[pos:pos + 2]) * 0.25, 2)
+            out["hpos_precision_y_m"] = round(u16(data[pos + 2:pos + 4]) * 0.25, 2)
+            out["hpos_precision_corr_xy"] = round(s8(data[pos + 4]) / 128.0, 4); pos += 5
     return out, pos
 
 
 def _cat15__decode_601(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/601 Geometric Height Information: compound, up to 2 presence bytes."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 2)
+    flags, pos = presence(data, pos, 2)
     names = ("gh", "rsgh", "sdgh", "ci6", "ci9", "coghhp", "coghhv", "coghha")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "gh":
             if pos + 3 > len(data): return out, len(data)
-            out["geo_height_m"] = round(_cat15__s24(data[pos:pos + 3]) * 0.01, 2); pos += 3
+            out["geo_height_m"] = round(s24(data[pos:pos + 3]) * 0.01, 2); pos += 3
         elif name == "rsgh":
             if pos + 3 > len(data): return out, len(data)
             out["geo_height_resolution_m"] = round(_cat15__u24(data[pos:pos + 3]) * 0.01, 2); pos += 3
@@ -2894,97 +2244,97 @@ def _cat15__decode_601(data: bytes, pos: int) -> tuple[dict, int]:
         elif name in ("coghhp", "coghhv", "coghha"):
             if pos + 2 > len(data): return out, len(data)
             suffix = name[4:]
-            out["corr_geo_height_{}_x".format(suffix)] = round(_cat15__s8(data[pos]) / 128.0, 4)
-            out["corr_geo_height_{}_y".format(suffix)] = round(_cat15__s8(data[pos + 1]) / 128.0, 4); pos += 2
+            out["corr_geo_height_{}_x".format(suffix)] = round(s8(data[pos]) / 128.0, 4)
+            out["corr_geo_height_{}_y".format(suffix)] = round(s8(data[pos + 1]) / 128.0, 4); pos += 2
     return out, pos
 
 
 def _cat15__decode_602(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/602 Horizontal Velocity Information: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("hv", "rshv", "sdhv", "cohvhp")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "hv":
             if pos + 5 > len(data): return out, len(data)
             v = int.from_bytes(data[pos:pos + 5], "big"); pos += 5
-            out["hvel_x_ms"] = round(_cat15__signed_bits((v >> 20) & 0xFFFFF, 20) * 0.01, 2)
-            out["hvel_y_ms"] = round(_cat15__signed_bits(v & 0xFFFFF, 20) * 0.01, 2)
+            out["hvel_x_ms"] = round(signed_bits((v >> 20) & 0xFFFFF, 20) * 0.01, 2)
+            out["hvel_y_ms"] = round(signed_bits(v & 0xFFFFF, 20) * 0.01, 2)
         elif name == "rshv":
             if pos + 5 > len(data): return out, len(data)
-            out["hvel_resolution_x_ms"] = round(_cat15__u16(data[pos:pos + 2]) * 0.01, 2)
-            out["hvel_resolution_y_ms"] = round(_cat15__u16(data[pos + 2:pos + 4]) * 0.01, 2)
-            out["hvel_resolution_corr_xy"] = round(_cat15__s8(data[pos + 4]) / 128.0, 4); pos += 5
+            out["hvel_resolution_x_ms"] = round(u16(data[pos:pos + 2]) * 0.01, 2)
+            out["hvel_resolution_y_ms"] = round(u16(data[pos + 2:pos + 4]) * 0.01, 2)
+            out["hvel_resolution_corr_xy"] = round(s8(data[pos + 4]) / 128.0, 4); pos += 5
         elif name == "sdhv":
             if pos + 5 > len(data): return out, len(data)
-            out["hvel_precision_x_ms"] = round(_cat15__u16(data[pos:pos + 2]) * 0.01, 2)
-            out["hvel_precision_y_ms"] = round(_cat15__u16(data[pos + 2:pos + 4]) * 0.01, 2)
-            out["hvel_precision_corr_xy"] = round(_cat15__s8(data[pos + 4]) / 128.0, 4); pos += 5
+            out["hvel_precision_x_ms"] = round(u16(data[pos:pos + 2]) * 0.01, 2)
+            out["hvel_precision_y_ms"] = round(u16(data[pos + 2:pos + 4]) * 0.01, 2)
+            out["hvel_precision_corr_xy"] = round(s8(data[pos + 4]) / 128.0, 4); pos += 5
         elif name == "cohvhp":
             if pos + 4 > len(data): return out, len(data)
-            out["corr_hvel_x_hpos_x"] = round(_cat15__s8(data[pos]) / 128.0, 4)
-            out["corr_hvel_x_hpos_y"] = round(_cat15__s8(data[pos + 1]) / 128.0, 4)
-            out["corr_hvel_y_hpos_x"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4)
-            out["corr_hvel_y_hpos_y"] = round(_cat15__s8(data[pos + 3]) / 128.0, 4); pos += 4
+            out["corr_hvel_x_hpos_x"] = round(s8(data[pos]) / 128.0, 4)
+            out["corr_hvel_x_hpos_y"] = round(s8(data[pos + 1]) / 128.0, 4)
+            out["corr_hvel_y_hpos_x"] = round(s8(data[pos + 2]) / 128.0, 4)
+            out["corr_hvel_y_hpos_y"] = round(s8(data[pos + 3]) / 128.0, 4); pos += 4
     return out, pos
 
 
 def _cat15__decode_603(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/603 Horizontal Acceleration Information: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("ha", "sdha", "cohahp", "cohahv")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "ha":
             if pos + 3 > len(data): return out, len(data)
             v = _cat15__u24(data[pos:pos + 3]); pos += 3
-            out["haccel_x_ms2"] = round(_cat15__signed_bits((v >> 12) & 0xFFF, 12) / 16.0, 3)
-            out["haccel_y_ms2"] = round(_cat15__signed_bits(v & 0xFFF, 12) / 16.0, 3)
+            out["haccel_x_ms2"] = round(signed_bits((v >> 12) & 0xFFF, 12) / 16.0, 3)
+            out["haccel_y_ms2"] = round(signed_bits(v & 0xFFF, 12) / 16.0, 3)
         elif name == "sdha":
             if pos + 4 > len(data): return out, len(data)
             v = int.from_bytes(data[pos:pos + 4], "big"); pos += 4
             out["haccel_precision_x_ms2"] = round(((v >> 20) & 0xFFF) / 16.0, 3)
             out["haccel_precision_y_ms2"] = round(((v >> 8) & 0xFFF) / 16.0, 3)
-            out["haccel_precision_corr_xy"] = round(_cat15__s8(v & 0xFF) / 128.0, 4)
+            out["haccel_precision_corr_xy"] = round(s8(v & 0xFF) / 128.0, 4)
         elif name == "cohahp":
             if pos + 4 > len(data): return out, len(data)
-            out["corr_haccel_x_hpos_x"] = round(_cat15__s8(data[pos]) / 128.0, 4)
-            out["corr_haccel_x_hpos_y"] = round(_cat15__s8(data[pos + 1]) / 128.0, 4)
-            out["corr_haccel_y_hpos_x"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4)
-            out["corr_haccel_y_hpos_y"] = round(_cat15__s8(data[pos + 3]) / 128.0, 4); pos += 4
+            out["corr_haccel_x_hpos_x"] = round(s8(data[pos]) / 128.0, 4)
+            out["corr_haccel_x_hpos_y"] = round(s8(data[pos + 1]) / 128.0, 4)
+            out["corr_haccel_y_hpos_x"] = round(s8(data[pos + 2]) / 128.0, 4)
+            out["corr_haccel_y_hpos_y"] = round(s8(data[pos + 3]) / 128.0, 4); pos += 4
         elif name == "cohahv":
             if pos + 4 > len(data): return out, len(data)
-            out["corr_haccel_x_hvel_x"] = round(_cat15__s8(data[pos]) / 128.0, 4)
-            out["corr_haccel_x_hvel_y"] = round(_cat15__s8(data[pos + 1]) / 128.0, 4)
-            out["corr_haccel_y_hvel_x"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4)
-            out["corr_haccel_y_hvel_y"] = round(_cat15__s8(data[pos + 3]) / 128.0, 4); pos += 4
+            out["corr_haccel_x_hvel_x"] = round(s8(data[pos]) / 128.0, 4)
+            out["corr_haccel_x_hvel_y"] = round(s8(data[pos + 1]) / 128.0, 4)
+            out["corr_haccel_y_hvel_x"] = round(s8(data[pos + 2]) / 128.0, 4)
+            out["corr_haccel_y_hvel_y"] = round(s8(data[pos + 3]) / 128.0, 4); pos += 4
     return out, pos
 
 
 def _cat15__decode_604(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/604 Vertical Velocity Information: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("vv", "rsvv", "sdvv", "covvhp", "covvhv", "covvha")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "vv":
             if pos + 3 > len(data): return out, len(data)
-            out["vvel_ms"] = round(_cat15__s24(data[pos:pos + 3]) * 0.01, 2); pos += 3
+            out["vvel_ms"] = round(s24(data[pos:pos + 3]) * 0.01, 2); pos += 3
         elif name == "rsvv":
             if pos + 2 > len(data): return out, len(data)
-            out["vvel_resolution_ms"] = round(_cat15__u16(data[pos:pos + 2]) * 0.01, 2); pos += 2
+            out["vvel_resolution_ms"] = round(u16(data[pos:pos + 2]) * 0.01, 2); pos += 2
         elif name == "sdvv":
             if pos + 3 > len(data): return out, len(data)
-            out["vvel_precision_ms"] = round(_cat15__u16(data[pos:pos + 2]) * 0.01, 2)
-            out["corr_vvel_geo_height"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4); pos += 3
+            out["vvel_precision_ms"] = round(u16(data[pos:pos + 2]) * 0.01, 2)
+            out["corr_vvel_geo_height"] = round(s8(data[pos + 2]) / 128.0, 4); pos += 3
         elif name in ("covvhp", "covvhv", "covvha"):
             if pos + 2 > len(data): return out, len(data)
             suffix = name[4:]
-            out["corr_vvel_{}_x".format(suffix)] = round(_cat15__s8(data[pos]) / 128.0, 4)
-            out["corr_vvel_{}_y".format(suffix)] = round(_cat15__s8(data[pos + 1]) / 128.0, 4); pos += 2
+            out["corr_vvel_{}_x".format(suffix)] = round(s8(data[pos]) / 128.0, 4)
+            out["corr_vvel_{}_y".format(suffix)] = round(s8(data[pos + 1]) / 128.0, 4); pos += 2
     return out, pos
 
 
@@ -2993,36 +2343,36 @@ def _cat15__decode_605(data: bytes, pos: int) -> tuple[dict, int]:
     this "Vertical Velocity Information" a second time — content and UAP
     position confirm it is acceleration): compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("va", "rsva", "covahp", "covahv", "covaha")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "va":
             if pos + 2 > len(data): return out, len(data)
-            out["vaccel_ms2"] = round(_cat15__s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
+            out["vaccel_ms2"] = round(s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
         elif name == "rsva":
             if pos + 4 > len(data): return out, len(data)
-            out["vaccel_precision_ms2"] = round(_cat15__u16(data[pos:pos + 2]) * 0.01, 2)
-            out["corr_vaccel_geo_height"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4)
-            out["corr_vaccel_vvel"] = round(_cat15__s8(data[pos + 3]) / 128.0, 4); pos += 4
+            out["vaccel_precision_ms2"] = round(u16(data[pos:pos + 2]) * 0.01, 2)
+            out["corr_vaccel_geo_height"] = round(s8(data[pos + 2]) / 128.0, 4)
+            out["corr_vaccel_vvel"] = round(s8(data[pos + 3]) / 128.0, 4); pos += 4
         elif name in ("covahp", "covahv", "covaha"):
             if pos + 2 > len(data): return out, len(data)
             suffix = name[4:]
-            out["corr_vaccel_{}_x".format(suffix)] = round(_cat15__s8(data[pos]) / 128.0, 4)
-            out["corr_vaccel_{}_y".format(suffix)] = round(_cat15__s8(data[pos + 1]) / 128.0, 4); pos += 2
+            out["corr_vaccel_{}_x".format(suffix)] = round(s8(data[pos]) / 128.0, 4)
+            out["corr_vaccel_{}_y".format(suffix)] = round(s8(data[pos + 1]) / 128.0, 4); pos += 2
     return out, pos
 
 
 def _cat15__decode_625(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/625 Range Information: compound, up to 2 presence bytes."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 2)
+    flags, pos = presence(data, pos, 2)
     names = ("r", "rsr", "sdr", "rr", "rsrr", "sdrr", "ra", "sdra")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "r":
             if pos + 3 > len(data): return out, len(data)
-            out["range_m"] = round(_cat15__s24(data[pos:pos + 3]) * 0.1, 1); pos += 3
+            out["range_m"] = round(s24(data[pos:pos + 3]) * 0.1, 1); pos += 3
         elif name == "rsr":
             if pos + 3 > len(data): return out, len(data)
             out["range_resolution_m"] = round(_cat15__u24(data[pos:pos + 3]) * 0.1, 1); pos += 3
@@ -3031,45 +2381,45 @@ def _cat15__decode_625(data: bytes, pos: int) -> tuple[dict, int]:
             out["range_precision_m"] = round(_cat15__u24(data[pos:pos + 3]) * 0.1, 1); pos += 3
         elif name == "rr":
             if pos + 3 > len(data): return out, len(data)
-            out["range_rate_ms"] = round(_cat15__s24(data[pos:pos + 3]) * 0.1, 2); pos += 3
+            out["range_rate_ms"] = round(s24(data[pos:pos + 3]) * 0.1, 2); pos += 3
         elif name == "rsrr":
             if pos + 3 > len(data): return out, len(data)
             out["range_rate_resolution_ms"] = round(_cat15__u24(data[pos:pos + 3]) * 0.1, 2); pos += 3
         elif name == "sdrr":
             if pos + 4 > len(data): return out, len(data)
             out["range_rate_precision_ms"] = round(_cat15__u24(data[pos:pos + 3]) * 0.1, 2)
-            out["corr_range_rate_range"] = round(_cat15__s8(data[pos + 3]) / 128.0, 4); pos += 4
+            out["corr_range_rate_range"] = round(s8(data[pos + 3]) / 128.0, 4); pos += 4
         elif name == "ra":
             if pos + 2 > len(data): return out, len(data)
-            out["range_accel_ms2"] = round(_cat15__s16(data[pos:pos + 2]) / 64.0, 3); pos += 2
+            out["range_accel_ms2"] = round(s16(data[pos:pos + 2]) / 64.0, 3); pos += 2
         elif name == "sdra":
             if pos + 4 > len(data): return out, len(data)
-            out["range_accel_precision_ms2"] = round(_cat15__u16(data[pos:pos + 2]) / 128.0, 4)
-            out["corr_range_accel_range"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4)
-            out["corr_range_accel_range_rate"] = round(_cat15__s8(data[pos + 3]) / 128.0, 4); pos += 4
+            out["range_accel_precision_ms2"] = round(u16(data[pos:pos + 2]) / 128.0, 4)
+            out["corr_range_accel_range"] = round(s8(data[pos + 2]) / 128.0, 4)
+            out["corr_range_accel_range_rate"] = round(s8(data[pos + 3]) / 128.0, 4); pos += 4
     return out, pos
 
 
 def _cat15__decode_626(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/626 Doppler Information: compound, up to 2 presence bytes."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 2)
+    flags, pos = presence(data, pos, 2)
     names = ("dv", "sddv", "da", "sdda", "codvr", "codvrr", "codvra", "codar", "codarr", "codara")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "dv":
             if pos + 3 > len(data): return out, len(data)
-            out["doppler_vel_ms"] = round(_cat15__s24(data[pos:pos + 3]) * 0.01, 2); pos += 3
+            out["doppler_vel_ms"] = round(s24(data[pos:pos + 3]) * 0.01, 2); pos += 3
         elif name == "sddv":
             if pos + 2 > len(data): return out, len(data)
-            out["doppler_vel_precision_ms"] = round(_cat15__u16(data[pos:pos + 2]) / 64.0, 3); pos += 2
+            out["doppler_vel_precision_ms"] = round(u16(data[pos:pos + 2]) / 64.0, 3); pos += 2
         elif name == "da":
             if pos + 2 > len(data): return out, len(data)
-            out["doppler_accel_ms2"] = round(_cat15__s16(data[pos:pos + 2]) / 64.0, 3); pos += 2
+            out["doppler_accel_ms2"] = round(s16(data[pos:pos + 2]) / 64.0, 3); pos += 2
         elif name == "sdda":
             if pos + 3 > len(data): return out, len(data)
-            out["doppler_accel_precision_ms2"] = round(_cat15__u16(data[pos:pos + 2]) / 64.0, 3)
-            out["corr_doppler_accel_vel"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4); pos += 3
+            out["doppler_accel_precision_ms2"] = round(u16(data[pos:pos + 2]) / 64.0, 3)
+            out["corr_doppler_accel_vel"] = round(s8(data[pos + 2]) / 128.0, 4); pos += 3
         else:
             if pos >= len(data): return out, len(data)
             key = {
@@ -3077,91 +2427,91 @@ def _cat15__decode_626(data: bytes, pos: int) -> tuple[dict, int]:
                 "codvra": "corr_doppler_vel_range_accel", "codar": "corr_doppler_accel_range",
                 "codarr": "corr_doppler_accel_range_rate", "codara": "corr_doppler_accel_range_accel",
             }[name]
-            out[key] = round(_cat15__s8(data[pos]) / 128.0, 4); pos += 1
+            out[key] = round(s8(data[pos]) / 128.0, 4); pos += 1
     return out, pos
 
 
 def _cat15__decode_627(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/627 Azimuth Information: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("az", "rsaz", "sdasz", "azr", "sdazr", "azex")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "az":
             if pos + 2 > len(data): return out, len(data)
-            out["azimuth_deg"] = round(_cat15__u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3); pos += 2
+            out["azimuth_deg"] = round(u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3); pos += 2
         elif name == "rsaz":
             if pos + 2 > len(data): return out, len(data)
-            out["azimuth_resolution_deg"] = round(_cat15__u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
+            out["azimuth_resolution_deg"] = round(u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
         elif name == "sdasz":
             if pos + 2 > len(data): return out, len(data)
-            out["azimuth_precision_deg"] = round(_cat15__u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
+            out["azimuth_precision_deg"] = round(u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
         elif name == "azr":
             if pos + 2 > len(data): return out, len(data)
-            out["azimuth_rate_degs"] = round(_cat15__s16(data[pos:pos + 2]) * 180.0 / 65536.0, 4); pos += 2
+            out["azimuth_rate_degs"] = round(s16(data[pos:pos + 2]) * 180.0 / 65536.0, 4); pos += 2
         elif name == "sdazr":
             if pos + 3 > len(data): return out, len(data)
-            out["azimuth_rate_precision_degs"] = round(_cat15__u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4)
-            out["corr_azimuth_rate_azimuth"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4); pos += 3
+            out["azimuth_rate_precision_degs"] = round(u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4)
+            out["corr_azimuth_rate_azimuth"] = round(s8(data[pos + 2]) / 128.0, 4); pos += 3
         elif name == "azex":
             if pos + 4 > len(data): return out, len(data)
-            out["azimuth_extent_start_deg"] = round(_cat15__u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3)
-            out["azimuth_extent_end_deg"] = round(_cat15__u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 3); pos += 4
+            out["azimuth_extent_start_deg"] = round(u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3)
+            out["azimuth_extent_end_deg"] = round(u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 3); pos += 4
     return out, pos
 
 
 def _cat15__decode_628(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/628 Elevation Information: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("el", "rsel", "sdel", "er", "sder", "elex")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name == "el":
             if pos + 2 > len(data): return out, len(data)
-            out["elevation_deg"] = round(_cat15__s16(data[pos:pos + 2]) * 180.0 / 65536.0, 4); pos += 2
+            out["elevation_deg"] = round(s16(data[pos:pos + 2]) * 180.0 / 65536.0, 4); pos += 2
         elif name == "rsel":
             if pos + 2 > len(data): return out, len(data)
-            out["elevation_resolution_deg"] = round(_cat15__u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
+            out["elevation_resolution_deg"] = round(u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
         elif name == "sdel":
             if pos + 2 > len(data): return out, len(data)
-            out["elevation_precision_deg"] = round(_cat15__u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
+            out["elevation_precision_deg"] = round(u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4); pos += 2
         elif name == "er":
             if pos + 2 > len(data): return out, len(data)
-            out["elevation_rate_degs"] = round(_cat15__s16(data[pos:pos + 2]) * 180.0 / 65536.0, 4); pos += 2
+            out["elevation_rate_degs"] = round(s16(data[pos:pos + 2]) * 180.0 / 65536.0, 4); pos += 2
         elif name == "sder":
             if pos + 3 > len(data): return out, len(data)
-            out["elevation_rate_precision_degs"] = round(_cat15__u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4)
-            out["corr_elevation_rate_elevation"] = round(_cat15__s8(data[pos + 2]) / 128.0, 4); pos += 3
+            out["elevation_rate_precision_degs"] = round(u16(data[pos:pos + 2]) * 45.0 / 65536.0, 4)
+            out["corr_elevation_rate_elevation"] = round(s8(data[pos + 2]) / 128.0, 4); pos += 3
         elif name == "elex":
             if pos + 4 > len(data): return out, len(data)
-            out["elevation_extent_start_deg"] = round(_cat15__s16(data[pos:pos + 2]) * 180.0 / 65536.0, 3)
-            out["elevation_extent_end_deg"] = round(_cat15__s16(data[pos + 2:pos + 4]) * 180.0 / 65536.0, 3); pos += 4
+            out["elevation_extent_start_deg"] = round(s16(data[pos:pos + 2]) * 180.0 / 65536.0, 3)
+            out["elevation_extent_end_deg"] = round(s16(data[pos + 2:pos + 4]) * 180.0 / 65536.0, 3); pos += 4
     return out, pos
 
 
 def _cat15__decode_630(data: bytes, pos: int) -> tuple[dict, int]:
     """I015/630 Path Quality: compound, 1 presence byte."""
     out: dict = {}
-    flags, pos = _cat15__presence(data, pos, 1)
+    flags, pos = presence(data, pos, 1)
     names = ("dpp", "dps", "rpp", "rps")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
         if name in ("dpp", "dps", "rps"):
             if pos >= len(data): return out, len(data)
             key = {"dpp": "direct_path_power_db", "dps": "direct_path_snr_db", "rps": "reflected_path_snr_db"}[name]
-            out[key] = _cat15__s8(data[pos]); pos += 1
+            out[key] = s8(data[pos]); pos += 1
         elif name == "rpp":
             if pos + 2 > len(data): return out, len(data)
-            v = _cat15__u16(data[pos:pos + 2]); pos += 2
-            out["reflected_path_power_db"] = _cat15__signed_bits(v & 0x1FF, 9)
+            v = u16(data[pos:pos + 2]); pos += 2
+            out["reflected_path_power_db"] = signed_bits(v & 0x1FF, 9)
     return out, pos
 
 
 def _cat15_decode_cat015_record(data: bytes, pos: int, site_lat=None, site_lon=None):
     """Decode exactly the public EUROCONTROL CAT-015 Edition 1.2 UAP."""
-    fspec, pos = _cat15_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-15 Ed.1.2"}
 
     for frn, present in enumerate(fspec):
@@ -3203,7 +2553,7 @@ def _cat15_decode_cat015_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 track["tod_s"] = _cat15__u24(data[pos:pos + 3]) / 128.0; pos += 3
             elif frn == 6:                  # I015/161 Track/Plot Number
                 if pos + 2 > len(data): return track, len(data)
-                track["track_num"] = _cat15__u16(data[pos:pos + 2]); pos += 2
+                track["track_num"] = u16(data[pos:pos + 2]); pos += 2
             elif frn == 7:                  # I015/170 Track/Plot Status (FX)
                 if pos >= len(data): return track, len(data)
                 b = data[pos]; pos += 1
@@ -3218,7 +2568,7 @@ def _cat15_decode_cat015_record(data: bytes, pos: int, site_lat=None, site_lon=N
                     b = data[pos]; pos += 1
             elif frn == 8:                  # I015/050 Update Period
                 if pos + 2 > len(data): return track, len(data)
-                track["update_period_s"] = round((_cat15__u16(data[pos:pos + 2]) & 0x3FFF) / 128.0, 3); pos += 2
+                track["update_period_s"] = round((u16(data[pos:pos + 2]) & 0x3FFF) / 128.0, 3); pos += 2
             elif frn == 9:                  # I015/270 Target Size and Orientation
                 extra, pos = _cat15__decode_270(data, pos); track.update(extra)
             elif frn == 10:                 # I015/300 Object Classification (repetitive 1, 2B/entry)
@@ -3227,12 +2577,12 @@ def _cat15_decode_cat015_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 classes = []
                 for _ in range(rep):
                     if pos + 2 > len(data): break
-                    v = _cat15__u16(data[pos:pos + 2]); pos += 2
+                    v = u16(data[pos:pos + 2]); pos += 2
                     classes.append({"class": (v >> 7) & 0x1FF, "probability": v & 0x7F})
                 if classes: track["object_classification"] = classes
             elif frn == 11:                 # I015/400 Measurement Identifier
                 if pos + 5 > len(data): return track, len(data)
-                track["pair_id"] = _cat15__u16(data[pos:pos + 2])
+                track["pair_id"] = u16(data[pos:pos + 2])
                 track["observation_num"] = _cat15__u24(data[pos + 2:pos + 5]); pos += 5
             elif frn == 12:                 # I015/600 Horizontal Position Information
                 extra, pos = _cat15__decode_600(data, pos); track.update(extra)
@@ -3271,15 +2621,15 @@ def _cat15_decode_cat015_record(data: bytes, pos: int, site_lat=None, site_lon=N
                 for _ in range(rep):
                     if pos + 8 > len(data): break
                     contours.append({
-                        "azimuth_deg": round(_cat15__u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3),
-                        "elevation_deg": round(_cat15__s16(data[pos + 2:pos + 4]) * 180.0 / 65536.0, 3),
-                        "range_stop_m": round(_cat15__u16(data[pos + 4:pos + 6]) * 10000.0 / 65536.0, 2),
-                        "range_start_m": round(_cat15__u16(data[pos + 6:pos + 8]) * 10000.0 / 65536.0, 2),
+                        "azimuth_deg": round(u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3),
+                        "elevation_deg": round(s16(data[pos + 2:pos + 4]) * 180.0 / 65536.0, 3),
+                        "range_stop_m": round(u16(data[pos + 4:pos + 6]) * 10000.0 / 65536.0, 2),
+                        "range_start_m": round(u16(data[pos + 6:pos + 8]) * 10000.0 / 65536.0, 2),
                     })
                     pos += 8
                 if contours: track["contours"] = contours
             elif frn == 25:                 # I015/SP
-                pos = _cat15__skip_len_field(data, pos)
+                pos = skip_len_field(data, pos)
             else:
                 return track, len(data)
         except ValueError:
@@ -3312,38 +2662,13 @@ def _cat15_decode_cat015_record(data: bytes, pos: int, site_lat=None, site_lon=N
 # ==========================================================================
 
 
-_cat16_CAT_016 = 16
-
 _cat16__MSG_TYPES = {1: "system_configuration", 2: "transmitter_receiver_configuration"}
-
-
-def _cat16_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat16__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat16__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat16__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
 
 
 def _cat16_decode_cat016(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat16_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -3380,11 +2705,11 @@ def _cat16_decode_cat016(data: bytes) -> dict | None:
         elif frn == 6:                  # I016/400 Position of System Reference Point
             if pos + 8 > len(data): break
             scale = 180.0 / 2**31
-            msg["lat_deg"] = round(_cat16__s32(data[pos:pos + 4]) * scale, 7)
-            msg["lon_deg"] = round(_cat16__s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
+            msg["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 7)
+            msg["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
         elif frn == 7:                  # I016/405 Height of System Reference Point
             if pos + 2 > len(data): break
-            msg["height_m"] = round(_cat16__s16(data[pos:pos + 2]) * 0.25, 2); pos += 2
+            msg["height_m"] = round(s16(data[pos:pos + 2]) * 0.25, 2); pos += 2
         elif frn == 8:                  # I016/410 Transmitter Properties (repetitive 1, 21B/entry)
             if pos >= len(data): break
             rep = data[pos]; pos += 1
@@ -3395,10 +2720,10 @@ def _cat16_decode_cat016(data: bytes) -> dict | None:
                 v = int.from_bytes(data[pos + 16:pos + 21], "big")  # TTO(32)+spare(4)+ATO(20)+PCI(16) = 72 bits
                 transmitters.append({
                     "transmitter_id": struct.unpack(">H", data[pos:pos + 2])[0],
-                    "lat_deg": round(_cat16__s32(data[pos + 2:pos + 6]) * scale, 7),
-                    "lon_deg": round(_cat16__s32(data[pos + 6:pos + 10]) * scale, 7),
-                    "altitude_m": round(_cat16__s16(data[pos + 10:pos + 12]) * 0.25, 2),
-                    "tx_time_offset_ns": _cat16__s32(data[pos + 12:pos + 16]) * 2,
+                    "lat_deg": round(s32(data[pos + 2:pos + 6]) * scale, 7),
+                    "lon_deg": round(s32(data[pos + 6:pos + 10]) * scale, 7),
+                    "altitude_m": round(s16(data[pos + 10:pos + 12]) * 0.25, 2),
+                    "tx_time_offset_ns": s32(data[pos + 12:pos + 16]) * 2,
                     "tx_time_offset_accuracy_ns": (v >> 16) & 0xFFFFF,
                     "parallel_transmitter_index": v & 0xFFFF,
                 })
@@ -3413,16 +2738,18 @@ def _cat16_decode_cat016(data: bytes) -> dict | None:
                 if pos + 12 > len(data): break
                 receivers.append({
                     "receiver_id": struct.unpack(">H", data[pos:pos + 2])[0],
-                    "lat_deg": round(_cat16__s32(data[pos + 2:pos + 6]) * scale, 7),
-                    "lon_deg": round(_cat16__s32(data[pos + 6:pos + 10]) * scale, 7),
-                    "altitude_m": round(_cat16__s16(data[pos + 10:pos + 12]) * 0.25, 2),
+                    "lat_deg": round(s32(data[pos + 2:pos + 6]) * scale, 7),
+                    "lon_deg": round(s32(data[pos + 6:pos + 10]) * scale, 7),
+                    "altitude_m": round(s16(data[pos + 10:pos + 12]) * 0.25, 2),
                 })
                 pos += 12
             if receivers: msg["receivers"] = receivers
         elif frn == 10:                 # I016/SP
-            pos = _cat16__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -3440,8 +2767,6 @@ def _cat16_decode_cat016(data: bytes) -> dict | None:
 # ==========================================================================
 
 
-_cat17_CAT_017 = 17
-
 _cat17__MSG_TYPES = {
     0: "network_information", 10: "track_data", 20: "track_data_request",
     21: "track_data_stop", 22: "cancel_track_data_request",
@@ -3457,35 +2782,12 @@ _cat17__CA = {
 }
 
 
-def _cat17_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat17__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat17__s24(b: bytes) -> int:
-    v = int.from_bytes(b, "big")
-    return v - (1 << 24) if v & (1 << 23) else v
-
-
 _CAT17_POSITION_LSB_EXP = 23     # I017/045 LSB = 180 / 2**23 degrees, see the decision comment in the decoder
 
 
 def _cat17_decode_cat017_record(data: bytes, pos: int):
     """Decode exactly the public EUROCONTROL CAT-017 Edition 1.3 UAP."""
-    fspec, pos = _cat17_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-17 Ed.1.3"}
 
     for frn, present in enumerate(fspec):
@@ -3524,8 +2826,8 @@ def _cat17_decode_cat017_record(data: bytes, pos: int):
             # do that before relying on CAT-017 positions (and change _CAT17_POSITION_LSB_EXP together with the encoder).
             if pos + 6 > len(data): return track, len(data)
             scale = 180.0 / 2**_CAT17_POSITION_LSB_EXP
-            track["lat_deg"] = round(_cat17__s24(data[pos:pos + 3]) * scale, 6)
-            track["lon_deg"] = round(_cat17__s24(data[pos + 3:pos + 6]) * scale, 6); pos += 6
+            track["lat_deg"] = round(s24(data[pos:pos + 3]) * scale, 6)
+            track["lon_deg"] = round(s24(data[pos + 3:pos + 6]) * scale, 6); pos += 6
         elif frn == 8:                  # I017/070 Mode-3/A Code
             if pos + 2 > len(data): return track, len(data)
             b1, b2 = data[pos], data[pos + 1]; pos += 2
@@ -3569,7 +2871,7 @@ def _cat17_decode_cat017_record(data: bytes, pos: int):
         elif 15 <= frn <= 19:           # spare (no encoded item)
             continue
         elif frn == 20:                 # I017/SP
-            pos = _cat17__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             return track, len(data)
     return track, pos
@@ -3602,10 +2904,6 @@ def _cat17_decode_cat017_record(data: bytes, pos: int):
 # ==========================================================================
 
 
-_cat18_CAT_018 = 18
-
-_cat18__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
-
 _cat18__MSG_TYPES = {
     0: "associate_req", 1: "associate_resp", 2: "release_req", 3: "release_resp",
     4: "abort_req", 5: "keep_alive", 16: "aircraft_report", 17: "aircraft_command",
@@ -3630,179 +2928,8 @@ _cat18__DIAG = {
 
 _cat18__PACKET_TYPE = {0: "svc", 1: "msp", 2: "route"}
 
-_cat18__COM = {
-    0: "surveillance_only", 1: "comm_a_b", 2: "comm_a_b_uplink_elm",
-    3: "comm_a_b_uplink_downlink_elm", 4: "level5_transponder",
-}
 
 _cat18__REPLY_DEST = {0: "data_link_only", 1: "surveillance_only", 2: "both"}
-
-
-def _cat18_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat18__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat18__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat18__signed_bits(value: int, width: int) -> int:
-    sign = 1 << (width - 1)
-    return value - (1 << width) if value & sign else value
-
-
-def _cat18__decode_callsign(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat18__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-
-def _cat18__decode_bds50(mb: bytes) -> dict:
-    """BDS 5,0 Track and Turn Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    if _bit(1):  out["roll_deg"]         = round(_sgn(2, 11) * 45.0 / 256.0, 1)
-    # bits 13-23 (11 bits: sign + 10-bit magnitude), not 13-22 — see
-    # _cat48__decode_bds50's identical fix for the derivation (verified
-    # against pyModeS's bds50.py).
-    if _bit(12): out["true_track_deg"]   = round(_uns(13, 23) * 360.0 / 2048.0, 2)
-    if _bit(24): out["bds_gs_kt"]        = round(_uns(25, 34) * 2.0, 0)
-    if _bit(35): out["track_rate_degs"]  = round(_sgn(36, 45) * 8.0 / 256.0, 2)
-    if _bit(46): out["tas_kt"]           = round(_uns(47, 56) * 2.0, 0)
-    return out
-
-
-def _cat18__decode_bds60(mb: bytes) -> dict:
-    """BDS 6,0 Heading and Speed Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    # See _cat48__decode_bds50's true_track_deg fix: same off-by-one-bit
-    # truncation, same fix (11 bits, 360/2048 scale).
-    if _bit(1):  out["mag_hdg_deg"]  = round(_uns(2, 12) * 360.0 / 2048.0, 2)
-    if _bit(13): out["ias_kt"]       = _uns(14, 23)
-    if _bit(24): out["mach"]         = round(_uns(25, 34) * 2.048 / 512.0, 3)
-    if _bit(35): out["baro_vr_fpm"]  = _sgn(36, 45) * 32
-    if _bit(46): out["ivv_fpm"]      = _sgn(47, 56) * 32
-    return out
-
-
-def _cat18__decode_bds40(mb: bytes) -> dict:
-    """BDS 4,0 Selected Vertical Intention."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    out = {}
-    if _bit(1):  out["sel_alt_mcp_ft"]  = _uns(2, 13) * 16
-    if _bit(14): out["sel_alt_fms_ft"]  = _uns(15, 26) * 16
-    if _bit(27): out["baro_setting_mb"] = round(_uns(28, 39) * 0.1 + 800.0, 1)
-    # MCP mode bits share ONE status gate (bit 48), not three independent
-    # self-gating bits — bits 40-42 (the old positions here) are the
-    # ASTERIX/ICAO Doc 9871 reserved range (39-46, "must be zero"), so this
-    # previously read always-zero spare bits instead of the real vnav/alt-
-    # hold/approach flags at bits 49-51 (verified against pyModeS's
-    # bds40.py).
-    if _bit(48):
-        if _bit(49): out["vnav_active"]     = True
-        if _bit(50): out["alt_hold"]        = True
-        if _bit(51): out["approach_mode"]   = True
-    return out
-
-
-# BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
-def _cat18__decode_bds10(mb: bytes) -> dict:
-    """BDS 1,0 Data Link Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    return {
-        "dlc_continuation_flag": bool(_bit(9)),
-        "overlay_command_capability": bool(_bit(15)),
-        "acas_operational": bool(_bit(16)),
-        "mode_s_subnetwork_version": _uns(17, 23),
-        "transponder_level5": bool(_bit(24)),
-        "mode_s_specific_services": bool(_bit(25)),
-        "uplink_elm_throughput": _uns(26, 28),
-        "downlink_elm_throughput": _uns(29, 32),
-        "aircraft_id_capability": bool(_bit(33)),
-        "squitter_capability": bool(_bit(34)),
-        "surveillance_id_capability": bool(_bit(35)),
-        "common_usage_gicb_capability": bool(_bit(36)),
-        "acas_hybrid_surveillance": bool(_bit(37)),
-        "acas_resolution_advisory": bool(_bit(38)),
-        "acas_rtca_version": _uns(39, 40),
-        "dte_status": _uns(41, 56),
-    }
-
-_cat18__BDS17_CAPABILITY = (
-    "0,5", "0,6", "0,7", "0,8", "0,9", "0,A", "2,0", "2,1",
-    "4,0", "4,1", "4,2", "4,3", "4,4", "4,5", "4,8", "5,0",
-    "5,1", "5,2", "5,3", "5,4", "5,5", "5,6", "5,F", "6,0",
-)
-
-def _cat18__decode_bds17(mb: bytes) -> dict:
-    """BDS 1,7 Common Usage GICB Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    return {"supported_bds": [code for i, code in enumerate(_cat18__BDS17_CAPABILITY)
-                               if (v >> (56 - (i + 1))) & 1]}
-
-
-def _cat18__decode_bds30(mb: bytes) -> dict:
-    """BDS 3,0 ACAS Resolution Advisory."""
-    if len(mb) < 7:
-        return {}
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    # Bit positions verified against pyModeS's bds30.py: ARA[0] (any RA
-    # active) at bit 9, ARA[1] (corrective) at bit 10, ARA[2] (downward
-    # sense) at bit 11, RA-terminated at bit 27, multiple-threat at bit 28
-    # (1-indexed from the payload MSB). The previous bits 5/6/15/16 line up
-    # with none of these — a genuine active TCAS Resolution Advisory
-    # (CLIMB/DESCEND) could be missed or misreported entirely.
-    if not _bit(9):
-        return {}
-    out: dict = {"acas_ra_active": True, "acas_ra_hex": format(v, "014x")}
-    corrective = bool(_bit(10))
-    downward   = bool(_bit(11))
-    if corrective:
-        out["acas_ra_sense"]     = "DESCEND" if downward else "CLIMB"
-        out["acas_ra_corrective"] = True
-    out["acas_ra_terminated"]  = bool(_bit(27))
-    out["acas_multi_threat"]   = bool(_bit(28))
-    return out
-
-
-def _cat18__polar_to_wgs84(radar_lat: float, radar_lon: float,
-                            range_nm: float, azimuth_deg: float):
-    """Haversine forward: slant-polar radar plot -> WGS-84 lat/lon."""
-    d    = range_nm * 1852.0
-    R    = 6_371_000.0
-    lat1 = math.radians(radar_lat)
-    lon1 = math.radians(radar_lon)
-    az   = math.radians(azimuth_deg)
-    lat2 = math.asin(math.sin(lat1) * math.cos(d / R) +
-                     math.cos(lat1) * math.sin(d / R) * math.cos(az))
-    lon2 = lon1 + math.atan2(math.sin(az) * math.sin(d / R) * math.cos(lat1),
-                              math.cos(d / R) - math.sin(lat1) * math.sin(lat2))
-    return math.degrees(lat2), math.degrees(lon2)
 
 
 def _cat18__cartesian_to_wgs84(origin_lat: float, origin_lon: float, x_nm: float, y_nm: float):
@@ -3816,7 +2943,7 @@ def _cat18__cartesian_to_wgs84(origin_lat: float, origin_lon: float, x_nm: float
 
 def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=None):
     """Decode exactly the public EUROCONTROL CAT-018 Edition 1.8 UAP."""
-    fspec, pos = _cat18_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-18 Ed.1.8"}
     bds_code = None
 
@@ -3863,10 +2990,10 @@ def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=N
             track["mode_s_packet_hex"] = data[pos + 1:pos + length].hex(); pos += length
         elif frn == 9:                  # I018/028 GICB Extraction Periodicity
             if pos + 2 > len(data): return track, len(data)
-            track["gicb_periodicity_s"] = _cat18__u16(data[pos:pos + 2]); pos += 2
+            track["gicb_periodicity_s"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 10:                 # I018/030 GICB Properties
             if pos + 2 > len(data): return track, len(data)
-            w = _cat18__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             track["gicb_priority"] = (w >> 11) & 0x1F
             if w & 0x0400: track["gicb_periodicity_strict"] = True
             if w & 0x0200: track["gicb_async_update"] = True
@@ -3883,12 +3010,12 @@ def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=N
         elif frn == 13:                 # I018/029 GICB Extracted (type depends on I018/027's BDS code)
             if pos + 7 > len(data): return track, len(data)
             mb = data[pos:pos + 7]; pos += 7
-            if bds_code == (1, 0): track.update(_cat18__decode_bds10(mb))
-            elif bds_code == (1, 7): track.update(_cat18__decode_bds17(mb))
-            elif bds_code == (3, 0): track.update(_cat18__decode_bds30(mb))
-            elif bds_code == (4, 0): track.update(_cat18__decode_bds40(mb))
-            elif bds_code == (5, 0): track.update(_cat18__decode_bds50(mb))
-            elif bds_code == (6, 0): track.update(_cat18__decode_bds60(mb))
+            if bds_code == (1, 0): track.update(decode_bds10(mb))
+            elif bds_code == (1, 7): track.update(decode_bds17(mb))
+            elif bds_code == (3, 0): track.update(decode_bds30(mb))
+            elif bds_code == (4, 0): track.update(decode_bds40(mb))
+            elif bds_code == (5, 0): track.update(decode_bds50(mb))
+            elif bds_code == (6, 0): track.update(decode_bds60(mb))
             else: track["gicb_extracted_hex"] = mb.hex()
         elif frn == 14:                 # I018/002 Time of Day
             if pos + 3 > len(data): return track, len(data)
@@ -3933,22 +3060,22 @@ def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=N
             if requested: track["report_requested_fields"] = requested
         elif frn == 19:                 # I018/010 Transponder Communications Capability
             if pos >= len(data): return track, len(data)
-            track["comm_capability"] = _cat18__COM.get(data[pos] & 0x07, "reserved"); pos += 1
+            track["comm_capability"] = MODE_S_COM.get(data[pos] & 0x07, "reserved"); pos += 1
         elif frn == 20:                 # I018/011 Capability Report
             if pos + 7 > len(data): return track, len(data)
             track["capability_report_hex"] = data[pos:pos + 7].hex(); pos += 7
         elif frn == 21:                 # I018/014 Aircraft Position Polar
             if pos + 4 > len(data): return track, len(data)
-            rho = _cat18__u16(data[pos:pos + 2]) / 256.0
-            theta = _cat18__u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0; pos += 4
+            rho = u16(data[pos:pos + 2]) / 256.0
+            theta = u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0; pos += 4
             track["range_nm"] = round(rho, 3); track["azimuth_deg"] = round(theta, 3)
             if site_lat is not None and site_lon is not None:
-                lat, lon = _cat18__polar_to_wgs84(site_lat, site_lon, rho, theta)
+                lat, lon = polar_to_wgs84(site_lat, site_lon, rho, theta)
                 track.setdefault("lat_deg", round(lat, 7)); track.setdefault("lon_deg", round(lon, 7))
         elif frn == 22:                 # I018/015 Aircraft Position Cartesian
             if pos + 4 > len(data): return track, len(data)
-            x_nm = _cat18__s16(data[pos:pos + 2]) / 128.0
-            y_nm = _cat18__s16(data[pos + 2:pos + 4]) / 128.0; pos += 4
+            x_nm = s16(data[pos:pos + 2]) / 128.0
+            y_nm = s16(data[pos + 2:pos + 4]) / 128.0; pos += 4
             track["cart_x_nm"] = round(x_nm, 3); track["cart_y_nm"] = round(y_nm, 3)
             if site_lat is not None and site_lon is not None:
                 lat, lon = _cat18__cartesian_to_wgs84(site_lat, site_lon, x_nm, y_nm)
@@ -3976,7 +3103,7 @@ def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=N
             track["current_ii_code"] = b & 0x0F
         elif frn == 28:                 # I018/031 Aircraft Identity (BDS 2,0 callsign)
             if pos + 6 > len(data): return track, len(data)
-            callsign = _cat18__decode_callsign(data[pos:pos + 6]); pos += 6
+            callsign = decode_callsign(data[pos:pos + 6]); pos += 6
             if callsign: track["callsign"] = callsign
         elif frn == 29:                 # I018/032 Aircraft Mode A
             if pos + 2 > len(data): return track, len(data)
@@ -3990,13 +3117,13 @@ def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=N
             if b1 & 0x80: track["flight_level_not_validated"] = True
             if b1 & 0x40: track["flight_level_garbled"] = True
             raw14 = ((b1 << 8) | b2) & 0x3FFF
-            track["flight_level"] = round(_cat18__signed_bits(raw14, 14) * 0.25, 2)
+            track["flight_level"] = round(signed_bits(raw14, 14) * 0.25, 2)
         elif frn == 31:                 # I018/034 Aircraft Speed
             if pos + 2 > len(data): return track, len(data)
-            track["ground_speed_kt"] = round((_cat18__u16(data[pos:pos + 2]) / 16384.0) * 3600.0, 2); track["speed_ms"] = round(track["ground_speed_kt"] * 0.514444, 2); pos += 2
+            track["ground_speed_kt"] = round((u16(data[pos:pos + 2]) / 16384.0) * 3600.0, 2); track["speed_ms"] = round(track["ground_speed_kt"] * 0.514444, 2); pos += 2
         elif frn == 32:                 # I018/035 Aircraft Heading
             if pos + 2 > len(data): return track, len(data)
-            track["heading_deg"] = round(_cat18__u16(data[pos:pos + 2]) * 360.0 / 65536.0, 2); pos += 2
+            track["heading_deg"] = round(u16(data[pos:pos + 2]) * 360.0 / 65536.0, 2); pos += 2
         elif frn == 33:                 # I018/012 Aircraft Coverage Quality Factor
             if pos >= len(data): return track, len(data)
             b = data[pos]; pos += 1
@@ -4022,35 +3149,15 @@ def _cat18_decode_cat018_record(data: bytes, pos: int, site_lat=None, site_lon=N
 # ==========================================================================
 
 
-_cat19_CAT_019 = 19
-
 _cat19__MSG_TYPES = {1: "start_of_update_cycle", 2: "periodic_status", 3: "event_triggered_status"}
 _cat19__NOGO = {0: "operational", 1: "degraded", 2: "nogo", 3: "undefined"}
 _cat19__REFTR = {0: "not_present", 1: "warning", 2: "faulted", 3: "good"}
 
 
-def _cat19_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat19__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
 def _cat19_decode_cat019(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat19_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -4128,13 +3235,12 @@ def _cat19_decode_cat019(data: bytes) -> dict | None:
             msg["undulation_m"] = struct.unpack("b", bytes((data[pos],)))[0]
             pos += 1
         elif frn in (12, 13):           # RE / SP
-            pos = _cat19__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
-
-
-decode_cat019 = _cat19_decode_cat019
 
 
 # ==========================================================================
@@ -4145,194 +3251,10 @@ decode_cat019 = _cat19_decode_cat019
 # CAT-020 is multilateration, not radar — the position is computed from time
 # differences of arrival, so it gets its own modality.
 
-_cat20_CAT_020 = 0x14
-
-_cat20__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
-
-
-def _cat20_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-def _cat20__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat20__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat20__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-def _cat20__s24(b: bytes) -> int:
-    """Sign-extend a 3-byte big-endian integer."""
-    raw = (b[0] << 16) | (b[1] << 8) | b[2]
-    return raw - (1 << 24) if raw >= (1 << 23) else raw
-
-def _cat20__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-def _cat20__decode_callsign(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat20__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-def _cat20__decode_bds50(mb: bytes) -> dict:
-    """BDS 5,0 Track and Turn Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    if _bit(1):  out["roll_deg"]         = round(_sgn(2, 11) * 45.0 / 256.0, 1)
-    # bits 13-23 (11 bits: sign + 10-bit magnitude), not 13-22 — see
-    # _cat48__decode_bds50's identical fix for the derivation (verified
-    # against pyModeS's bds50.py).
-    if _bit(12): out["true_track_deg"]   = round(_uns(13, 23) * 360.0 / 2048.0, 2)
-    if _bit(24): out["bds_gs_kt"]        = round(_uns(25, 34) * 2.0, 0)
-    if _bit(35): out["track_rate_degs"]  = round(_sgn(36, 45) * 8.0 / 256.0, 2)
-    if _bit(46): out["tas_kt"]           = round(_uns(47, 56) * 2.0, 0)
-    return out
-
-def _cat20__decode_bds60(mb: bytes) -> dict:
-    """BDS 6,0 Heading and Speed Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    # See _cat48__decode_bds50's true_track_deg fix: same off-by-one-bit
-    # truncation, same fix (11 bits, 360/2048 scale).
-    if _bit(1):  out["mag_hdg_deg"]  = round(_uns(2, 12) * 360.0 / 2048.0, 2)
-    if _bit(13): out["ias_kt"]       = _uns(14, 23)
-    if _bit(24): out["mach"]         = round(_uns(25, 34) * 2.048 / 512.0, 3)
-    if _bit(35): out["baro_vr_fpm"]  = _sgn(36, 45) * 32
-    if _bit(46): out["ivv_fpm"]      = _sgn(47, 56) * 32
-    return out
-
-def _cat20__gillham_to_ft(code: int) -> int | None:
-    """Decode ASTERIX Mode-C Gillham code (u16 from I048/100 or I020/100 bytes 0-1).
-
-    Byte layout: V G C1 A1 C2 B1 D1 B2 | D2 B4 A4 x x C4 x x
-    Returns altitude in feet, or None if invalid/garbled.
-    """
-    v  = (code >> 15) & 1
-    g  = (code >> 14) & 1
-    if v or g:
-        return None
-    C1 = (code >> 13) & 1; A1 = (code >> 12) & 1; C2 = (code >> 11) & 1
-    B1 = (code >> 10) & 1; D1 = (code >>  9) & 1; B2 = (code >>  8) & 1
-    D2 = (code >>  7) & 1; B4 = (code >>  6) & 1; A4 = (code >>  5) & 1
-    C4 = (code >>  2) & 1
-    if D1 and D2:
-        return None
-    def _gc3(a, b, c):
-        x = a; y = x ^ b; z = y ^ c; return x * 4 + y * 2 + z
-    n_b = _gc3(B1, B2, B4)          # 500ft group (0-7)
-    n_a = A1 * 2 + A4               # A bits are binary-coded (0-3)
-    n_c = _gc3(C1, C2, C4)          # 100ft offset (1-5 valid)
-    if n_c == 0 or n_c > 5:
-        return None
-    n500 = n_b * 4 + (n_a if n_b % 2 else 3 - n_a)
-    return n500 * 500 + (n_c - 1) * 100 - 1200
-
-def _cat20__decode_bds40(mb: bytes) -> dict:
-    """BDS 4,0 Selected Vertical Intention."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    out = {}
-    if _bit(1):  out["sel_alt_mcp_ft"]  = _uns(2, 13) * 16
-    if _bit(14): out["sel_alt_fms_ft"]  = _uns(15, 26) * 16
-    if _bit(27): out["baro_setting_mb"] = round(_uns(28, 39) * 0.1 + 800.0, 1)
-    # MCP mode bits share ONE status gate (bit 48), not three independent
-    # self-gating bits — bits 40-42 (the old positions here) are the
-    # ASTERIX/ICAO Doc 9871 reserved range (39-46, "must be zero"), so this
-    # previously read always-zero spare bits instead of the real vnav/alt-
-    # hold/approach flags at bits 49-51 (verified against pyModeS's
-    # bds40.py).
-    if _bit(48):
-        if _bit(49): out["vnav_active"]     = True
-        if _bit(50): out["alt_hold"]        = True
-        if _bit(51): out["approach_mode"]   = True
-    return out
-
-# BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
-def _cat20__decode_bds10(mb: bytes) -> dict:
-    """BDS 1,0 Data Link Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    return {
-        "dlc_continuation_flag": bool(_bit(9)),
-        "overlay_command_capability": bool(_bit(15)),
-        "acas_operational": bool(_bit(16)),
-        "mode_s_subnetwork_version": _uns(17, 23),
-        "transponder_level5": bool(_bit(24)),
-        "mode_s_specific_services": bool(_bit(25)),
-        "uplink_elm_throughput": _uns(26, 28),
-        "downlink_elm_throughput": _uns(29, 32),
-        "aircraft_id_capability": bool(_bit(33)),
-        "squitter_capability": bool(_bit(34)),
-        "surveillance_id_capability": bool(_bit(35)),
-        "common_usage_gicb_capability": bool(_bit(36)),
-        "acas_hybrid_surveillance": bool(_bit(37)),
-        "acas_resolution_advisory": bool(_bit(38)),
-        "acas_rtca_version": _uns(39, 40),
-        "dte_status": _uns(41, 56),
-    }
-
-_cat20__BDS17_CAPABILITY = (
-    "0,5", "0,6", "0,7", "0,8", "0,9", "0,A", "2,0", "2,1",
-    "4,0", "4,1", "4,2", "4,3", "4,4", "4,5", "4,8", "5,0",
-    "5,1", "5,2", "5,3", "5,4", "5,5", "5,6", "5,F", "6,0",
-)
-
-def _cat20__decode_bds17(mb: bytes) -> dict:
-    """BDS 1,7 Common Usage GICB Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    return {"supported_bds": [code for i, code in enumerate(_cat20__BDS17_CAPABILITY)
-                               if (v >> (56 - (i + 1))) & 1]}
-
-
-def _cat20__decode_bds30(mb: bytes) -> dict:
-    """BDS 3,0 ACAS Resolution Advisory (shared by I048/260, I062/380 sub-10, I020/250)."""
-    if len(mb) < 7:
-        return {}
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    # Bit positions verified against pyModeS's bds30.py: ARA[0] (any RA
-    # active) at bit 9, ARA[1] (corrective) at bit 10, ARA[2] (downward
-    # sense) at bit 11, RA-terminated at bit 27, multiple-threat at bit 28
-    # (1-indexed from the payload MSB). The previous bits 5/6/15/16 line up
-    # with none of these — a genuine active TCAS Resolution Advisory
-    # (CLIMB/DESCEND) could be missed or misreported entirely.
-    if not _bit(9):
-        return {}
-    out: dict = {"acas_ra_active": True, "acas_ra_hex": format(v, "014x")}
-    corrective = bool(_bit(10))
-    downward   = bool(_bit(11))
-    if corrective:
-        out["acas_ra_sense"]     = "DESCEND" if downward else "CLIMB"
-        out["acas_ra_corrective"] = True
-    out["acas_ra_terminated"]  = bool(_bit(27))
-    out["acas_multi_threat"]   = bool(_bit(28))
-    return out
 
 def _cat20_decode_cat020_record(data: bytes, pos: int):
     """Decode one EUROCONTROL CAT-020 Edition 1.11 MLAT record."""
-    fspec, pos = _cat20_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-20 Ed.1.11"}
 
     for frn, present in enumerate(fspec):
@@ -4374,17 +3296,17 @@ def _cat20_decode_cat020_record(data: bytes, pos: int):
         elif frn == 3:                  # I020/041  WGS-84 (4+4 bytes, 180/2^25)
             if pos + 8 > len(data): return track, len(data)
             scale = 180.0 / (2 ** 25)
-            track["lat_deg"] = round(_cat20__s32(data[pos:pos + 4]) * scale, 6)
-            track["lon_deg"] = round(_cat20__s32(data[pos + 4:pos + 8]) * scale, 6)
+            track["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 6)
+            track["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 6)
             pos += 8
         elif frn == 4:                  # I020/042  Cartesian (x 3B + y 3B, 0.5 m)
             if pos + 6 > len(data): return track, len(data)
-            track["x_m"] = round(_cat20__s24(data[pos:pos + 3]) * 0.5, 1)
-            track["y_m"] = round(_cat20__s24(data[pos + 3:pos + 6]) * 0.5, 1)
+            track["x_m"] = round(s24_indexed(data[pos:pos + 3]) * 0.5, 1)
+            track["y_m"] = round(s24_indexed(data[pos + 3:pos + 6]) * 0.5, 1)
             pos += 6
         elif frn == 5:                  # I020/161 Track Number
             if pos + 2 > len(data): return track, len(data)
-            track["track_num"] = _cat20__u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
+            track["track_num"] = u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
         elif frn == 6:                  # I020/170 Track Status
             if pos >= len(data): return track, len(data)
             b = data[pos]; pos += 1
@@ -4404,21 +3326,21 @@ def _cat20_decode_cat020_record(data: bytes, pos: int):
                     b = data[pos]; pos += 1
         elif frn == 7:                  # I020/070 Mode-3/A squawk
             if pos + 2 > len(data): return track, len(data)
-            w = _cat20__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             track["squawk"] = "{:04o}".format(w & 0x0FFF)
             if w & 0x8000: track["squawk_invalid"] = True
             if w & 0x4000: track["squawk_garbled"] = True
             if w & 0x2000: track["squawk_from_track"] = True
         elif frn == 8:                  # I020/202 Cartesian Velocity
             if pos + 4 > len(data): return track, len(data)
-            vx = _cat20__s16(data[pos:pos + 2]) * 0.25
-            vy = _cat20__s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
+            vx = s16(data[pos:pos + 2]) * 0.25
+            vy = s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
             track["velocity_east_ms"], track["velocity_north_ms"] = vx, vy
             track["speed_ms"] = round(math.hypot(vx, vy), 2)
             if vx or vy: track["heading_deg"] = round(math.degrees(math.atan2(vx, vy)) % 360, 2)
         elif frn == 9:                  # I020/090 Barometric FL
             if pos + 2 > len(data): return track, len(data)
-            w = _cat20__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             raw = w & 0x3FFF
             if raw & 0x2000: raw -= 0x4000
             track["alt_baro_ft"] = raw * 25
@@ -4426,23 +3348,23 @@ def _cat20_decode_cat020_record(data: bytes, pos: int):
             if w & 0x4000: track["alt_baro_garbled"] = True
         elif frn == 10:                 # I020/100 Mode-C + Confidence
             if pos + 4 > len(data): return track, len(data)
-            alt = _cat20__gillham_to_ft(_cat20__u16(data[pos:pos + 2]))
+            alt = gillham_to_ft(u16(data[pos:pos + 2]))
             if alt is not None: track["mode_c_alt_ft"] = alt
             pos += 4
         elif frn == 11:                 # I020/220 ICAO 24-bit
             if pos + 3 > len(data): return track, len(data)
             addr = (data[pos] << 16) | (data[pos + 1] << 8) | data[pos + 2]
-            track["icao24"] = "{:06x}".format(addr); pos += 3
+            track["icao24" if track.get("address_format", "icao24") == "icao24" else "icao24_raw"] = "{:06x}".format(addr); pos += 3
         elif frn == 12:                 # I020/245 Target ID
             if pos + 7 > len(data): return track, len(data)
             pos += 1
-            track["callsign"] = _cat20__decode_callsign(data[pos:pos + 6]); pos += 6
+            track["callsign"] = decode_callsign(data[pos:pos + 6]); pos += 6
         elif frn == 13:                 # I020/110 Measured Height
             if pos + 2 > len(data): return track, len(data)
-            track["measured_height_ft"] = _cat20__s16(data[pos:pos + 2]) * 6.25; pos += 2
+            track["measured_height_ft"] = s16(data[pos:pos + 2]) * 6.25; pos += 2
         elif frn == 14:                 # I020/105 Geometric Height
             if pos + 2 > len(data): return track, len(data)
-            track["alt_geom_ft"] = round(_cat20__s16(data[pos:pos + 2]) * 6.25); pos += 2
+            track["alt_geom_ft"] = round(s16(data[pos:pos + 2]) * 6.25); pos += 2
         elif frn == 15:                 # I020/210 Calculated Acceleration
             if pos + 2 > len(data): return track, len(data)
             track["accel_east_ms2"] = struct.unpack_from("b", data, pos)[0] * 0.25
@@ -4474,19 +3396,19 @@ def _cat20_decode_cat020_record(data: bytes, pos: int):
             psf = data[pos]; pos += 1
             if psf & 0x80:
                 if pos + 6 > len(data): return track, len(data)
-                track["dop_x"] = _cat20__u16(data[pos:pos + 2]) * 0.25
-                track["dop_y"] = _cat20__u16(data[pos + 2:pos + 4]) * 0.25
-                track["dop_xy"] = _cat20__s16(data[pos + 4:pos + 6]) * 0.25
+                track["dop_x"] = u16(data[pos:pos + 2]) * 0.25
+                track["dop_y"] = u16(data[pos + 2:pos + 4]) * 0.25
+                track["dop_xy"] = s16(data[pos + 4:pos + 6]) * 0.25
                 pos += 6
             if psf & 0x40:
                 if pos + 6 > len(data): return track, len(data)
-                track["pos_accuracy_x_m"] = _cat20__u16(data[pos:pos + 2]) * 0.25
-                track["pos_accuracy_y_m"] = _cat20__u16(data[pos + 2:pos + 4]) * 0.25
-                track["pos_correlation"] = _cat20__s16(data[pos + 4:pos + 6]) * 0.25
+                track["pos_accuracy_x_m"] = u16(data[pos:pos + 2]) * 0.25
+                track["pos_accuracy_y_m"] = u16(data[pos + 2:pos + 4]) * 0.25
+                track["pos_correlation"] = s16(data[pos + 4:pos + 6]) * 0.25
                 pos += 6
             if psf & 0x20:
                 if pos + 2 > len(data): return track, len(data)
-                track["height_accuracy_m"] = _cat20__u16(data[pos:pos + 2]) * 0.5; pos += 2
+                track["height_accuracy_m"] = u16(data[pos:pos + 2]) * 0.5; pos += 2
         elif frn == 19:                 # I020/400 Contributing Devices
             if pos + 1 > len(data): return track, len(data)
             count = data[pos]; pos += 1
@@ -4501,18 +3423,18 @@ def _cat20_decode_cat020_record(data: bytes, pos: int):
                 mb   = bytes(data[pos:pos + 7])
                 bds  = data[pos + 7]; pos += 8
                 bds1 = (bds >> 4) & 0x0F; bds2 = bds & 0x0F
-                if   bds1 == 1 and bds2 == 0: track.update(_cat20__decode_bds10(mb))
-                elif bds1 == 1 and bds2 == 7: track.update(_cat20__decode_bds17(mb))
-                elif bds1 == 3 and bds2 == 0: track.update(_cat20__decode_bds30(mb))
-                elif bds1 == 4 and bds2 == 0: track.update(_cat20__decode_bds40(mb))
-                elif bds1 == 5 and bds2 == 0: track.update(_cat20__decode_bds50(mb))
-                elif bds1 == 6 and bds2 == 0: track.update(_cat20__decode_bds60(mb))
+                if   bds1 == 1 and bds2 == 0: track.update(decode_bds10(mb))
+                elif bds1 == 1 and bds2 == 7: track.update(decode_bds17(mb))
+                elif bds1 == 3 and bds2 == 0: track.update(decode_bds30(mb))
+                elif bds1 == 4 and bds2 == 0: track.update(decode_bds40(mb))
+                elif bds1 == 5 and bds2 == 0: track.update(decode_bds50(mb))
+                elif bds1 == 6 and bds2 == 0: track.update(decode_bds60(mb))
         elif frn == 21:                 # I020/230 Comms/ACAS capability
             if pos + 2 > len(data): return track, len(data)
             track["comms_acas_raw"] = data[pos:pos + 2].hex(); pos += 2
         elif frn == 22:                 # I020/260 ACAS RA
             if pos + 7 > len(data): return track, len(data)
-            track.update(_cat20__decode_bds30(data[pos:pos + 7])); pos += 7
+            track.update(decode_bds30(data[pos:pos + 7])); pos += 7
         elif frn == 23:                 # I020/030 Warning/Error Conditions
             codes = []
             while pos < len(data):
@@ -4525,10 +3447,10 @@ def _cat20_decode_cat020_record(data: bytes, pos: int):
             track["mode1"] = "{:02o}".format(b & 0x1F)
         elif frn == 25:                 # I020/050 Mode-2
             if pos + 2 > len(data): return track, len(data)
-            w = _cat20__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             track["mode2"] = "{:04o}".format(w & 0x0FFF)
         elif frn in (26, 27):           # RE / SP
-            pos = _cat20__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
     return track, pos
@@ -4545,15 +3467,20 @@ decode_cat020_record = _cat20_decode_cat020_record
 # CAT-021 carries ADS-B reports. The ground station relayed them; it did not
 # sense the target, so the modality is `adsb`, not `radar`.
 
-_cat21_CAT_021 = 0x15
-
-_cat21__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
 
 _cat21__EMITTER_CATEGORY = {
     0: "no info",    1: "light",      2: "small",       3: "medium",
     4: "high vortex large", 5: "heavy", 6: "manoeuvrable/high speed",
-    10: "glider",    11: "airship",   12: "UAV",        13: "space vehicle",
-    14: "emergency vehicle", 15: "service vehicle",    16: "ground obstruction",
+    10: "rotorcraft", 11: "glider",   12: "lighter than air", 13: "UAV",
+    14: "space vehicle", 15: "ultralight", 16: "parachutist",
+    20: "emergency vehicle", 21: "service vehicle",    22: "ground obstruction",
+    23: "cluster obstacle", 24: "line obstacle",
+}
+
+# I021/200 PS, priority status
+_cat21__PRIORITY = {
+    1: "GENERAL EMERGENCY", 2: "LIFEGUARD/MEDICAL", 3: "MINIMUM FUEL", 4: "NO COMMUNICATIONS",
+    5: "UNLAWFUL INTERFERENCE", 6: "DOWNED AIRCRAFT",
 }
 
 # I021/090 NACp -> 95% horizontal Estimated Position Uncertainty, meters.
@@ -4567,194 +3494,11 @@ _cat21__NACP_EPU_M = {
 }
 
 
-def _cat21_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-def _cat21__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat21__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat21__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-def _cat21__s24(b: bytes) -> int:
-    """Sign-extend a 3-byte big-endian integer."""
-    raw = (b[0] << 16) | (b[1] << 8) | b[2]
-    return raw - (1 << 24) if raw >= (1 << 23) else raw
-
-def _cat21__decode_callsign(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat21__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-def _cat21__decode_bds50(mb: bytes) -> dict:
-    """BDS 5,0 Track and Turn Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    if _bit(1):  out["roll_deg"]         = round(_sgn(2, 11) * 45.0 / 256.0, 1)
-    # bits 13-23 (11 bits: sign + 10-bit magnitude), not 13-22 — see
-    # _cat48__decode_bds50's identical fix for the derivation (verified
-    # against pyModeS's bds50.py).
-    if _bit(12): out["true_track_deg"]   = round(_uns(13, 23) * 360.0 / 2048.0, 2)
-    if _bit(24): out["bds_gs_kt"]        = round(_uns(25, 34) * 2.0, 0)
-    if _bit(35): out["track_rate_degs"]  = round(_sgn(36, 45) * 8.0 / 256.0, 2)
-    if _bit(46): out["tas_kt"]           = round(_uns(47, 56) * 2.0, 0)
-    return out
-
-def _cat21__decode_bds60(mb: bytes) -> dict:
-    """BDS 6,0 Heading and Speed Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    # See _cat48__decode_bds50's true_track_deg fix: same off-by-one-bit
-    # truncation, same fix (11 bits, 360/2048 scale).
-    if _bit(1):  out["mag_hdg_deg"]  = round(_uns(2, 12) * 360.0 / 2048.0, 2)
-    if _bit(13): out["ias_kt"]       = _uns(14, 23)
-    if _bit(24): out["mach"]         = round(_uns(25, 34) * 2.048 / 512.0, 3)
-    if _bit(35): out["baro_vr_fpm"]  = _sgn(36, 45) * 32
-    if _bit(46): out["ivv_fpm"]      = _sgn(47, 56) * 32
-    return out
-
-def _cat21__decode_bds40(mb: bytes) -> dict:
-    """BDS 4,0 Selected Vertical Intention."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    out = {}
-    if _bit(1):  out["sel_alt_mcp_ft"]  = _uns(2, 13) * 16
-    if _bit(14): out["sel_alt_fms_ft"]  = _uns(15, 26) * 16
-    if _bit(27): out["baro_setting_mb"] = round(_uns(28, 39) * 0.1 + 800.0, 1)
-    # MCP mode bits share ONE status gate (bit 48), not three independent
-    # self-gating bits — bits 40-42 (the old positions here) are the
-    # ASTERIX/ICAO Doc 9871 reserved range (39-46, "must be zero"), so this
-    # previously read always-zero spare bits instead of the real vnav/alt-
-    # hold/approach flags at bits 49-51 (verified against pyModeS's
-    # bds40.py).
-    if _bit(48):
-        if _bit(49): out["vnav_active"]     = True
-        if _bit(50): out["alt_hold"]        = True
-        if _bit(51): out["approach_mode"]   = True
-    return out
-
-# BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
-def _cat21__decode_bds10(mb: bytes) -> dict:
-    """BDS 1,0 Data Link Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    return {
-        "dlc_continuation_flag": bool(_bit(9)),
-        "overlay_command_capability": bool(_bit(15)),
-        "acas_operational": bool(_bit(16)),
-        "mode_s_subnetwork_version": _uns(17, 23),
-        "transponder_level5": bool(_bit(24)),
-        "mode_s_specific_services": bool(_bit(25)),
-        "uplink_elm_throughput": _uns(26, 28),
-        "downlink_elm_throughput": _uns(29, 32),
-        "aircraft_id_capability": bool(_bit(33)),
-        "squitter_capability": bool(_bit(34)),
-        "surveillance_id_capability": bool(_bit(35)),
-        "common_usage_gicb_capability": bool(_bit(36)),
-        "acas_hybrid_surveillance": bool(_bit(37)),
-        "acas_resolution_advisory": bool(_bit(38)),
-        "acas_rtca_version": _uns(39, 40),
-        "dte_status": _uns(41, 56),
-    }
-
-_cat21__BDS17_CAPABILITY = (
-    "0,5", "0,6", "0,7", "0,8", "0,9", "0,A", "2,0", "2,1",
-    "4,0", "4,1", "4,2", "4,3", "4,4", "4,5", "4,8", "5,0",
-    "5,1", "5,2", "5,3", "5,4", "5,5", "5,6", "5,F", "6,0",
-)
-
-def _cat21__decode_bds17(mb: bytes) -> dict:
-    """BDS 1,7 Common Usage GICB Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    return {"supported_bds": [code for i, code in enumerate(_cat21__BDS17_CAPABILITY)
-                               if (v >> (56 - (i + 1))) & 1]}
-
-
-def _cat21__decode_bds30(mb: bytes) -> dict:
-    """BDS 3,0 ACAS Resolution Advisory (shared by I048/260, I062/380 sub-10, I020/250)."""
-    if len(mb) < 7:
-        return {}
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    # Bit positions verified against pyModeS's bds30.py: ARA[0] (any RA
-    # active) at bit 9, ARA[1] (corrective) at bit 10, ARA[2] (downward
-    # sense) at bit 11, RA-terminated at bit 27, multiple-threat at bit 28
-    # (1-indexed from the payload MSB). The previous bits 5/6/15/16 line up
-    # with none of these — a genuine active TCAS Resolution Advisory
-    # (CLIMB/DESCEND) could be missed or misreported entirely.
-    if not _bit(9):
-        return {}
-    out: dict = {"acas_ra_active": True, "acas_ra_hex": format(v, "014x")}
-    corrective = bool(_bit(10))
-    downward   = bool(_bit(11))
-    if corrective:
-        out["acas_ra_sense"]     = "DESCEND" if downward else "CLIMB"
-        out["acas_ra_corrective"] = True
-    out["acas_ra_terminated"]  = bool(_bit(27))
-    out["acas_multi_threat"]   = bool(_bit(28))
-    return out
-
-
-def _cat21__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat21__presence(data: bytes, pos: int, maximum: int) -> tuple[list[bool], int]:
-    """Read all compound primary-subfield octets before their payloads."""
-    present: list[bool] = []
-    for _ in range(maximum):
-        if pos >= len(data):
-            raise ValueError("truncated ASTERIX compound presence map")
-        byte = data[pos]; pos += 1
-        present.extend(bool(byte & (1 << shift)) for shift in range(7, 0, -1))
-        if not byte & 1:
-            return present, pos
-    if data[pos - 1] & 1:
-        raise ValueError("unsupported ASTERIX compound presence extension")
-    return present, pos
-
-
 # ---- CAT-021 ENCODER ------------------------------------------------------------------------------------------------------------------------
 # The reverse of _cat21_decode_cat021_record below (tests/test_cat021_encode.py round trip). Items, as FRN: 1 I021/010 SAC/SIC, 2 I021/040 target report
 # descriptor (+ first extension for on-ground / SIM / TST), 3 I021/161 track number, 7 I021/131 high-resolution position (180/2^30 deg), 11 I021/080 target address,
 # 12 I021/073 time of reception (1/128 s), 16 I021/140 geometric height (6.25 ft), 19 I021/070 Mode-3/A, 21 I021/145 flight level (25 ft), 26 I021/160 ground vector
 # (2^-14 NM/s, 360/65536 deg), 29 I021/170 target identification. None when the track has no position or an out-of-range value.
-
-def _cat21_encode_fspec(frns: list[int]) -> bytes:
-    octets = [0] * ((max(frns) + 6) // 7)
-    for frn in frns:
-        octets[(frn - 1) // 7] |= 1 << (7 - ((frn - 1) % 7))
-    for index in range(len(octets) - 1):
-        octets[index] |= 1
-    return bytes(octets)
-
-
-def _cat21_clamp(value: int, low: int, high: int) -> int:
-    return max(low, min(high, value))
 
 
 def encode_cat021_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | None:
@@ -4795,10 +3539,10 @@ def encode_cat021_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
             return None
     geo = track.get("alt_geom_ft", None if track.get("geo_alt_m") is None else float(track["geo_alt_m"]) / 0.3048)
     if geo is not None:
-        items[16] = struct.pack(">h", _cat21_clamp(round(float(geo) / 6.25), -32768, 32767))
+        items[16] = struct.pack(">h", clamp(round(float(geo) / 6.25), -32768, 32767))
     baro = track.get("alt_baro_ft", None if track.get("baro_alt_m") is None else float(track["baro_alt_m"]) / 0.3048)
     if baro is not None:
-        items[21] = struct.pack(">h", _cat21_clamp(round(float(baro) / 25), -32768, 32767))
+        items[21] = struct.pack(">h", clamp(round(float(baro) / 25), -32768, 32767))
     squawk = track.get("squawk")
     if squawk not in (None, ""):
         try:
@@ -4807,16 +3551,16 @@ def encode_cat021_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
             pass
     speed, heading = track.get("speed_ms"), track.get("heading_deg")
     if speed is not None and heading is not None:
-        raw_speed = _cat21_clamp(round(float(speed) / 1852 * (1 << 14)), 0, 0x7FFF)
+        raw_speed = clamp(round(float(speed) / 1852 * (1 << 14)), 0, 0x7FFF)
         items[26] = struct.pack(">HH", raw_speed, round(float(heading) % 360 / 360 * 65536) & 0xFFFF)
     callsign = str(track.get("callsign") or "").upper()[:8].ljust(8)
-    if callsign.strip() and all(c in _cat21__CHARSET_6BIT for c in callsign):
+    if callsign.strip() and all(c in CHARSET_6BIT for c in callsign):
         bits = 0
         for c in callsign:
-            bits = (bits << 6) | _cat21__CHARSET_6BIT.index(c)
+            bits = (bits << 6) | CHARSET_6BIT.index(c)
         items[29] = bits.to_bytes(6, "big")
     frns = sorted(items)
-    return _cat21_encode_fspec(frns) + b"".join(items[f] for f in frns)
+    return encode_fspec(frns) + b"".join(items[f] for f in frns)
 
 
 def encode_cat021(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
@@ -4830,7 +3574,7 @@ def encode_cat021(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
 
 def _cat21_decode_cat021_record(data: bytes, pos: int):
     """Decode one EUROCONTROL CAT-021 Edition 2.7 ADS-B record."""
-    fspec, pos = _cat21_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-21 Ed.2.7"}
 
     def need(size: int) -> bool:
@@ -4882,7 +3626,7 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
                     track["maximum_bits_corrected"] = (b >> 1) & 0x3F
         elif frn == 2:                  # I021/161
             if not need(2): return track, len(data)
-            track["track_num"] = _cat21__u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
+            track["track_num"] = u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
         elif frn == 3:                  # I021/015
             if not need(1): return track, len(data)
             track["service_id"] = data[pos]; pos += 1
@@ -4891,28 +3635,29 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
         elif frn == 5:                  # I021/130
             if not need(6): return track, len(data)
             scale = 180.0 / 2**23
-            track["lat_deg"] = round(_cat21__s24(data[pos:pos + 3]) * scale, 7)
-            track["lon_deg"] = round(_cat21__s24(data[pos + 3:pos + 6]) * scale, 7); pos += 6
+            track["lat_deg"] = round(s24_indexed(data[pos:pos + 3]) * scale, 7)
+            track["lon_deg"] = round(s24_indexed(data[pos + 3:pos + 6]) * scale, 7); pos += 6
         elif frn == 6:                  # I021/131
             if not need(8): return track, len(data)
             scale = 180.0 / 2**30
-            track["lat_deg"] = round(_cat21__s32(data[pos:pos + 4]) * scale, 8)
-            track["lon_deg"] = round(_cat21__s32(data[pos + 4:pos + 8]) * scale, 8); pos += 8
+            track["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 8)
+            track["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 8); pos += 8
         elif frn == 7:                  # I021/072
             if not time24("velocity_time_s"): return track, len(data)
         elif frn == 8:                  # I021/150
             if not need(2): return track, len(data)
-            w = _cat21__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             if w & 0x8000: track["mach"] = round((w & 0x7FFF) * 0.001, 3)
             else: track["ias_kt"] = round((w & 0x7FFF) * 3600.0 / 16384.0, 2)
         elif frn == 9:                  # I021/151
             if not need(2): return track, len(data)
-            w = _cat21__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             track["tas_kt"] = w & 0x7FFF
             if w & 0x8000: track["tas_range_exceeded"] = True
         elif frn == 10:                 # I021/080
             if not need(3): return track, len(data)
-            track["icao24"] = data[pos:pos + 3].hex(); pos += 3
+            # An anonymous, duplicate or surface vehicle address must not name an aircraft (or join its marker)
+            track["icao24" if track.get("addr_type", "icao24") == "icao24" else "icao24_raw"] = data[pos:pos + 3].hex(); pos += 3
         elif frn in (11, 13, 27):       # I021/073, /075, /077
             names = {11: "position_reception_time_s", 13: "velocity_reception_time_s",
                      27: "report_transmission_time_s"}
@@ -4924,7 +3669,7 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
                 round((w & 0x3FFFFFFF) / 2**30, 9)
         elif frn == 15:                 # I021/140
             if not need(2): return track, len(data)
-            track["alt_geom_ft"] = _cat21__s16(data[pos:pos + 2]) * 6.25; pos += 2
+            track["alt_geom_ft"] = s16(data[pos:pos + 2]) * 6.25; pos += 2
         elif frn == 16:                 # I021/090
             if not need(1): return track, len(data)
             b = data[pos]; pos += 1
@@ -4953,16 +3698,16 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
                                         "unassigned", "unassigned", "unassigned", "unassigned")[b & 7]
         elif frn == 18:                 # I021/070
             if not need(2): return track, len(data)
-            track["squawk"] = "{:04o}".format(_cat21__u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
+            track["squawk"] = "{:04o}".format(u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
         elif frn == 19:                 # I021/230
             if not need(2): return track, len(data)
-            track["roll_deg"] = round(_cat21__s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
+            track["roll_deg"] = round(s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
         elif frn == 20:                 # I021/145
             if not need(2): return track, len(data)
-            track["alt_baro_ft"] = _cat21__s16(data[pos:pos + 2]) * 25; pos += 2
+            track["alt_baro_ft"] = s16(data[pos:pos + 2]) * 25; pos += 2
         elif frn == 21:                 # I021/152
             if not need(2): return track, len(data)
-            track["mag_hdg_deg"] = round(_cat21__u16(data[pos:pos + 2]) * 360 / 65536, 3); pos += 2
+            track["mag_hdg_deg"] = round(u16(data[pos:pos + 2]) * 360 / 65536, 3); pos += 2
         elif frn == 22:                 # I021/200
             if not need(1): return track, len(data)
             b = data[pos]; pos += 1
@@ -4970,51 +3715,53 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
             track["lnav_engaged"] = not bool(b & 0x40)
             if b & 0x20: track["mil_emergency"] = True
             track["priority_status"] = (b >> 2) & 7
+            if track["priority_status"] in _cat21__PRIORITY:
+                track["emergency_code"], track["emergency_str"] = track["priority_status"], _cat21__PRIORITY[track["priority_status"]]
             status = b & 3
             if status == 1: track["alert"] = "permanent"
             elif status == 2: track["alert"] = "temporary"
             elif status == 3: track["spi"] = True
         elif frn in (23, 24):           # I021/155, /157
             if not need(2): return track, len(data)
-            w = _cat21__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             raw = w & 0x7FFF
             if raw & 0x4000: raw -= 0x8000
             track["baro_vr_fpm" if frn == 23 else "geo_vr_fpm"] = raw * 6.25
             if w & 0x8000: track["vertical_rate_range_exceeded"] = True
         elif frn == 25:                 # I021/160
             if not need(4): return track, len(data)
-            speed = _cat21__u16(data[pos:pos + 2]); angle = _cat21__u16(data[pos + 2:pos + 4]); pos += 4
+            speed = u16(data[pos:pos + 2]); angle = u16(data[pos + 2:pos + 4]); pos += 4
             track["speed_ms"] = round((speed & 0x7FFF) * 2**-14 * 1852, 3)
             track["heading_deg"] = round(angle * 360 / 65536, 3)
             if speed & 0x8000: track["ground_speed_range_exceeded"] = True
         elif frn == 26:                 # I021/165
             if not need(2): return track, len(data)
-            raw = _cat21__u16(data[pos:pos + 2]) & 0x03FF; pos += 2
+            raw = u16(data[pos:pos + 2]) & 0x03FF; pos += 2
             if raw & 0x0200: raw -= 0x0400
             track["track_angle_rate_degs"] = round(raw / 32.0, 3)
         elif frn == 28:                 # I021/170
             if not need(6): return track, len(data)
-            track["callsign"] = _cat21__decode_callsign(data[pos:pos + 6]); pos += 6
+            track["callsign"] = decode_callsign(data[pos:pos + 6]); pos += 6
         elif frn == 29:                 # I021/020
             if not need(1): return track, len(data)
             ec = data[pos]; pos += 1
             track["emitter_category"] = ec
             track["emitter_category_str"] = _cat21__EMITTER_CATEGORY.get(ec, "cat{}".format(ec))
         elif frn == 30:                 # I021/220
-            try: flags, pos = _cat21__presence(data, pos, 1)
+            try: flags, pos = presence(data, pos, 1)
             except ValueError: return track, len(data)
             sizes = (2, 2, 2, 1)
             for index, size in enumerate(sizes):
                 if index < len(flags) and flags[index]:
                     if not need(size): return track, len(data)
-                    if index == 0: track["wind_speed_kt"] = _cat21__u16(data[pos:pos + 2])
-                    elif index == 1: track["wind_dir_deg"] = _cat21__u16(data[pos:pos + 2])
-                    elif index == 2: track["temp_c"] = _cat21__s16(data[pos:pos + 2]) * 0.25
+                    if index == 0: track["wind_speed_kt"] = u16(data[pos:pos + 2])
+                    elif index == 1: track["wind_dir_deg"] = u16(data[pos:pos + 2])
+                    elif index == 2: track["temp_c"] = s16(data[pos:pos + 2]) * 0.25
                     else: track["turbulence"] = data[pos]
                     pos += size
         elif frn in (31, 32):           # I021/146, /148
             if not need(2): return track, len(data)
-            w = _cat21__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             raw = w & 0x1FFF
             if raw & 0x1000: raw -= 0x2000
             track["selected_alt_ft" if frn == 31 else "final_alt_ft"] = raw * 25
@@ -5032,7 +3779,7 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
                 track["altitude_hold_mode"] = bool(w & 0x4000)
                 track["approach_mode"] = bool(w & 0x2000)
         elif frn == 33:                 # I021/110
-            try: flags, pos = _cat21__presence(data, pos, 1)
+            try: flags, pos = presence(data, pos, 1)
             except ValueError: return track, len(data)
             if flags[0]:
                 if not need(1): return track, len(data)
@@ -5086,20 +3833,20 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
                 if not need(8): return track, len(data)
                 mb, bds = data[pos:pos + 7], data[pos + 7]; pos += 8
                 code = (bds >> 4, bds & 15)
-                if code == (1, 0): track.update(_cat21__decode_bds10(mb))
-                elif code == (1, 7): track.update(_cat21__decode_bds17(mb))
-                elif code == (3, 0): track.update(_cat21__decode_bds30(mb))
-                elif code == (4, 0): track.update(_cat21__decode_bds40(mb))
-                elif code == (5, 0): track.update(_cat21__decode_bds50(mb))
-                elif code == (6, 0): track.update(_cat21__decode_bds60(mb))
+                if code == (1, 0): track.update(decode_bds10(mb))
+                elif code == (1, 7): track.update(decode_bds17(mb))
+                elif code == (3, 0): track.update(decode_bds30(mb))
+                elif code == (4, 0): track.update(decode_bds40(mb))
+                elif code == (5, 0): track.update(decode_bds50(mb))
+                elif code == (6, 0): track.update(decode_bds60(mb))
         elif frn == 39:                 # I021/260
             if not need(7): return track, len(data)
-            track.update(_cat21__decode_bds30(data[pos:pos + 7])); pos += 7
+            track.update(decode_bds30(data[pos:pos + 7])); pos += 7
         elif frn == 40:                 # I021/400
             if not need(1): return track, len(data)
             track["receiver_id"] = data[pos]; pos += 1
         elif frn == 41:                 # I021/295
-            try: flags, pos = _cat21__presence(data, pos, 4)
+            try: flags, pos = presence(data, pos, 4)
             except ValueError: return track, len(data)
             names = ("aircraft_status", "target_descriptor", "mode3a", "quality", "trajectory",
                      "amplitude", "geometric_height", "flight_level", "selected_altitude",
@@ -5111,7 +3858,7 @@ def _cat21_decode_cat021_record(data: bytes, pos: int):
                     if not need(1): return track, len(data)
                     track["data_age_{}_s".format(name)] = round(data[pos] * 0.1, 1); pos += 1
         elif frn in (47, 48):           # RE / SP
-            pos = _cat21__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         elif frn >= 42:
             continue                    # explicitly unused FRNs 43..47
         else:
@@ -5131,8 +3878,6 @@ decode_cat021_record = _cat21_decode_cat021_record
 # CAT-019 has to CAT-020, and CAT-034 has to CAT-048.
 # ==========================================================================
 
-
-_cat23_CAT_023 = 23
 
 _cat23__REPORT_TYPES = {1: "ground_station_status", 2: "service_status", 3: "service_statistics"}
 _cat23__SERVICE_TYPES = {
@@ -5155,28 +3900,10 @@ _cat23__STAT_TYPES = {
 }
 
 
-def _cat23_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat23__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
 def _cat23_decode_cat023(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat23_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -5240,9 +3967,11 @@ def _cat23_decode_cat023(data: bytes) -> dict | None:
                 stats[name] = cv
             if stats: msg["service_statistics"] = stats
         elif frn in (12, 13, 14):       # spares / RE / SP
-            pos = _cat23__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -5261,10 +3990,6 @@ def _cat23_decode_cat023(data: bytes) -> dict | None:
 # rather than fabricating reserved-slot names.
 # ==========================================================================
 
-
-_cat25_CAT_025 = 25
-
-_cat25__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
 
 _cat25__STATUS = {0: "running", 1: "failed", 2: "degraded", 3: "undefined"}
 _cat25__COMPONENT_STATE = {0: "running", 1: "failed", 2: "maintenance", 3: "reserved"}
@@ -5285,40 +4010,10 @@ _cat25__STAT_TYPES = {
 }
 
 
-def _cat25_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat25__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat25__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat25__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-
-def _cat25__decode_designator(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit service designator from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat25__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-
 def _cat25_decode_cat025(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat25_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -5340,7 +4035,7 @@ def _cat25_decode_cat025(data: bytes) -> dict | None:
             msg["service_id"] = data[pos]; pos += 1
         elif frn == 4:                  # I025/020 Service Designator
             if pos + 6 > len(data): break
-            designator = _cat25__decode_designator(data[pos:pos + 6]); pos += 6
+            designator = decode_callsign(data[pos:pos + 6]); pos += 6
             if designator: msg["service_designator"] = designator
         elif frn == 5:                  # I025/070 Time of Day
             if pos + 3 > len(data): break
@@ -5395,17 +4090,19 @@ def _cat25_decode_cat025(data: bytes) -> dict | None:
                 })
             if stats: msg["service_statistics"] = stats
         elif frn == 10:                 # I025/SP
-            pos = _cat25__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         elif frn == 11:                 # I025/600 Position of System Reference Point
             if pos + 8 > len(data): break
             scale = 180.0 / 2**32
-            msg["lat_deg"] = round(_cat25__s32(data[pos:pos + 4]) * scale, 7)
-            msg["lon_deg"] = round(_cat25__s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
+            msg["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 7)
+            msg["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
         elif frn == 12:                 # I025/610 Height of System Reference Point
             if pos + 2 > len(data): break
-            msg["height_m"] = round(_cat25__s16(data[pos:pos + 2]) * 0.25, 2); pos += 2
+            msg["height_m"] = round(s16(data[pos:pos + 2]) * 0.25, 2); pos += 2
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -5430,8 +4127,6 @@ def _cat25_decode_cat025(data: bytes) -> dict | None:
 # ==========================================================================
 
 
-_cat32_CAT_032 = 32
-
 _cat32__FAMILY = {0: "invalid", 1: "fpps", 2: "suc_fdps"}
 
 _cat32__NATURE_FPPS = {
@@ -5443,11 +4138,9 @@ _cat32__NATURE_SUC = {
     3: "change_of_suc_correlation",
 }
 
-_cat32__GATOAT = {0: "unknown", 1: "gat", 2: "oat", 3: "not_applicable"}
 _cat32__FR = {0: "ifr", 1: "vfr", 2: "not_applicable", 3: "cvfr"}
 _cat32__WTC = {76: "light", 77: "medium", 72: "heavy", 74: "super"}
 _cat32__IFI_TYPE = {0: "plan_number", 1: "unit1_internal", 2: "unit2_internal", 3: "unit3_internal"}
-_cat32__RVSM = {0: "unknown", 1: "approved", 2: "exempt", 3: "not_approved"}
 _cat32__TOD_TYPE = {
     0: "scheduled_off_block", 1: "estimated_off_block", 2: "estimated_takeoff",
     3: "actual_off_block", 4: "predicted_runway_hold", 5: "actual_runway_hold",
@@ -5460,45 +4153,10 @@ _cat32__STAND_STATUS = {0: "empty", 1: "occupied", 2: "unknown", 3: "invalid"}
 _cat32__STAND_AVAIL = {0: "available", 1: "not_available", 2: "unknown", 3: "invalid"}
 
 
-def _cat32_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat32__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat32__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-
-def _cat32__presence(data: bytes, pos: int, maximum: int) -> tuple[list[bool], int]:
-    present: list[bool] = []
-    for _ in range(maximum):
-        if pos >= len(data):
-            raise ValueError("truncated ASTERIX compound presence map")
-        byte = data[pos]; pos += 1
-        present.extend(bool(byte & (1 << shift)) for shift in range(7, 0, -1))
-        if not byte & 1:
-            return present, pos
-    if data[pos - 1] & 1:
-        raise ValueError("unsupported ASTERIX compound presence extension")
-    return present, pos
-
-
 def _cat32__decode_500(data: bytes, pos: int) -> tuple[dict, int]:
     """I032/500 Supplementary Flight Data: compound, up to 2 presence bytes."""
     out: dict = {}
-    flags, pos = _cat32__presence(data, pos, 2)
+    flags, pos = presence(data, pos, 2)
     names = ("ifi", "rvp", "rds", "tod", "ast", "sts", "sid", "star")
     for index, name in enumerate(names):
         if index >= len(flags) or not flags[index]: continue
@@ -5510,7 +4168,7 @@ def _cat32__decode_500(data: bytes, pos: int) -> tuple[dict, int]:
         elif name == "rvp":
             if pos >= len(data): return out, len(data)
             b = data[pos]; pos += 1
-            out["rvsm"] = _cat32__RVSM.get((b >> 1) & 0x03, "unknown")
+            out["rvsm"] = RVSM.get((b >> 1) & 0x03, "unknown")
             if b & 0x01: out["high_priority_flight"] = True
         elif name == "rds":
             if pos + 3 > len(data): return out, len(data)
@@ -5555,7 +4213,7 @@ def _cat32__decode_500(data: bytes, pos: int) -> tuple[dict, int]:
 def _cat32_decode_cat032(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat32_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -5566,7 +4224,7 @@ def _cat32_decode_cat032(data: bytes) -> dict | None:
             msg["server_sac"] = data[pos]; msg["server_sic"] = data[pos + 1]; pos += 2
         elif frn == 1:                  # I032/015 User Number
             if pos + 2 > len(data): break
-            msg["user_number"] = _cat32__u16(data[pos:pos + 2]); pos += 2
+            msg["user_number"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 2:                  # I032/018 Data Source Identification Tag
             if pos + 2 > len(data): break
             msg["sac"] = data[pos]; msg["sic"] = data[pos + 1]; pos += 2
@@ -5584,7 +4242,7 @@ def _cat32_decode_cat032(data: bytes) -> dict | None:
             msg["tod_s"] = int.from_bytes(data[pos:pos + 3], "big") / 128.0; pos += 3
         elif frn == 5:                  # I032/040 Track Number
             if pos + 2 > len(data): break
-            msg["track_num"] = _cat32__u16(data[pos:pos + 2]); pos += 2
+            msg["track_num"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 6:                  # I032/050 Composed Track Number (FX, 3B/segment)
             segments = []
             while True:
@@ -5595,18 +4253,18 @@ def _cat32_decode_cat032(data: bytes) -> dict | None:
             if segments: msg["composed_track_numbers"] = segments
         elif frn == 7:                  # I032/060 Track Mode 3/A
             if pos + 2 > len(data): break
-            msg["squawk"] = "{:04o}".format(_cat32__u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
+            msg["squawk"] = "{:04o}".format(u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
         elif frn == 8:                  # I032/400 Callsign
             if pos + 7 > len(data): break
             callsign = data[pos:pos + 7].decode("ascii", "replace").strip("\x00 "); pos += 7
             if callsign: msg["callsign"] = callsign
         elif frn == 9:                  # I032/410 Plan Number
             if pos + 2 > len(data): break
-            msg["plan_number"] = _cat32__u16(data[pos:pos + 2]); pos += 2
+            msg["plan_number"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 10:                 # I032/420 Flight Category
             if pos >= len(data): break
             b = data[pos]; pos += 1
-            msg["gat_oat"] = _cat32__GATOAT.get((b >> 6) & 0x03, "unknown")
+            msg["gat_oat"] = GATOAT.get((b >> 6) & 0x03, "unknown")
             msg["flight_rules"] = _cat32__FR.get((b >> 4) & 0x03, "unknown")
             msg["special_priority_raw"] = (b >> 1) & 0x07
         elif frn == 11:                 # I032/440 Departure Aerodrome
@@ -5619,7 +4277,7 @@ def _cat32_decode_cat032(data: bytes) -> dict | None:
             if s: msg["destination_airport"] = s
         elif frn == 13:                 # I032/480 Current Cleared Flight Level
             if pos + 2 > len(data): break
-            msg["cleared_flight_level"] = round(_cat32__u16(data[pos:pos + 2]) * 0.25, 2); pos += 2
+            msg["cleared_flight_level"] = round(u16(data[pos:pos + 2]) * 0.25, 2); pos += 2
         elif frn == 14:                 # I032/490 Current Control Position
             if pos + 2 > len(data): break
             msg["control_centre"] = data[pos]; msg["control_position"] = data[pos + 1]; pos += 2
@@ -5636,7 +4294,7 @@ def _cat32_decode_cat032(data: bytes) -> dict | None:
             codes = []
             for _ in range(rep):
                 if pos + 2 > len(data): break
-                v = _cat32__u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
+                v = u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
                 codes.append("{:04o}".format(v))
             if codes: msg["allocated_ssr_codes"] = codes
         elif frn == 18:                 # I032/500 Supplementary Flight Data
@@ -5647,9 +4305,11 @@ def _cat32_decode_cat032(data: bytes) -> dict | None:
         elif frn == 19:                 # spare (no encoded item)
             continue
         elif frn == 20:                 # I032/RE
-            pos = _cat32__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -5661,7 +4321,6 @@ def _cat32_decode_cat032(data: bytes) -> dict | None:
 # The observer and the observed are both a radar here: CAT-034 reports the
 # radar's own service status, so the radar is the tracked object.
 
-_cat34_CAT_034 = 0x22
 
 _cat34__MSG_TYPES_034 = {1: "north_marker", 2: "sector_crossing",
                   3: "geo_filter",   4: "jamming_strobe"}
@@ -5689,24 +4348,6 @@ def _cat34__coverage_range_m(msg: dict, configured_range_m: float = 0.0) -> tupl
         return round(configured_range_m), "configured"
     return None, None
 
-def _cat34_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-def _cat34__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat34__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat34__s24(b: bytes) -> int:
-    """Sign-extend a 3-byte big-endian integer."""
-    raw = (b[0] << 16) | (b[1] << 8) | b[2]
-    return raw - (1 << 24) if raw >= (1 << 23) else raw
 
 def _cat34__decode_i034_050(data: bytes, pos: int) -> tuple[dict, int]:
     """I034/050 System Configuration and Status — compound."""
@@ -5790,16 +4431,11 @@ def _cat34__decode_i034_060(data: bytes, pos: int) -> tuple[dict, int]:
         if b & 0x10: out["mds_cluster_state"] = True
     return out, pos
 
-def _cat34__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
 
 def _cat34_decode_cat034(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat34_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -5820,7 +4456,7 @@ def _cat34_decode_cat034(data: bytes) -> dict | None:
             msg["sector_deg"] = round(data[pos] * 360.0 / 256.0, 2); pos += 1
         elif frn == 4:                  # I034/041  Antenna Rotation Period (1/128 s)
             if pos + 2 > len(data): break
-            msg["rotation_s"] = round(_cat34__u16(data[pos:pos+2]) / 128.0, 2); pos += 2
+            msg["rotation_s"] = round(u16(data[pos:pos+2]) / 128.0, 2); pos += 2
         elif frn == 5:                  # I034/050  System Configuration (compound)
             extra, pos = _cat34__decode_i034_050(data, pos)
             msg.update(extra)
@@ -5833,16 +4469,16 @@ def _cat34_decode_cat034(data: bytes) -> dict | None:
             counts = {}
             for _ in range(rep):
                 if pos + 2 > len(data): break
-                word = _cat34__u16(data[pos:pos+2]); pos += 2
+                word = u16(data[pos:pos+2]); pos += 2
                 counts[_cat34__COUNT_LABELS.get((word >> 11) & 0x1F,
                                           "type{}".format((word >> 11) & 0x1F))] = word & 0x7FF
             if counts: msg["msg_counts"] = counts
         elif frn == 8:                  # I034/100  Generic Polar Window (8 bytes)
             if pos + 8 > len(data): break
-            msg["coverage_rho_start_nm"] = round(_cat34__u16(data[pos:pos+2]) / 256.0, 3)
-            msg["coverage_rho_end_nm"]   = round(_cat34__u16(data[pos+2:pos+4]) / 256.0, 3)
-            msg["coverage_az_start_deg"] = round(_cat34__u16(data[pos+4:pos+6]) * 360.0 / 65536.0, 2)
-            msg["coverage_az_end_deg"]   = round(_cat34__u16(data[pos+6:pos+8]) * 360.0 / 65536.0, 2)
+            msg["coverage_rho_start_nm"] = round(u16(data[pos:pos+2]) / 256.0, 3)
+            msg["coverage_rho_end_nm"]   = round(u16(data[pos+2:pos+4]) / 256.0, 3)
+            msg["coverage_az_start_deg"] = round(u16(data[pos+4:pos+6]) * 360.0 / 65536.0, 2)
+            msg["coverage_az_end_deg"]   = round(u16(data[pos+6:pos+8]) * 360.0 / 65536.0, 2)
             pos += 8
         elif frn == 9:                  # I034/110  Data Filter (1 byte)
             if pos + 1 > len(data): break
@@ -5853,9 +4489,9 @@ def _cat34_decode_cat034(data: bytes) -> dict | None:
             pos += 1
         elif frn == 10:                 # I034/120 3D Position of Data Source (fixed 8 bytes)
             if pos + 8 > len(data): break
-            msg["site_alt_m"] = _cat34__s16(data[pos:pos + 2])
-            msg["site_lat"] = round(_cat34__s24(data[pos + 2:pos + 5]) * (180.0 / 2**23), 7)
-            msg["site_lon"] = round(_cat34__s24(data[pos + 5:pos + 8]) * (180.0 / 2**23), 7)
+            msg["site_alt_m"] = s16(data[pos:pos + 2])
+            msg["site_lat"] = round(s24_indexed(data[pos + 2:pos + 5]) * (180.0 / 2**23), 7)
+            msg["site_lon"] = round(s24_indexed(data[pos + 5:pos + 8]) * (180.0 / 2**23), 7)
             pos += 8
         elif frn == 11:                 # I034/090 Collimation Error (fixed 2 bytes)
             if pos + 2 > len(data): break
@@ -5863,9 +4499,11 @@ def _cat34_decode_cat034(data: bytes) -> dict | None:
             msg["collimation_az_deg"] = round(struct.unpack_from("b", data, pos + 1)[0] * 360.0 / 16384.0, 4)
             pos += 2
         elif frn in (12, 13):           # RE / SP
-            pos = _cat34__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -5877,254 +4515,20 @@ decode_cat034 = _cat34_decode_cat034
 # ==========================================================================
 
 
-_cat48_CAT_048 = 0x30
-
-_cat48__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
-
-
-def _cat48_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-def _cat48__skip_len_field(data: bytes, pos: int) -> int:
-    """Skip an ASTERIX length-prefixed RE/SP item (length includes itself)."""
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    if length < 1 or pos + length > len(data):
-        return len(data)
-    return pos + length
-
-def _cat48__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat48__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat48__decode_callsign(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat48__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-def _cat48__decode_bds50(mb: bytes) -> dict:
-    """BDS 5,0 Track and Turn Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    if _bit(1):  out["roll_deg"]         = round(_sgn(2, 11) * 45.0 / 256.0, 1)
-    # bits 13-23 (11 bits: sign + 10-bit magnitude), not 13-22 — reading one
-    # bit short truncated the field's true LSB, losing a factor of 2 of
-    # resolution (verified against pyModeS's bds50.py: its 90/512-scaled
-    # sign+10-bit encoding is numerically identical to this field's full 11
-    # bits reinterpreted as unsigned and scaled by 360/2048 — two's-
-    # complement wraparound of a circular quantity IS its own correctly-
-    # wrapped positive angle, mod 2**11 — so this is a precision fix, not a
-    # direction/sign bug).
-    if _bit(12): out["true_track_deg"]   = round(_uns(13, 23) * 360.0 / 2048.0, 2)
-    if _bit(24): out["bds_gs_kt"]        = round(_uns(25, 34) * 2.0, 0)
-    if _bit(35): out["track_rate_degs"]  = round(_sgn(36, 45) * 8.0 / 256.0, 2)
-    if _bit(46): out["tas_kt"]           = round(_uns(47, 56) * 2.0, 0)
-    return out
-
-def _cat48__decode_bds60(mb: bytes) -> dict:
-    """BDS 6,0 Heading and Speed Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    # See _cat48__decode_bds50's true_track_deg comment: same off-by-one-bit
-    # truncation, same fix (11 bits, 360/2048 scale).
-    if _bit(1):  out["mag_hdg_deg"]  = round(_uns(2, 12) * 360.0 / 2048.0, 2)
-    if _bit(13): out["ias_kt"]       = _uns(14, 23)
-    if _bit(24): out["mach"]         = round(_uns(25, 34) * 2.048 / 512.0, 3)
-    if _bit(35): out["baro_vr_fpm"]  = _sgn(36, 45) * 32
-    if _bit(46): out["ivv_fpm"]      = _sgn(47, 56) * 32
-    return out
-
-def _cat48__gillham_to_ft(code: int) -> int | None:
-    """Decode ASTERIX I048/100's 16-bit V/G/ModeC word (the item's first 2 of
-    4 octets; the trailing 2 octets are per-pulse confidence bits QC1..QD4,
-    not needed for altitude and not read here) into a Gillham-coded Mode-C
-    altitude in feet.
-
-    Bit layout confirmed against CroatiaControlLtd/asterix's reference
-    asterix_cat048_1_21.xml (bit32=V, bit31=G, bits30-29=spare, bits28-17=
-    ModeC — NOT V G [pulses immediately], there are 2 spare bits between G
-    and the first pulse bit that a prior version of this function omitted,
-    shifting every extracted pulse bit by 2 positions). Within ModeC, the
-    12 pulse bits run C1 A1 C2 A2 C4 A4 B1 D1 B2 D2 B4 D4 — inferred from
-    the same XML's QC1 QA1 QC2 QA2 QC4 QA4 QB1 QD1 QB2 QD2 QB4 QD4 quality-
-    bit order (quality bits parallel their data bits 1:1 in ASTERIX) and
-    independently confirmed against pyModeS's _altcode.py Mode-S AC13 field
-    order (C1 A1 C2 A2 C4 A4 M B1 Q B2 D2 B4 D4 — the same sequence minus
-    the Mode-S-only M/Q framing bits). D1 is always spare/zero for a
-    genuine altitude reply (readsb, pyModeS, and this XML's own bit-32
-    validity check all agree) but still occupies a bit position that must
-    be consumed to keep B2/D2/B4/D4 aligned.
-
-    The Gray-to-binary fold, 500ft/100ft combination, the 500ft-group-
-    parity mirror of the 100ft count, and the raw-7-maps-to-5 remap are
-    verified against two independent, widely-deployed open-source
-    references that agree exactly: readsb's mode_ac.c
-    (internalModeAToModeC) and pyModeS's _altcode.py
-    (altcode_to_altitude). A prior version of this function had neither
-    the parity mirror nor the 7->5 remap, which (a) silently dropped every
-    otherwise-valid Gillham code whose 100ft group Gray-decoded to 7
-    instead of accepting it as 5, and (b) reported a systematically wrong
-    100ft offset (compounding into some real-world altitude errors of
-    several hundred feet) for every track whose 500ft group is odd —
-    roughly half of all Mode-C-derived altitudes.
-
-    Returns altitude in feet, or None if invalid/garbled.
-    """
-    v = (code >> 15) & 1
-    g = (code >> 14) & 1
-    if v or g:
-        return None
-    # bits 13-12 are the 2 spare bits between G and ModeC; skip them.
-    c1 = (code >> 11) & 1
-    a1 = (code >> 10) & 1
-    c2 = (code >> 9) & 1
-    a2 = (code >> 8) & 1
-    c4 = (code >> 7) & 1
-    a4 = (code >> 6) & 1
-    b1 = (code >> 5) & 1
-    d1 = (code >> 4) & 1
-    b2 = (code >> 3) & 1
-    d2 = (code >> 2) & 1
-    b4 = (code >> 1) & 1
-    d4 = code & 1
-    if d1:
-        return None
-
-    def _gray_fold(bits: list[int]) -> int:
-        """Reflected-Gray-code -> binary, MSB-first bit list."""
-        out = 0
-        acc = 0
-        for bit in bits:
-            acc ^= bit
-            out = (out << 1) | acc
-        return out
-
-    n_c = _gray_fold([c1, c2, c4])          # 100ft group, pre-remap
-    if n_c in (0, 5, 6):
-        return None
-    if n_c == 7:
-        n_c = 5
-    n500 = _gray_fold([d2, d4, a1, a2, a4, b1, b2, b4])   # 500ft group
-    if n500 % 2:
-        n_c = 6 - n_c
-    return n500 * 500 + n_c * 100 - 1300
-
-def _cat48__decode_bds40(mb: bytes) -> dict:
-    """BDS 4,0 Selected Vertical Intention."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    out = {}
-    if _bit(1):  out["sel_alt_mcp_ft"]  = _uns(2, 13) * 16
-    if _bit(14): out["sel_alt_fms_ft"]  = _uns(15, 26) * 16
-    if _bit(27): out["baro_setting_mb"] = round(_uns(28, 39) * 0.1 + 800.0, 1)
-    # MCP mode bits share ONE status gate (bit 48), not three independent
-    # self-gating bits — bits 40-42 (the old positions here) are the
-    # ASTERIX/ICAO Doc 9871 reserved range (39-46, "must be zero"), so this
-    # previously read always-zero spare bits instead of the real vnav/alt-
-    # hold/approach flags at bits 49-51 (verified against pyModeS's
-    # bds40.py).
-    if _bit(48):
-        if _bit(49): out["vnav_active"]     = True
-        if _bit(50): out["alt_hold"]        = True
-        if _bit(51): out["approach_mode"]   = True
-    return out
-
-# BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
-def _cat48__decode_bds10(mb: bytes) -> dict:
-    """BDS 1,0 Data Link Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    return {
-        "dlc_continuation_flag": bool(_bit(9)),
-        "overlay_command_capability": bool(_bit(15)),
-        "acas_operational": bool(_bit(16)),
-        "mode_s_subnetwork_version": _uns(17, 23),
-        "transponder_level5": bool(_bit(24)),
-        "mode_s_specific_services": bool(_bit(25)),
-        "uplink_elm_throughput": _uns(26, 28),
-        "downlink_elm_throughput": _uns(29, 32),
-        "aircraft_id_capability": bool(_bit(33)),
-        "squitter_capability": bool(_bit(34)),
-        "surveillance_id_capability": bool(_bit(35)),
-        "common_usage_gicb_capability": bool(_bit(36)),
-        "acas_hybrid_surveillance": bool(_bit(37)),
-        "acas_resolution_advisory": bool(_bit(38)),
-        "acas_rtca_version": _uns(39, 40),
-        "dte_status": _uns(41, 56),
-    }
-
-_cat48__BDS17_CAPABILITY = (
-    "0,5", "0,6", "0,7", "0,8", "0,9", "0,A", "2,0", "2,1",
-    "4,0", "4,1", "4,2", "4,3", "4,4", "4,5", "4,8", "5,0",
-    "5,1", "5,2", "5,3", "5,4", "5,5", "5,6", "5,F", "6,0",
-)
-
-def _cat48__decode_bds17(mb: bytes) -> dict:
-    """BDS 1,7 Common Usage GICB Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    return {"supported_bds": [code for i, code in enumerate(_cat48__BDS17_CAPABILITY)
-                               if (v >> (56 - (i + 1))) & 1]}
-
-
-def _cat48__decode_bds30(mb: bytes) -> dict:
-    """BDS 3,0 ACAS Resolution Advisory (shared by I048/260, I062/380 sub-10, I020/250)."""
-    if len(mb) < 7:
-        return {}
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    # Bit positions verified against pyModeS's bds30.py: ARA[0] (any RA
-    # active) at bit 9, ARA[1] (corrective) at bit 10, ARA[2] (downward
-    # sense) at bit 11, RA-terminated at bit 27, multiple-threat at bit 28
-    # (1-indexed from the payload MSB). The previous bits 5/6/15/16 line up
-    # with none of these — a genuine active TCAS Resolution Advisory
-    # (CLIMB/DESCEND) could be missed or misreported entirely.
-    if not _bit(9):
-        return {}
-    out: dict = {"acas_ra_active": True, "acas_ra_hex": format(v, "014x")}
-    corrective = bool(_bit(10))
-    downward   = bool(_bit(11))
-    if corrective:
-        out["acas_ra_sense"]     = "DESCEND" if downward else "CLIMB"
-        out["acas_ra_corrective"] = True
-    out["acas_ra_terminated"]  = bool(_bit(27))
-    out["acas_multi_threat"]   = bool(_bit(28))
-    return out
-
-def _cat48__polar_to_wgs84(radar_lat: float, radar_lon: float,
-                    range_nm: float, azimuth_deg: float):
-    """Haversine forward: slant-polar radar plot → WGS-84 lat/lon."""
-    d    = range_nm * 1852.0
-    R    = 6_371_000.0
-    lat1 = math.radians(radar_lat)
-    lon1 = math.radians(radar_lon)
-    az   = math.radians(azimuth_deg)
-    lat2 = math.asin(math.sin(lat1) * math.cos(d / R) +
-                     math.cos(lat1) * math.sin(d / R) * math.cos(az))
-    lon2 = lon1 + math.atan2(math.sin(az) * math.sin(d / R) * math.cos(lat1),
-                              math.cos(d / R) - math.sin(lat1) * math.sin(lat2))
-    return math.degrees(lat2), math.degrees(lon2)
+def _ground_nm(track: dict, slant_nm: float) -> float:
+    """The distance along the ground of a slant range, when the record has a height it calls valid; else the slant range itself. At 10 NM and
+    FL350 the difference is 3.4 km. The radar's own height is not known here and is left out."""
+    if track.get("alt_3d_ft") is not None:
+        height_ft = track["alt_3d_ft"]
+    elif track.get("alt_baro_ft") is not None and not (
+            track.get("alt_baro_invalid") or track.get("alt_baro_garbled") or track.get("altitude_garbled") or track.get("altitude_validated") is False):
+        height_ft = track["alt_baro_ft"]
+    elif track.get("flight_level") is not None and not track.get("fl_garbled") and track.get("fl_validated") is not False:
+        height_ft = track["flight_level"] * 100
+    else:
+        return slant_nm
+    height_nm = float(height_ft) / 6076.12
+    return math.sqrt(slant_nm ** 2 - height_nm ** 2) if 0 < height_nm < slant_nm else slant_nm
 
 
 def _cat48__locate(track: dict, site) -> bool:
@@ -6138,7 +4542,7 @@ def _cat48__locate(track: dict, site) -> bool:
         return False
     if range_nm <= 0 or site is None or None in site:
         return False
-    lat, lon = _cat48__polar_to_wgs84(float(site[0]), float(site[1]), range_nm, azimuth_deg)
+    lat, lon = polar_to_wgs84(float(site[0]), float(site[1]), _ground_nm(track, range_nm), azimuth_deg)
     track["lat_deg"] = round(lat, 6)
     track["lon_deg"] = round(lon, 6)
     return True
@@ -6158,7 +4562,7 @@ def _cat48__compound_presence(data: bytes, pos: int) -> tuple[list[bool], int]:
 def _cat48_decode_cat048_record(data: bytes, pos: int,
                          radar_lat: float | None, radar_lon: float | None):
     """Decode one CAT-048 record. Returns (track_dict, new_pos)."""
-    fspec, pos = _cat48_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-48 Ed.1.32"}
 
     for frn, present in enumerate(fspec):
@@ -6197,27 +4601,23 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
                     b = data[pos]; pos += 1
         elif frn == 3:                  # I048/040  Slant Polar Coordinates
             if pos + 4 > len(data): return track, len(data)
-            range_raw = _cat48__u16(data[pos:pos+2])
-            az_raw    = _cat48__u16(data[pos+2:pos+4])
+            range_raw = u16(data[pos:pos+2])
+            az_raw    = u16(data[pos+2:pos+4])
             range_nm  = range_raw / 256.0
             az_deg    = az_raw * 360.0 / 65536.0
             track["range_nm"]    = round(range_nm, 3)
             track["azimuth_deg"] = round(az_deg, 3)
-            if radar_lat is not None and radar_lon is not None and range_nm > 0:
-                lat, lon = _cat48__polar_to_wgs84(radar_lat, radar_lon, range_nm, az_deg)
-                track.setdefault("lat_deg", round(lat, 6))
-                track.setdefault("lon_deg", round(lon, 6))
             pos += 4
         elif frn == 4:                  # I048/070  Mode-3/A squawk
             if pos + 2 > len(data): return track, len(data)
-            w = _cat48__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             track["squawk"] = "{:04o}".format(w & 0x0FFF)
             if w & 0x8000: track["squawk_invalid"] = True
             if w & 0x4000: track["squawk_garbled"] = True
             if w & 0x2000: track["squawk_not_extracted"] = True
         elif frn == 5:                  # I048/090  Flight Level (1/4 FL, signed)
             if pos + 2 > len(data): return track, len(data)
-            w = _cat48__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             raw = w & 0x3FFF
             if raw & 0x2000: raw -= 0x4000
             track["alt_baro_ft"] = raw * 25
@@ -6264,7 +4664,7 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
             track["icao24"] = "{:06x}".format(addr); pos += 3
         elif frn == 8:                  # I048/240  Aircraft Identification
             if pos + 6 > len(data): return track, len(data)
-            track["callsign"] = _cat48__decode_callsign(data[pos:pos+6]); pos += 6
+            track["callsign"] = decode_callsign(data[pos:pos+6]); pos += 6
         elif frn == 9:                  # I048/250  Mode-S MB Data (REP × 8-byte records)
             if pos >= len(data): return track, len(data)
             rep = data[pos]; pos += 1
@@ -6273,24 +4673,24 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
                 mb   = bytes(data[pos:pos + 7])
                 bds  = data[pos + 7]; pos += 8
                 bds1 = (bds >> 4) & 0x0F; bds2 = bds & 0x0F
-                if   bds1 == 1 and bds2 == 0: track.update(_cat48__decode_bds10(mb))
-                elif bds1 == 1 and bds2 == 7: track.update(_cat48__decode_bds17(mb))
-                elif bds1 == 3 and bds2 == 0: track.update(_cat48__decode_bds30(mb))
-                elif bds1 == 4 and bds2 == 0: track.update(_cat48__decode_bds40(mb))
-                elif bds1 == 5 and bds2 == 0: track.update(_cat48__decode_bds50(mb))
-                elif bds1 == 6 and bds2 == 0: track.update(_cat48__decode_bds60(mb))
+                if   bds1 == 1 and bds2 == 0: track.update(decode_bds10(mb))
+                elif bds1 == 1 and bds2 == 7: track.update(decode_bds17(mb))
+                elif bds1 == 3 and bds2 == 0: track.update(decode_bds30(mb))
+                elif bds1 == 4 and bds2 == 0: track.update(decode_bds40(mb))
+                elif bds1 == 5 and bds2 == 0: track.update(decode_bds50(mb))
+                elif bds1 == 6 and bds2 == 0: track.update(decode_bds60(mb))
         elif frn == 10:                 # I048/161  Track Number
             if pos + 2 > len(data): return track, len(data)
-            track["track_num"] = _cat48__u16(data[pos:pos+2]) & 0x0FFF; pos += 2
+            track["track_num"] = u16(data[pos:pos+2]) & 0x0FFF; pos += 2
         elif frn == 11:                 # I048/042  Cartesian Position (1/128 NM, s16×2)
             if pos + 4 > len(data): return track, len(data)
-            track["cart_x_nm"] = round(_cat48__s16(data[pos:pos+2]) / 128.0, 3)
-            track["cart_y_nm"] = round(_cat48__s16(data[pos+2:pos+4]) / 128.0, 3)
+            track["cart_x_nm"] = round(s16(data[pos:pos+2]) / 128.0, 3)
+            track["cart_y_nm"] = round(s16(data[pos+2:pos+4]) / 128.0, 3)
             pos += 4
         elif frn == 12:                 # I048/200  Track Velocity Polar
             if pos + 4 > len(data): return track, len(data)
-            spd_raw = _cat48__u16(data[pos:pos+2])
-            hdg_raw = _cat48__u16(data[pos+2:pos+4])
+            spd_raw = u16(data[pos:pos+2])
+            hdg_raw = u16(data[pos+2:pos+4])
             track["speed_ms"]    = round(spd_raw * 1852.0 / 16384.0, 2)   # LSB = 2^-14 NM/s
             track["heading_deg"] = round(hdg_raw * 360.0 / 65536.0, 2)
             pos += 4
@@ -6310,7 +4710,7 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
             if b & 0x01:
                 if pos >= len(data): return track, len(data)
                 b = data[pos]; pos += 1
-                if b & 0x80: track["track_end"]   = True
+                if b & 0x80: track["track_end"] = track["_delete"] = True
                 if b & 0x40: track["track_ghost"]  = True
                 if b & 0x20: track["supported_by_neighbour_node"] = True
                 if b & 0x10: track["slant_range_correction"] = True
@@ -6358,17 +4758,18 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
         elif frn == 16:                 # I048/080  Mode-3/A Confidence (2 bytes)
             if pos + 2 > len(data): return track, len(data)
             track["squawk_quality_mask"] = (
-                _cat48__u16(data[pos:pos + 2]) & 0x0FFF
+                u16(data[pos:pos + 2]) & 0x0FFF
             )
             pos += 2
         elif frn == 17:                 # I048/100  Mode-C Gillham (2 + 2 confidence bytes)
             if pos + 4 > len(data): return track, len(data)
-            alt = _cat48__gillham_to_ft(_cat48__u16(data[pos:pos + 2]))
+            alt = gillham_to_ft(u16(data[pos:pos + 2]))
             if alt is not None: track["mode_c_alt_ft"] = alt
             pos += 4
         elif frn == 18:                 # I048/110  3D Height (25 ft/LSB, signed)
             if pos + 2 > len(data): return track, len(data)
-            track["alt_3d_ft"] = _cat48__s16(data[pos:pos+2]) * 25; pos += 2
+            raw = u16(data[pos:pos + 2]) & 0x3FFF; pos += 2
+            track["alt_3d_ft"] = (raw - 0x4000 if raw & 0x2000 else raw) * 25
         elif frn == 19:                 # I048/120  Radial Doppler (compound)
             try:
                 present, pos = _cat48__compound_presence(data, pos)
@@ -6378,7 +4779,7 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
                 return track, len(data)
             if present[0]:              # CAL: doubtful bit + signed 10-bit m/s
                 if pos + 2 > len(data): return track, len(data)
-                w = _cat48__u16(data[pos:pos + 2])
+                w = u16(data[pos:pos + 2])
                 raw = w & 0x03FF
                 if raw & 0x0200: raw -= 0x0400
                 track["doppler_ms"] = raw
@@ -6390,10 +4791,10 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
                 rep = data[pos]; pos += 1
                 if pos + rep * 6 > len(data): return track, len(data)
                 if rep > 0:
-                    speed = _cat48__s16(data[pos:pos + 2])
+                    speed = s16(data[pos:pos + 2])
                     track["doppler_raw_ms"] = speed
-                    track["doppler_ambiguity_ms"] = _cat48__u16(data[pos + 2:pos + 4])
-                    track["doppler_frequency_mhz"] = _cat48__u16(data[pos + 4:pos + 6])
+                    track["doppler_ambiguity_ms"] = u16(data[pos + 2:pos + 4])
+                    track["doppler_frequency_mhz"] = u16(data[pos + 4:pos + 6])
                 pos += rep * 6
         elif frn == 20:                 # I048/230  Communications/ACAS Capability (2 bytes)
             if pos + 2 > len(data): return track, len(data)
@@ -6419,7 +4820,7 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
             pos += 2
         elif frn == 21:                 # I048/260  ACAS RA (7 bytes = BDS 3,0)
             if pos + 7 > len(data): return track, len(data)
-            track.update(_cat48__decode_bds30(data[pos:pos + 7]))
+            track.update(decode_bds30(data[pos:pos + 7]))
             pos += 7
         elif frn == 22:                 # I048/055  Mode-1
             if pos >= len(data): return track, len(data)
@@ -6430,7 +4831,7 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
             if b & 0x20: track["mode1_smoothed"] = True
         elif frn == 23:                 # I048/050  Mode-2 Code (2 bytes, lower 12 bits)
             if pos + 2 > len(data): return track, len(data)
-            w = _cat48__u16(data[pos:pos + 2]); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
             track["mode2"] = "{:04o}".format(w & 0x0FFF)
             if w & 0x8000: track["mode2_invalid"]  = True
             if w & 0x4000: track["mode2_garbled"]  = True
@@ -6440,17 +4841,19 @@ def _cat48_decode_cat048_record(data: bytes, pos: int,
             track["mode1_quality_mask"] = data[pos]; pos += 1
         elif frn == 25:                 # I048/060  Mode-2 confidence/quality
             if pos + 2 > len(data): return track, len(data)
-            track["mode2_quality_mask"] = _cat48__u16(data[pos:pos + 2]); pos += 2
+            track["mode2_quality_mask"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 26:                 # I048/SP Special Purpose Field
-            pos = _cat48__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         elif frn == 27:                 # I048/RE Reserved Expansion Field
-            pos = _cat48__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else: break
 
     if "icao24" not in track:
-        sac = track.get("sac", 0); sic = track.get("sic", 0)
-        track["radar_id"] = "CAT48-{:03d}-{:03d}-{:04d}".format(
-            sac, sic, track.get("track_num", 0))
+        if "track_num" in track:
+            track["radar_id"] = "CAT48-{:03d}-{:03d}-{:04d}".format(track.get("sac", 0), track.get("sic", 0), track["track_num"])
+        else:
+            track["stale_s"] = 15.0     # a plot without a number says nothing about the next plot: it lives for about one or two antenna turns
+    _cat48__locate(track, (radar_lat, radar_lon))
     return track, pos
 
 
@@ -6465,10 +4868,6 @@ decode_cat048_record = _cat48_decode_cat048_record
 # CAT-062 is the output of a tracker that has already combined several sensors,
 # so the modality is `fused` rather than any one sensing method.
 
-_cat62_CAT_062 = 0x3E
-
-
-_cat62__CHARSET_6BIT = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !\"#$%&'()*+,-./0123456789:;<=>?"
 
 _cat62__EMERGENCY_CODES = {
     0: None,
@@ -6484,18 +4883,6 @@ _cat62__EMERGENCY_CODES = {
 # The reverse of the decoders of the same categories (round trips in tests/test_cat020_encode.py, test_cat010_encode.py, test_cat011_encode.py). Shared helpers
 # first. Each encoder takes the normalized track, writes the common items (identity, time, WGS-84 position, track number, Mode-3/A, ICAO address, target
 # identification, altitude, velocity) and returns None for a track that cannot be a valid record. Items are named by FRN (1-based).
-
-def _enc_fspec(frns: list[int]) -> bytes:
-    octets = [0] * ((max(frns) + 6) // 7)
-    for frn in frns:
-        octets[(frn - 1) // 7] |= 1 << (7 - ((frn - 1) % 7))
-    for index in range(len(octets) - 1):
-        octets[index] |= 1
-    return bytes(octets)
-
-
-def _enc_clamp(value: int, low: int, high: int) -> int:
-    return max(low, min(high, value))
 
 
 def _enc_common(track: dict, sac: int, sic: int):
@@ -6523,11 +4910,11 @@ def _enc_squawk(track: dict) -> bytes | None:
 def _enc_ident6(track: dict) -> bytes | None:
     """The 6 bytes of an ICAO 6-bit aircraft identification, or None."""
     callsign = str(track.get("callsign") or "").upper()[:8].ljust(8)
-    if not callsign.strip() or any(c not in _cat62__CHARSET_6BIT for c in callsign):
+    if not callsign.strip() or any(c not in CHARSET_6BIT for c in callsign):
         return None
     bits = 0
     for c in callsign:
-        bits = (bits << 6) | _cat62__CHARSET_6BIT.index(c)
+        bits = (bits << 6) | CHARSET_6BIT.index(c)
     return bits.to_bytes(6, "big")
 
 
@@ -6545,8 +4932,8 @@ def _enc_velocity(track: dict) -> bytes | None:
     if speed is None or heading is None:
         return None
     radians = math.radians(float(heading))
-    return struct.pack(">hh", _enc_clamp(round(float(speed) * math.sin(radians) / 0.25), -32768, 32767),
-                       _enc_clamp(round(float(speed) * math.cos(radians) / 0.25), -32768, 32767))
+    return struct.pack(">hh", clamp(round(float(speed) * math.sin(radians) / 0.25), -32768, 32767),
+                       clamp(round(float(speed) * math.cos(radians) / 0.25), -32768, 32767))
 
 
 def _enc_feet(track: dict, ft_key: str, m_key: str) -> float | None:
@@ -6579,12 +4966,12 @@ def encode_cat020_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         items[13] = b"\x00" + ident
     baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
     if baro is not None:
-        items[10] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+        items[10] = (clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
     geo = _enc_feet(track, "alt_geom_ft", "geo_alt_m")
     if geo is not None:
-        items[15] = struct.pack(">h", _enc_clamp(round(geo / 6.25), -32768, 32767))
+        items[15] = struct.pack(">h", clamp(round(geo / 6.25), -32768, 32767))
     frns = sorted(items)
-    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+    return encode_fspec(frns) + b"".join(items[f] for f in frns)
 
 
 def encode_cat020(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
@@ -6611,9 +4998,9 @@ def encode_cat010_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         items[14] = b"\x00" + ident
     baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
     if baro is not None:
-        items[17] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+        items[17] = (clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
     frns = sorted(items)
-    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+    return encode_fspec(frns) + b"".join(items[f] for f in frns)
 
 
 def encode_cat010(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
@@ -6640,12 +5027,12 @@ def encode_cat011_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         items[10] = b"\x00" + ident
     baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
     if baro is not None:
-        items[16] = struct.pack(">h", _enc_clamp(round(baro / 25), -32768, 32767))
+        items[16] = struct.pack(">h", clamp(round(baro / 25), -32768, 32767))
     geo = _enc_feet(track, "alt_geom_ft", "geo_alt_m")
     if geo is not None:
-        items[18] = struct.pack(">h", _enc_clamp(round(geo / 6.25), -32768, 32767))
+        items[18] = struct.pack(">h", clamp(round(geo / 6.25), -32768, 32767))
     frns = sorted(items)
-    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+    return encode_fspec(frns) + b"".join(items[f] for f in frns)
 
 
 def encode_cat011(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
@@ -6658,14 +5045,14 @@ def encode_cat011(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
 
 def _enc_assemble(items: dict) -> bytes:
     frns = sorted(items)
-    return _enc_fspec(frns) + b"".join(items[f] for f in frns)
+    return encode_fspec(frns) + b"".join(items[f] for f in frns)
 
 
 def _enc_speed_word(track: dict) -> bytes | None:
     """Ground speed in 2^-14 NM/s (unsigned 16 bit), the unit of I017/200 and I018/034."""
     if track.get("speed_ms") is None:
         return None
-    return _enc_clamp(round(float(track["speed_ms"]) / 1852 * (1 << 14)), 0, 0xFFFF).to_bytes(2, "big")
+    return clamp(round(float(track["speed_ms"]) / 1852 * (1 << 14)), 0, 0xFFFF).to_bytes(2, "big")
 
 
 def _enc_heading_word(track: dict) -> bytes | None:
@@ -6692,11 +5079,11 @@ def encode_cat015_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
     if height is None and track.get("alt_geom_ft") is not None:
         height = float(track["alt_geom_ft"]) * 0.3048
     if height is not None:
-        items[14] = b"\x80" + _enc_clamp(round(float(height) / 0.01), -(1 << 23), (1 << 23) - 1).to_bytes(3, "big", signed=True)
+        items[14] = b"\x80" + clamp(round(float(height) / 0.01), -(1 << 23), (1 << 23) - 1).to_bytes(3, "big", signed=True)
     if track.get("speed_ms") is not None and track.get("heading_deg") is not None:
         radians = math.radians(float(track["heading_deg"]))
-        vx = _enc_clamp(round(float(track["speed_ms"]) * math.sin(radians) / 0.01), -(1 << 19), (1 << 19) - 1)
-        vy = _enc_clamp(round(float(track["speed_ms"]) * math.cos(radians) / 0.01), -(1 << 19), (1 << 19) - 1)
+        vx = clamp(round(float(track["speed_ms"]) * math.sin(radians) / 0.01), -(1 << 19), (1 << 19) - 1)
+        vy = clamp(round(float(track["speed_ms"]) * math.cos(radians) / 0.01), -(1 << 19), (1 << 19) - 1)
         items[15] = b"\x80" + (((vx & 0xFFFFF) << 20) | (vy & 0xFFFFF)).to_bytes(5, "big")
     return _enc_assemble(items)
 
@@ -6726,7 +5113,7 @@ def encode_cat017_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         items[9] = squawk
     baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
     if baro is not None:
-        items[10] = _enc_clamp(round(baro / 25), 0, 0x3FFF).to_bytes(2, "big")
+        items[10] = clamp(round(baro / 25), 0, 0x3FFF).to_bytes(2, "big")
     speed, heading = _enc_speed_word(track), _enc_heading_word(track)
     if speed and heading:
         items[11] = speed + heading
@@ -6761,7 +5148,7 @@ def encode_cat018_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         items[30] = squawk
     baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
     if baro is not None:
-        items[31] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+        items[31] = (clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
     speed, heading = _enc_speed_word(track), _enc_heading_word(track)
     if speed:
         items[32] = speed
@@ -6788,7 +5175,7 @@ def encode_cat205_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
             return None
         items[5] = bytes([int(track["report_number"])])
     if isinstance(track.get("position_uncertainty_m"), (int, float)) and track["position_uncertainty_m"] >= 0:
-        items[12] = bytes([_enc_clamp(round(float(track["position_uncertainty_m"]) / 100), 0, 255)])
+        items[12] = bytes([clamp(round(float(track["position_uncertainty_m"]) / 100), 0, 255)])
     if track.get("track_num") is not None:
         if not 0 <= int(track["track_num"]) <= 0xFFFF:
             return None
@@ -6811,7 +5198,7 @@ _CAT48_TYP = {"no_detection": 0, "psr": 1, "ssr": 2, "ssr_psr": 3, "mode_s_all_c
 
 
 def _cat48_polar_from_wgs84(site_lat: float, site_lon: float, lat: float, lon: float) -> tuple[float, float]:
-    """(range in NM, azimuth in degrees) from a site to a position: the inverse of _cat48__polar_to_wgs84 (same spherical model)."""
+    """(range in NM, azimuth in degrees) from a site to a position: the inverse of polar_to_wgs84 (same spherical model)."""
     radius = 6_371_000.0
     p1, p2 = math.radians(site_lat), math.radians(lat)
     dl = math.radians(lon - site_lon)
@@ -6819,6 +5206,12 @@ def _cat48_polar_from_wgs84(site_lat: float, site_lon: float, lat: float, lon: f
     distance = 2 * radius * math.asin(min(1.0, math.sqrt(a)))
     azimuth = math.degrees(math.atan2(math.sin(dl) * math.cos(p2), math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl))) % 360
     return distance / 1852.0, azimuth
+
+
+def _enc_height_nm(track: dict) -> float:
+    """The height the encoders write into the flight level item, in NM (0 without one): _ground_nm's inverse needs it."""
+    baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
+    return max(0.0, baro / 6076.12) if baro is not None else 0.0
 
 
 def encode_cat048_record(track: dict, sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes | None:
@@ -6835,6 +5228,7 @@ def encode_cat048_record(track: dict, sac: int = 0, sic: int = 0, site: tuple[fl
     if (rng is None or az is None) and site is not None and track.get("lat_deg") is not None and track.get("lon_deg") is not None:
         try:
             rng, az = _cat48_polar_from_wgs84(float(site[0]), float(site[1]), float(track["lat_deg"]), float(track["lon_deg"]))
+            rng = math.hypot(rng, _enc_height_nm(track))
         except (TypeError, ValueError):
             return None
     try:
@@ -6854,7 +5248,7 @@ def encode_cat048_record(track: dict, sac: int = 0, sic: int = 0, site: tuple[fl
         items[5] = squawk
     baro = _enc_feet(track, "alt_baro_ft", "baro_alt_m")
     if baro is not None:
-        items[6] = (_enc_clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+        items[6] = (clamp(round(baro / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
     icao = _enc_icao(track)
     if icao:
         items[8] = icao
@@ -6895,7 +5289,7 @@ def encode_cat034(msg: dict, sac: int = 0, sic: int = 0) -> bytes | None:
     if msg.get("sector_deg") is not None:
         items[4] = bytes([round(float(msg["sector_deg"]) % 360 / 360 * 256) & 0xFF])
     if msg.get("rotation_s") is not None:
-        items[5] = _enc_clamp(round(float(msg["rotation_s"]) * 128), 0, 0xFFFF).to_bytes(2, "big")
+        items[5] = clamp(round(float(msg["rotation_s"]) * 128), 0, 0xFFFF).to_bytes(2, "big")
     return _enc_assemble(items)
 
 
@@ -6942,7 +5336,7 @@ def _enc_field(kind, key, arg, msg: dict) -> bytes | None:
     width, signed = {"u8": (1, False), "u16": (2, False), "u24": (3, False), "u32": (4, False), "s8": (1, True), "s16": (2, True), "s32": (4, True)}[kind]
     raw = round(float(value) / scale)
     low, high = (-(1 << (8 * width - 1)), (1 << (8 * width - 1)) - 1) if signed else (0, (1 << (8 * width)) - 1)
-    return _enc_clamp(raw, low, high).to_bytes(width, "big", signed=signed)
+    return clamp(raw, low, high).to_bytes(width, "big", signed=signed)
 
 
 def _enc_bits(fields, msg: dict) -> bytes | None:
@@ -7071,6 +5465,7 @@ def _enc_polar(track: dict, site) -> tuple[float, float] | None:
     if (rng is None or az is None) and site is not None and track.get("lat_deg") is not None and track.get("lon_deg") is not None:
         try:
             rng, az = _cat48_polar_from_wgs84(float(site[0]), float(site[1]), float(track["lat_deg"]), float(track["lon_deg"]))
+            rng = math.hypot(rng, _enc_height_nm(track))
         except (TypeError, ValueError):
             return None
     try:
@@ -7097,7 +5492,7 @@ def _enc_level(track: dict, key_ft: str, key_m: str) -> bytes | None:
     ft = _enc_feet(track, key_ft, key_m)
     if ft is None:
         return None
-    return (_enc_clamp(round(ft / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
+    return (clamp(round(ft / 25), -8192, 8191) & 0x3FFF).to_bytes(2, "big")
 
 
 def encode_cat001_record(track: dict, sac: int = 0, sic: int = 0, site: tuple[float, float] | None = None) -> bytes | None:
@@ -7196,26 +5591,13 @@ def encode_cat007(tracks: list[dict], sac: int = 0, sic: int = 0, site: tuple[fl
 _CAT62_FT_PER_M = 1 / 0.3048
 
 
-def _cat62_encode_fspec(frns: list[int]) -> bytes:
-    octets = [0] * ((max(frns) + 6) // 7)
-    for frn in frns:
-        octets[(frn - 1) // 7] |= 1 << (7 - ((frn - 1) % 7))
-    for index in range(len(octets) - 1):
-        octets[index] |= 1
-    return bytes(octets)
-
-
-def _cat62_clamp(value: int, low: int, high: int) -> int:
-    return max(low, min(high, value))
-
-
 def _cat62_encode_callsign(text: str) -> bytes | None:
     text = str(text).upper()[:8].ljust(8)
-    if any(c not in _cat62__CHARSET_6BIT for c in text):
+    if any(c not in CHARSET_6BIT for c in text):
         return None
     bits = 0
     for c in text:
-        bits = (bits << 6) | _cat62__CHARSET_6BIT.index(c)
+        bits = (bits << 6) | CHARSET_6BIT.index(c)
     return bits.to_bytes(6, "big")
 
 
@@ -7245,7 +5627,7 @@ def encode_cat062_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         lat, lon, number = float(lat), float(lon), int(number)
     except (TypeError, ValueError):
         return None
-    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= number <= 0x0FFF):
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= number <= 0xFFFF):
         return None
     sac = int(track.get("sac", sac)); sic = int(track.get("sic", sic))
     if not (0 <= sac <= 255 and 0 <= sic <= 255):
@@ -7257,14 +5639,14 @@ def encode_cat062_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         1: bytes([sac, sic]),
         4: (int(round(float(tod) * 128)) & 0xFFFFFF).to_bytes(3, "big"),
         5: struct.pack(">ii", round(lat * (1 << 25) / 180), round(lon * (1 << 25) / 180)),
-        12: (number & 0x0FFF).to_bytes(2, "big"),
+        12: number.to_bytes(2, "big"),
         13: _cat62_encode_status(track),
     }
     speed, heading = track.get("speed_ms"), track.get("heading_deg")
     if speed is not None and heading is not None:
         radians = math.radians(float(heading))
-        vx = _cat62_clamp(round(float(speed) * math.sin(radians) / 0.25), -32768, 32767)
-        vy = _cat62_clamp(round(float(speed) * math.cos(radians) / 0.25), -32768, 32767)
+        vx = clamp(round(float(speed) * math.sin(radians) / 0.25), -32768, 32767)
+        vy = clamp(round(float(speed) * math.cos(radians) / 0.25), -32768, 32767)
         items[7] = struct.pack(">hh", vx, vy)
     squawk = track.get("squawk")
     if squawk not in (None, ""):
@@ -7277,12 +5659,12 @@ def encode_cat062_record(track: dict, sac: int = 0, sic: int = 0) -> bytes | Non
         items[10] = b"\x00" + callsign                           # STI = callsign or registration not downlinked from the target
     altitude = track.get("geo_alt_m")
     if altitude is not None:
-        items[18] = struct.pack(">h", _cat62_clamp(round(float(altitude) * _CAT62_FT_PER_M / 6.25), -32768, 32767))
+        items[18] = struct.pack(">h", clamp(round(float(altitude) * _CAT62_FT_PER_M / 6.25), -32768, 32767))
     rate = track.get("vertical_rate_ms")
     if rate is not None:
-        items[20] = struct.pack(">h", _cat62_clamp(round(float(rate) * _CAT62_FT_PER_M * 60 / 6.25), -32768, 32767))
+        items[20] = struct.pack(">h", clamp(round(float(rate) * _CAT62_FT_PER_M * 60 / 6.25), -32768, 32767))
     frns = sorted(items)
-    return _cat62_encode_fspec(frns) + b"".join(items[f] for f in frns)
+    return encode_fspec(frns) + b"".join(items[f] for f in frns)
 
 
 def encode_cat062(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
@@ -7294,305 +5676,9 @@ def encode_cat062(tracks: list[dict], sac: int = 0, sic: int = 0) -> bytes:
     return bytes([62]) + (len(body) + 3).to_bytes(2, "big") + body
 
 
-def _cat62_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-def _cat62__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat62__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat62__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-def _cat62__u32(b: bytes) -> int: return struct.unpack(">I", b)[0]
-
-def _cat62__s24(b: bytes) -> int:
-    raw = int.from_bytes(b, "big")
-    return raw - (1 << 24) if raw & (1 << 23) else raw
-
-def _cat62__decode_callsign(raw: bytes) -> str:
-    """Decode 8-char ICAO 6-bit aircraft identification from 6 bytes (48 bits)."""
-    bits = int.from_bytes(raw, "big")
-    return "".join(_cat62__CHARSET_6BIT[(bits >> (i * 6)) & 0x3F]
-                   for i in range(7, -1, -1)).strip()
-
-def _cat62__decode_bds50(mb: bytes) -> dict:
-    """BDS 5,0 Track and Turn Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    if _bit(1):  out["roll_deg"]         = round(_sgn(2, 11) * 45.0 / 256.0, 1)
-    # bits 13-23 (11 bits: sign + 10-bit magnitude), not 13-22 — see
-    # _cat48__decode_bds50's identical fix for the derivation (verified
-    # against pyModeS's bds50.py).
-    if _bit(12): out["true_track_deg"]   = round(_uns(13, 23) * 360.0 / 2048.0, 2)
-    if _bit(24): out["bds_gs_kt"]        = round(_uns(25, 34) * 2.0, 0)
-    if _bit(35): out["track_rate_degs"]  = round(_sgn(36, 45) * 8.0 / 256.0, 2)
-    if _bit(46): out["tas_kt"]           = round(_uns(47, 56) * 2.0, 0)
-    return out
-
-def _cat62__decode_bds60(mb: bytes) -> dict:
-    """BDS 6,0 Heading and Speed Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    def _sgn(a, b):
-        w = b - a + 1; r = _uns(a, b)
-        return r - (1 << w) if r >= (1 << (w - 1)) else r
-    out = {}
-    # See _cat48__decode_bds50's true_track_deg fix: same off-by-one-bit
-    # truncation, same fix (11 bits, 360/2048 scale).
-    if _bit(1):  out["mag_hdg_deg"]  = round(_uns(2, 12) * 360.0 / 2048.0, 2)
-    if _bit(13): out["ias_kt"]       = _uns(14, 23)
-    if _bit(24): out["mach"]         = round(_uns(25, 34) * 2.048 / 512.0, 3)
-    if _bit(35): out["baro_vr_fpm"]  = _sgn(36, 45) * 32
-    if _bit(46): out["ivv_fpm"]      = _sgn(47, 56) * 32
-    return out
-
-def _cat62__gillham_to_ft(code: int) -> int | None:
-    """Decode ASTERIX Mode-C Gillham code (u16 from I048/100 or I020/100 bytes 0-1).
-
-    Byte layout: V G C1 A1 C2 B1 D1 B2 | D2 B4 A4 x x C4 x x
-    Returns altitude in feet, or None if invalid/garbled.
-    """
-    v  = (code >> 15) & 1
-    g  = (code >> 14) & 1
-    if v or g:
-        return None
-    C1 = (code >> 13) & 1; A1 = (code >> 12) & 1; C2 = (code >> 11) & 1
-    B1 = (code >> 10) & 1; D1 = (code >>  9) & 1; B2 = (code >>  8) & 1
-    D2 = (code >>  7) & 1; B4 = (code >>  6) & 1; A4 = (code >>  5) & 1
-    C4 = (code >>  2) & 1
-    if D1 and D2:
-        return None
-    def _gc3(a, b, c):
-        x = a; y = x ^ b; z = y ^ c; return x * 4 + y * 2 + z
-    n_b = _gc3(B1, B2, B4)          # 500ft group (0-7)
-    n_a = A1 * 2 + A4               # A bits are binary-coded (0-3)
-    n_c = _gc3(C1, C2, C4)          # 100ft offset (1-5 valid)
-    if n_c == 0 or n_c > 5:
-        return None
-    n500 = n_b * 4 + (n_a if n_b % 2 else 3 - n_a)
-    return n500 * 500 + (n_c - 1) * 100 - 1200
-
-def _cat62__decode_bds40(mb: bytes) -> dict:
-    """BDS 4,0 Selected Vertical Intention."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n):    return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    out = {}
-    if _bit(1):  out["sel_alt_mcp_ft"]  = _uns(2, 13) * 16
-    if _bit(14): out["sel_alt_fms_ft"]  = _uns(15, 26) * 16
-    if _bit(27): out["baro_setting_mb"] = round(_uns(28, 39) * 0.1 + 800.0, 1)
-    # MCP mode bits share ONE status gate (bit 48), not three independent
-    # self-gating bits — bits 40-42 (the old positions here) are the
-    # ASTERIX/ICAO Doc 9871 reserved range (39-46, "must be zero"), so this
-    # previously read always-zero spare bits instead of the real vnav/alt-
-    # hold/approach flags at bits 49-51 (verified against pyModeS's
-    # bds40.py).
-    if _bit(48):
-        if _bit(49): out["vnav_active"]     = True
-        if _bit(50): out["alt_hold"]        = True
-        if _bit(51): out["approach_mode"]   = True
-    return out
-
-# BDS 1,0/1,7 bit layouts: pyModeS src/pyModeS/decoder/bds/bds10.py and
-# bds17.py (github.com/junzis/pyModeS) — see docs/references/ASTERIX.md.
-def _cat62__decode_bds10(mb: bytes) -> dict:
-    """BDS 1,0 Data Link Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    def _uns(a, b): return (v >> (56 - b)) & ((1 << (b - a + 1)) - 1)
-    return {
-        "dlc_continuation_flag": bool(_bit(9)),
-        "overlay_command_capability": bool(_bit(15)),
-        "acas_operational": bool(_bit(16)),
-        "mode_s_subnetwork_version": _uns(17, 23),
-        "transponder_level5": bool(_bit(24)),
-        "mode_s_specific_services": bool(_bit(25)),
-        "uplink_elm_throughput": _uns(26, 28),
-        "downlink_elm_throughput": _uns(29, 32),
-        "aircraft_id_capability": bool(_bit(33)),
-        "squitter_capability": bool(_bit(34)),
-        "surveillance_id_capability": bool(_bit(35)),
-        "common_usage_gicb_capability": bool(_bit(36)),
-        "acas_hybrid_surveillance": bool(_bit(37)),
-        "acas_resolution_advisory": bool(_bit(38)),
-        "acas_rtca_version": _uns(39, 40),
-        "dte_status": _uns(41, 56),
-    }
-
-_cat62__BDS17_CAPABILITY = (
-    "0,5", "0,6", "0,7", "0,8", "0,9", "0,A", "2,0", "2,1",
-    "4,0", "4,1", "4,2", "4,3", "4,4", "4,5", "4,8", "5,0",
-    "5,1", "5,2", "5,3", "5,4", "5,5", "5,6", "5,F", "6,0",
-)
-
-def _cat62__decode_bds17(mb: bytes) -> dict:
-    """BDS 1,7 Common Usage GICB Capability Report."""
-    v = int.from_bytes(mb[:7], "big")
-    return {"supported_bds": [code for i, code in enumerate(_cat62__BDS17_CAPABILITY)
-                               if (v >> (56 - (i + 1))) & 1]}
-
-
-def _cat62__decode_bds30(mb: bytes) -> dict:
-    """BDS 3,0 ACAS Resolution Advisory (shared by I048/260, I062/380 sub-10, I020/250)."""
-    if len(mb) < 7:
-        return {}
-    v = int.from_bytes(mb[:7], "big")
-    def _bit(n): return (v >> (56 - n)) & 1
-    # Bit positions verified against pyModeS's bds30.py: ARA[0] (any RA
-    # active) at bit 9, ARA[1] (corrective) at bit 10, ARA[2] (downward
-    # sense) at bit 11, RA-terminated at bit 27, multiple-threat at bit 28
-    # (1-indexed from the payload MSB). The previous bits 5/6/15/16 line up
-    # with none of these — a genuine active TCAS Resolution Advisory
-    # (CLIMB/DESCEND) could be missed or misreported entirely.
-    if not _bit(9):
-        return {}
-    out: dict = {"acas_ra_active": True, "acas_ra_hex": format(v, "014x")}
-    corrective = bool(_bit(10))
-    downward   = bool(_bit(11))
-    if corrective:
-        out["acas_ra_sense"]     = "DESCEND" if downward else "CLIMB"
-        out["acas_ra_corrective"] = True
-    out["acas_ra_terminated"]  = bool(_bit(27))
-    out["acas_multi_threat"]   = bool(_bit(28))
-    return out
-
-def _cat62__decode_i062_380(data: bytes, pos: int) -> tuple[dict, int]:
-    """I062/380 Aircraft Derived Data — PSF-gated sub-fields."""
-    out: dict = {}
-    if pos >= len(data):
-        return out, pos
-    psf = data[pos]; pos += 1
-    # Sub 01: Aircraft Address (3 bytes)
-    if psf & 0x80:
-        if pos + 3 > len(data): return out, pos
-        addr = (data[pos] << 16) | (data[pos+1] << 8) | data[pos+2]
-        out["icao24"] = "{:06x}".format(addr); pos += 3
-    # Sub 02: Aircraft ID (1B flags + 6B callsign)
-    if psf & 0x40:
-        if pos + 7 > len(data): return out, pos
-        pos += 1
-        out["callsign"] = _cat62__decode_callsign(data[pos:pos+6]); pos += 6
-    # Sub 03: Roll Angle (2 bytes, s16, 45/512 deg)
-    if psf & 0x20:
-        if pos + 2 > len(data): return out, pos
-        out["roll_deg"] = round(_cat62__s16(data[pos:pos+2]) * 45.0 / 512.0, 1); pos += 2
-    # Sub 04: Track Angle (2 bytes, u16, 360/65536)
-    if psf & 0x10:
-        if pos + 2 > len(data): return out, pos
-        out["true_track_deg"] = round(_cat62__u16(data[pos:pos+2]) * 360.0 / 65536.0, 2); pos += 2
-    # Sub 05: Airspeed (2 bytes, IM + 15-bit)
-    if psf & 0x08:
-        if pos + 2 > len(data): return out, pos
-        w = _cat62__u16(data[pos:pos+2])
-        im = (w >> 15) & 1; val = w & 0x7FFF
-        if im: out["mach"]   = round(val * 2.0 / (2**14), 3)
-        else:  out["ias_kt"] = round(val * 3600.0 / 16384.0, 1)
-        pos += 2
-    # Sub 06: TAS (2 bytes, u16, 1 kt/LSB)
-    if psf & 0x04:
-        if pos + 2 > len(data): return out, pos
-        w = _cat62__u16(data[pos:pos+2]) & 0x7FFF
-        if w: out["tas_kt"] = w
-        pos += 2
-    # Sub 07: SSR modes (2 bytes, skip)
-    if psf & 0x02:
-        pos += 2
-    # FX bit → read next PSF byte
-    if not (psf & 0x01):
-        return out, pos
-    if pos >= len(data):
-        return out, pos
-    psf2 = data[pos]; pos += 1
-    # Sub 08: Emergency (1 byte)
-    if psf2 & 0x80:
-        if pos + 1 > len(data): return out, pos
-        ec = data[pos] & 0x07; pos += 1
-        out["emergency_code"] = ec
-        s = _cat62__EMERGENCY_CODES.get(ec)
-        if s: out["emergency_str"] = s
-    # Sub 09: Met (wind 2B + dir 2B + temp 2B + turb 2B = 8 bytes)
-    if psf2 & 0x40:
-        if pos + 8 > len(data): return out, pos
-        out["wind_speed_kt"] = round(_cat62__u16(data[pos:pos+2]) * 0.5, 1)
-        out["wind_dir_deg"]  = round(_cat62__u16(data[pos+2:pos+4]) * 360.0 / 65536.0, 1)
-        out["temp_c"]        = round(_cat62__s16(data[pos+4:pos+6]) * 0.25, 1)
-        pos += 8
-    # Sub 10: ACAS RA (7 bytes, BDS 3,0)
-    if psf2 & 0x20:
-        if pos + 7 > len(data): return out, pos
-        out.update(_cat62__decode_bds30(data[pos:pos+7])); pos += 7
-    # Sub 11: Barometric Alt (2 bytes, s16, 0.25 FL)
-    if psf2 & 0x10:
-        if pos + 2 > len(data): return out, pos
-        out["alt_baro_ft"] = round(_cat62__s16(data[pos:pos+2]) * 0.25 * 100); pos += 2
-    # Sub 12: Mode-C code (2 bytes, Gillham)
-    if psf2 & 0x08:
-        if pos + 2 > len(data): return out, pos
-        alt = _cat62__gillham_to_ft(_cat62__u16(data[pos:pos+2]))
-        if alt is not None: out["mode_c_alt_ft"] = alt
-        pos += 2
-    # Sub 13: ICAO address (3 bytes, fallback)
-    if psf2 & 0x04:
-        if pos + 3 > len(data): return out, pos
-        addr = (data[pos] << 16) | (data[pos+1] << 8) | data[pos+2]
-        out.setdefault("icao24", "{:06x}".format(addr)); pos += 3
-    # Sub 14: Mode-S MB data (REP × 8 bytes)
-    if psf2 & 0x02:
-        if pos >= len(data): return out, pos
-        rep = data[pos]; pos += 1
-        for _ in range(rep):
-            if pos + 8 > len(data): break
-            mb = bytes(data[pos:pos+7]); bds = data[pos+7]; pos += 8
-            b1 = (bds >> 4) & 0xF; b2 = bds & 0xF
-            if   b1 == 1 and b2 == 0: out.update(_cat62__decode_bds10(mb))
-            elif b1 == 1 and b2 == 7: out.update(_cat62__decode_bds17(mb))
-            elif b1 == 3 and b2 == 0: out.update(_cat62__decode_bds30(mb))
-            elif b1 == 4 and b2 == 0: out.update(_cat62__decode_bds40(mb))
-            elif b1 == 5 and b2 == 0: out.update(_cat62__decode_bds50(mb))
-            elif b1 == 6 and b2 == 0: out.update(_cat62__decode_bds60(mb))
-    # Consume any further FX extension bytes
-    while psf2 & 0x01:
-        if pos >= len(data): break
-        psf2 = data[pos]; pos += 1
-    return out, pos
-
-
-def _cat62__presence(data: bytes, pos: int, maximum: int) -> tuple[list[bool], int]:
-    present: list[bool] = []
-    for _ in range(maximum):
-        if pos >= len(data):
-            raise ValueError("truncated ASTERIX compound presence map")
-        byte = data[pos]; pos += 1
-        present.extend(bool(byte & (1 << shift)) for shift in range(7, 0, -1))
-        if not byte & 1:
-            return present, pos
-    if data[pos - 1] & 1:
-        raise ValueError("unsupported ASTERIX compound presence extension")
-    return present, pos
-
-
-def _cat62__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data): return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
 def _cat62__decode_380_ed121(data: bytes, pos: int) -> tuple[dict, int]:
     out: dict = {}
-    flags, pos = _cat62__presence(data, pos, 4)
+    flags, pos = presence(data, pos, 4)
     fixed = (3, 6, 2, 2, 2, 2, 2, 1, None, 2, 2, 7, 2, 2,
              2, 2, 2, 2, 1, None, 1, 6, 2, 1, None, 2, 2, 2)
     for index, size in enumerate(fixed):
@@ -7600,17 +5686,13 @@ def _cat62__decode_380_ed121(data: bytes, pos: int) -> tuple[dict, int]:
         if index == 8:                  # trajectory intent: REP + 15 octets each
             if pos >= len(data): return out, len(data)
             size = 1 + data[pos] * 15
-        elif index == 19:               # meteorological data, compound
-            met_flags, payload_pos = _cat62__presence(data, pos, 1)
-            pos = payload_pos
-            for met_index, met_size in enumerate((2, 2, 2, 1)):
-                if met_flags[met_index]:
-                    if pos + met_size > len(data): return out, len(data)
-                    if met_index == 0: out["wind_speed_kt"] = _cat62__u16(data[pos:pos + 2])
-                    elif met_index == 1: out["wind_dir_deg"] = _cat62__u16(data[pos:pos + 2])
-                    elif met_index == 2: out["temp_c"] = _cat62__s16(data[pos:pos + 2]) * 0.25
-                    else: out["turbulence"] = data[pos]
-                    pos += met_size
+        elif index == 19:               # meteorological data: a fixed 8 octets, the first says which values are valid
+            if pos + 8 > len(data): return out, len(data)
+            valid, met = data[pos], data[pos + 1:pos + 8]; pos += 8
+            if valid & 0x80: out["wind_speed_kt"] = u16(met[0:2])
+            if valid & 0x40: out["wind_dir_deg"] = u16(met[2:4])
+            if valid & 0x20: out["temp_c"] = s16(met[4:6]) * 0.25
+            if valid & 0x10: out["turbulence"] = met[6]
             continue
         elif index == 24:               # BDS data: REP + 8 octets each
             if pos >= len(data): return out, len(data)
@@ -7619,55 +5701,56 @@ def _cat62__decode_380_ed121(data: bytes, pos: int) -> tuple[dict, int]:
                 if pos + 8 > len(data): return out, len(data)
                 mb, bds = data[pos:pos + 7], data[pos + 7]; pos += 8
                 code = (bds >> 4, bds & 15)
-                if code == (1, 0): out.update(_cat62__decode_bds10(mb))
-                elif code == (1, 7): out.update(_cat62__decode_bds17(mb))
-                elif code == (3, 0): out.update(_cat62__decode_bds30(mb))
-                elif code == (4, 0): out.update(_cat62__decode_bds40(mb))
-                elif code == (5, 0): out.update(_cat62__decode_bds50(mb))
-                elif code == (6, 0): out.update(_cat62__decode_bds60(mb))
+                if code == (1, 0): out.update(decode_bds10(mb))
+                elif code == (1, 7): out.update(decode_bds17(mb))
+                elif code == (3, 0): out.update(decode_bds30(mb))
+                elif code == (4, 0): out.update(decode_bds40(mb))
+                elif code == (5, 0): out.update(decode_bds50(mb))
+                elif code == (6, 0): out.update(decode_bds60(mb))
             continue
         assert size is not None
         if pos + size > len(data): return out, len(data)
         raw = data[pos:pos + size]
         if index == 0: out["icao24"] = raw.hex()
-        elif index == 1: out["callsign"] = _cat62__decode_callsign(raw)
-        elif index == 2: out["mag_hdg_deg"] = round(_cat62__u16(raw) * 360 / 65536, 3)
+        elif index == 1: out["callsign"] = decode_callsign(raw)
+        elif index == 2: out["mag_hdg_deg"] = round(u16(raw) * 360 / 65536, 3)
         elif index == 3:
-            w = _cat62__u16(raw)
+            w = u16(raw)
             if w & 0x8000: out["mach"] = round((w & 0x7FFF) * 0.001, 3)
             else: out["ias_kt"] = round((w & 0x7FFF) * 3600 / 16384, 2)
-        elif index == 4: out["tas_kt"] = _cat62__u16(raw) & 0x7FFF
+        elif index == 4: out["tas_kt"] = u16(raw) & 0x7FFF
         elif index in (5, 6):
-            w = _cat62__u16(raw); value = w & 0x1FFF
+            w = u16(raw); value = w & 0x1FFF
             if value & 0x1000: value -= 0x2000
             out["selected_alt_ft" if index == 5 else "final_alt_ft"] = value * 25
         elif index in (12, 13):
-            w = _cat62__u16(raw); value = w & 0x7FFF
+            w = u16(raw); value = w & 0x7FFF
             if value & 0x4000: value -= 0x8000
             out["baro_vr_fpm" if index == 12 else "geo_vr_fpm"] = value * 6.25
-        elif index == 14: out["roll_deg"] = round(_cat62__s16(raw) * 0.01, 2)
+        elif index == 14: out["roll_deg"] = round(s16(raw) * 0.01, 2)
         elif index == 15:
-            value = _cat62__u16(raw) & 0x03FF
-            if value & 0x0200: value -= 0x0400
-            out["track_angle_rate_degs"] = round(value / 32, 3)
-        elif index == 16: out["heading_deg"] = round(_cat62__u16(raw) * 360 / 65536, 3)
-        elif index == 17: out["speed_ms"] = round(_cat62__s16(raw) * 2**-14 * 1852, 3)
-        elif index == 20: out["emitter_category"] = raw[0]
+            value = raw[1] >> 1         # TI(2) spare(6) ROT(7, 1/4 degree/s) spare(1)
+            out["track_angle_rate_degs"] = (value - 128 if value & 0x40 else value) / 4
+        elif index == 16: out["heading_deg"] = round(u16(raw) * 360 / 65536, 3)
+        elif index == 17: out["speed_ms"] = round(s16(raw) * 2**-14 * 1852, 3)
+        elif index == 20:
+            out["emitter_category"] = raw[0]
+            out["emitter_category_str"] = _cat21__EMITTER_CATEGORY.get(raw[0], "cat{}".format(raw[0]))      # the same table as I021/020
         elif index == 21:
             scale = 180 / 2**23
-            out["aircraft_lat_deg"] = round(_cat62__s24(raw[:3]) * scale, 7)
-            out["aircraft_lon_deg"] = round(_cat62__s24(raw[3:]) * scale, 7)
-        elif index == 22: out["aircraft_geo_alt_ft"] = _cat62__s16(raw) * 6.25
-        elif index == 25: out["ias_kt"] = _cat62__u16(raw)
-        elif index == 26: out["mach"] = round(_cat62__u16(raw) * 0.008, 3)
-        elif index == 27: out["baro_setting_mb"] = 800 + (_cat62__u16(raw) & 0x0FFF) * 0.1
+            out["aircraft_lat_deg"] = round(s24(raw[:3]) * scale, 7)
+            out["aircraft_lon_deg"] = round(s24(raw[3:]) * scale, 7)
+        elif index == 22: out["aircraft_geo_alt_ft"] = s16(raw) * 6.25
+        elif index == 25: out["ias_kt"] = u16(raw)
+        elif index == 26: out["mach"] = round(u16(raw) * 0.008, 3)
+        elif index == 27: out["baro_setting_mb"] = 800 + (u16(raw) & 0x0FFF) * 0.1
         pos += size
     return out, pos
 
 
 def _cat62__decode_390_ed121(data: bytes, pos: int) -> tuple[dict, int]:
     out: dict = {}
-    flags, pos = _cat62__presence(data, pos, 3)
+    flags, pos = presence(data, pos, 3)
     sizes = (2, 7, 4, 1, 4, 1, 4, 4, 3, 2, 2, None, 6, 1, 7, 7, 2, 7)
     names = (None, "flight_plan_callsign", None, None, "aircraft_type", "wake_turb_cat",
              "departure_icao", "destination_icao", None, None, None, None,
@@ -7682,7 +5765,7 @@ def _cat62__decode_390_ed121(data: bytes, pos: int) -> tuple[dict, int]:
             entries = []
             entry_pos = pos + 1
             for _ in range(rep):
-                val = _cat62__u32(data[entry_pos:entry_pos + 4])
+                val = u32(data[entry_pos:entry_pos + 4])
                 entries.append({
                     "type": (val >> 27) & 0x1F,
                     "day": (val >> 25) & 0x03,
@@ -7705,7 +5788,7 @@ def _cat62__decode_390_ed121(data: bytes, pos: int) -> tuple[dict, int]:
         if index == 0:                  # TAG: FPPS Identification (SAC/SIC)
             out["fpps_sac"] = data[pos]; out["fpps_sic"] = data[pos + 1]
         elif index == 2:                 # IFI: IFPS_FLIGHT_ID
-            val = _cat62__u32(data[pos:pos + 4])
+            val = u32(data[pos:pos + 4])
             out["ifps_id_type"] = (val >> 30) & 0x03
             out["ifps_flight_id"] = val & 0x07FFFFFF
         elif index == 3:                 # FCT: Flight Category
@@ -7723,7 +5806,7 @@ def _cat62__decode_390_ed121(data: bytes, pos: int) -> tuple[dict, int]:
             out["runway"] = "{}{}{}".format(nu1, nu2, letter)
             out["runway_nu1"] = nu1; out["runway_nu2"] = nu2
         elif index == 9:                  # CFL: Current Cleared Flight Level
-            out["cleared_fl"] = _cat62__s16(data[pos:pos + 2]) * 0.25
+            out["cleared_fl"] = s16(data[pos:pos + 2]) * 0.25
         elif index == 10:                 # CTL: Current Control Position
             out["control_centre"] = data[pos]; out["control_position"] = data[pos + 1]
         elif index == 13:                 # STS: Stand Status
@@ -7731,7 +5814,7 @@ def _cat62__decode_390_ed121(data: bytes, pos: int) -> tuple[dict, int]:
             out["stand_emplacement"] = (b >> 6) & 0x03
             out["stand_availability"] = (b >> 4) & 0x03
         elif index == 16:                 # PEM: Pre-Emergency Mode 3/A
-            val = _cat62__u16(data[pos:pos + 2])
+            val = u16(data[pos:pos + 2])
             out["pre_emergency_squawk_valid"] = bool(val & 0x1000)
             out["pre_emergency_squawk"] = "{:04o}".format(val & 0x0FFF)
         pos += size
@@ -7740,14 +5823,14 @@ def _cat62__decode_390_ed121(data: bytes, pos: int) -> tuple[dict, int]:
 
 def _cat62__decode_500_ed121(data: bytes, pos: int) -> tuple[dict, int]:
     out: dict = {}
-    flags, pos = _cat62__presence(data, pos, 2)
+    flags, pos = presence(data, pos, 2)
     sizes = (4, 2, 4, 1, 1, 2, 2, 1)
     for index, size in enumerate(sizes):
         if index >= len(flags) or not flags[index]: continue
         if pos + size > len(data): return out, len(data)
         if index == 0:
-            out["pos_accuracy_x_m"] = _cat62__u16(data[pos:pos + 2]) * 0.5
-            out["pos_accuracy_y_m"] = _cat62__u16(data[pos + 2:pos + 4]) * 0.5
+            out["pos_accuracy_x_m"] = u16(data[pos:pos + 2]) * 0.5
+            out["pos_accuracy_y_m"] = u16(data[pos + 2:pos + 4]) * 0.5
         elif index == 3: out["geo_alt_accuracy_ft"] = data[pos] * 6.25
         elif index == 4: out["baro_alt_accuracy_ft"] = data[pos] * 25
         pos += size
@@ -7756,24 +5839,31 @@ def _cat62__decode_500_ed121(data: bytes, pos: int) -> tuple[dict, int]:
 
 def _cat62__decode_340_ed121(data: bytes, pos: int) -> tuple[dict, int]:
     out: dict = {}
-    flags, pos = _cat62__presence(data, pos, 1)
-    sizes = (2, 4, 2, 4, 2, 1)
+    flags, pos = presence(data, pos, 1)
+    sizes = (2, 4, 2, 2, 2, 1)
     for index, size in enumerate(sizes):
         if index >= len(flags) or not flags[index]: continue
         if pos + size > len(data): return out, len(data)
         if index == 0: out["measured_by"] = "{}/{}".format(data[pos], data[pos + 1])
         elif index == 1:
-            out["meas_range_nm"] = round(_cat62__u16(data[pos:pos + 2]) / 256, 3)
-            out["meas_az_deg"] = round(_cat62__u16(data[pos + 2:pos + 4]) * 360 / 65536, 3)
-        elif index == 2: out["meas_alt_ft"] = _cat62__s16(data[pos:pos + 2]) * 25
-        elif index == 4: out["squawk"] = "{:04o}".format(_cat62__u16(data[pos:pos + 2]) & 0x0FFF)
+            out["meas_range_nm"] = round(u16(data[pos:pos + 2]) / 256, 3)
+            out["meas_az_deg"] = round(u16(data[pos + 2:pos + 4]) * 360 / 65536, 3)
+        elif index == 2: out["meas_alt_ft"] = s16(data[pos:pos + 2]) * 25
+        elif index == 4:                # the last measured Mode 3/A code, not the track's own (I062/060)
+            w = u16(data[pos:pos + 2])
+            out["meas_squawk"] = "{:04o}".format(w & 0x0FFF)
+            out["meas_squawk_valid"] = not w & 0xC000                   # V: not validated, G: garbled
+        elif index == 5:
+            if data[pos] & 0x10: out["simulated"] = True
+            if data[pos] & 0x08: out["field_monitor"] = True
+            if data[pos] & 0x04: out["test_target"] = True
         pos += size
     return out, pos
 
 
 def _cat62_decode_cat62_record(data: bytes, pos: int):
     """Decode one EUROCONTROL CAT-062 Edition 1.21 system-track record."""
-    fspec, pos = _cat62_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-62 Ed.1.21"}
     for frn, present in enumerate(fspec):
         if not present: continue
@@ -7791,15 +5881,15 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
         elif frn == 4:
             if pos + 8 > len(data): return track, len(data)
             scale = 180 / 2**25
-            track["lat_deg"] = round(_cat62__s32(data[pos:pos + 4]) * scale, 7)
-            track["lon_deg"] = round(_cat62__s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
+            track["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 7)
+            track["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
         elif frn == 5:
             if pos + 6 > len(data): return track, len(data)
-            track["x_m"] = _cat62__s24(data[pos:pos + 3]) * 0.5
-            track["y_m"] = _cat62__s24(data[pos + 3:pos + 6]) * 0.5; pos += 6
+            track["x_m"] = s24(data[pos:pos + 3]) * 0.5
+            track["y_m"] = s24(data[pos + 3:pos + 6]) * 0.5; pos += 6
         elif frn == 6:
             if pos + 4 > len(data): return track, len(data)
-            vx = _cat62__s16(data[pos:pos + 2]) * 0.25; vy = _cat62__s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
+            vx = s16(data[pos:pos + 2]) * 0.25; vy = s16(data[pos + 2:pos + 4]) * 0.25; pos += 4
             track["vx_ms"], track["vy_ms"] = vx, vy
             track["speed_ms"] = round(math.hypot(vx, vy), 2)
             if vx or vy: track["heading_deg"] = round(math.degrees(math.atan2(vx, vy)) % 360, 2)
@@ -7809,17 +5899,20 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
             track["ay_ms2"] = struct.unpack_from("b", data, pos + 1)[0] * 0.25; pos += 2
         elif frn == 8:
             if pos + 2 > len(data): return track, len(data)
-            track["squawk"] = "{:04o}".format(_cat62__u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
+            w = u16(data[pos:pos + 2]); pos += 2
+            track["squawk"] = "{:04o}".format(w & 0x0FFF)
+            if w & 0x8000: track["squawk_invalid"] = True
+            if w & 0x4000: track["squawk_garbled"] = True
         elif frn == 9:
             if pos + 7 > len(data): return track, len(data)
-            track["callsign"] = _cat62__decode_callsign(data[pos + 1:pos + 7]); pos += 7
+            track["callsign"] = decode_callsign(data[pos + 1:pos + 7]); pos += 7
         elif frn == 10:
             try: extra, pos = _cat62__decode_380_ed121(data, pos)
             except ValueError: return track, len(data)
             track.update(extra)
         elif frn == 11:
             if pos + 2 > len(data): return track, len(data)
-            track["track_num"] = _cat62__u16(data[pos:pos + 2]) & 0x0FFF; pos += 2
+            track["track_num"] = u16(data[pos:pos + 2]); pos += 2        # I062/040 has all 16 bits
         elif frn == 12:                 # I062/080 Track Status, full multi-octet decode
             # Bit layout verified against CroatiaControlLtd's asterix_cat062_1_18.xml
             # and zoranbosnjak/asterix-specs cat-1.20.ast (both list the same
@@ -7837,18 +5930,19 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
                     if b & 0x20: track["track_begin"] = True
                     if b & 0x10: track["flight_plan_correlated"] = True
                 elif extent == 2:               # AMA/MD4/ME/MI/MD5
-                    if b & 0x20: track["mil_emergency"] = True; track["is_military"] = True
-                    if b & 0x10: track["mil_id_present"] = True; track["is_military"] = True
+                    if (b >> 5) & 3 == 1: track["is_military"] = True                    # Mode 4: friendly target
+                    if b & 0x10: track["mil_emergency"] = True; track["is_military"] = True
+                    if b & 0x08: track["mil_id_present"] = True; track["is_military"] = True
                 elif extent == 3:               # CST/PSR/SSR/MDS/ADS/SUC/AAC
                     if b & 0x80: track["coasting"] = True
                 elif extent == 4:               # SDS/EMS/PFT/FPLT
-                    ec = (b >> 4) & 0x07
+                    ec = (b >> 3) & 0x07
                     if ec:
                         track.setdefault("emergency_code", ec)
                         s = _cat62__EMERGENCY_CODES.get(ec)
                         if s: track.setdefault("emergency_str", s)
         elif frn == 13:                 # I062/290
-            try: flags, pos = _cat62__presence(data, pos, 2)
+            try: flags, pos = presence(data, pos, 2)
             except ValueError: return track, len(data)
             names = ("track", "psr", "ssr", "mode_s", "ads_c", "ads_b_es", "vdl4", "uat", "loop", "mlat")
             for index, name in enumerate(names):
@@ -7865,7 +5959,7 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
             track["vertical_trend"] = ("level", "climb", "descent", "undetermined")[(b >> 2) & 3]
             if b & 0x02: track["alt_discrepancy"] = True
         elif frn == 15:                 # I062/295, 31 one-byte age fields
-            try: flags, pos = _cat62__presence(data, pos, 5)
+            try: flags, pos = presence(data, pos, 5)
             except ValueError: return track, len(data)
             _I062_295_NAMES = (
                 "mfl", "md1", "md2", "mda", "md4", "md5", "mhg", "ias", "tas",
@@ -7882,10 +5976,10 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
             if ages: track["data_ages_s"] = ages
         elif frn in (16, 17, 18, 19):
             if pos + 2 > len(data): return track, len(data)
-            w = _cat62__u16(data[pos:pos + 2]); pos += 2
-            if frn == 16: track["measured_alt_ft"] = _cat62__s16(w.to_bytes(2, "big")) * 25
+            w = u16(data[pos:pos + 2]); pos += 2
+            if frn == 16: track["measured_alt_ft"] = s16(w.to_bytes(2, "big")) * 25
             elif frn == 17:
-                track["calc_geo_alt_ft"] = _cat62__s16(w.to_bytes(2, "big")) * 6.25
+                track["calc_geo_alt_ft"] = s16(w.to_bytes(2, "big")) * 6.25
                 # The key every output and the CAT-062 encoder read; without it the altitude of a CAT-062 track never reached TAK, SitaWare or SAPIENT
                 # (found by the loss matrix, tools/loss-matrix.py). The feet value stays for those who read it.
                 track["geo_alt_m"] = round(track["calc_geo_alt_ft"] * 0.3048, 2)
@@ -7894,7 +5988,9 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
                 if raw & 0x4000: raw -= 0x8000
                 track["calc_baro_alt_ft"] = raw * 25; track["qnh_corrected"] = bool(w & 0x8000)
                 track["baro_alt_m"] = round(track["calc_baro_alt_ft"] * 0.3048, 2)
-            else: track["vertical_rate_fpm"] = _cat62__s16(w.to_bytes(2, "big")) * 6.25
+            else:
+                track["vertical_rate_fpm"] = s16(w.to_bytes(2, "big")) * 6.25
+                track["vertical_rate_ms"] = round(track["vertical_rate_fpm"] * 0.00508, 2)      # the key the outputs read
         elif frn == 20:
             try: extra, pos = _cat62__decode_390_ed121(data, pos)
             except ValueError: return track, len(data)
@@ -7912,16 +6008,16 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
             if pos >= len(data): return track, len(data)
             track["fleet_id"] = data[pos]; pos += 1
         elif frn == 23:                 # I062/110
-            try: flags, pos = _cat62__presence(data, pos, 1)
+            try: flags, pos = presence(data, pos, 1)
             except ValueError: return track, len(data)
             for index, size in enumerate((1, 4, 6, 2, 2, 1, 1)):
                 if flags[index]:
                     if pos + size > len(data): return track, len(data)
-                    if index == 4: track["mode1"] = "{:02o}".format(_cat62__u16(data[pos:pos + 2]) & 0x3F)
+                    if index == 4: track["mode1"] = "{:02o}".format(u16(data[pos:pos + 2]) & 0x3F)
                     pos += size
         elif frn == 24:
             if pos + 2 > len(data): return track, len(data)
-            track["mode2"] = "{:04o}".format(_cat62__u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
+            track["mode2"] = "{:04o}".format(u16(data[pos:pos + 2]) & 0x0FFF); pos += 2
         elif frn == 25:                 # extendible 3-octet composed track numbers
             while True:
                 if pos + 3 > len(data): return track, len(data)
@@ -7936,7 +6032,7 @@ def _cat62_decode_cat62_record(data: bytes, pos: int):
             except ValueError: return track, len(data)
             track.update(extra)
         elif frn in (33, 34):
-            pos = _cat62__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         elif frn >= 28:
             continue
         else:
@@ -7957,27 +6053,7 @@ decode_cat62_record = _cat62_decode_cat62_record
 # ==========================================================================
 
 
-_cat63_CAT_063 = 63
-
 _cat63__CON = {0: "operational", 1: "degraded", 2: "initialization", 3: "not_connected"}
-
-
-def _cat63_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat63__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
 
 
 def _cat63__decode_060(data: bytes, pos: int, msg: dict) -> int:
@@ -8025,7 +6101,7 @@ def _cat63__decode_060(data: bytes, pos: int, msg: dict) -> int:
 def _cat63_decode_cat063(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat63_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -8072,9 +6148,11 @@ def _cat63_decode_cat063(data: bytes) -> dict | None:
             msg["psr_elevation_bias_deg"] = round(struct.unpack(">h", data[pos:pos + 2])[0] * (360.0 / 65536.0), 4)
             pos += 2
         elif frn in (11, 12):           # RE / SP
-            pos = _cat63__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -8088,8 +6166,6 @@ def _cat63_decode_cat063(data: bytes) -> dict | None:
 # (docs/references/asterix-specs/cat065/cat-1.6.ast), no field kept raw.
 # ==========================================================================
 
-
-_cat65_CAT_065 = 65
 
 _cat65__MSG_TYPES = {1: "sdps_status", 2: "end_of_batch", 3: "service_status_report"}
 
@@ -8109,28 +6185,10 @@ _cat65__SERVICE_STATUS = {
 }
 
 
-def _cat65_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat65__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
 def _cat65_decode_cat065(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat65_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -8165,9 +6223,11 @@ def _cat65_decode_cat065(data: bytes) -> dict | None:
         elif 7 <= frn <= 11:            # spare (no encoded item)
             continue
         elif frn in (12, 13):           # I065/RE, I065/SP
-            pos = _cat65__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -8194,8 +6254,6 @@ def _cat65_decode_cat065(data: bytes) -> dict | None:
 # ==========================================================================
 
 
-_cat150_CAT_150 = 150
-
 _cat150__MSG_TYPES = {
     1: "flight_plan_creation", 2: "flight_plan_modification", 3: "flight_plan_repetition",
     4: "manual_deletion", 5: "automatic_deletion", 6: "beyond_extraction_area",
@@ -8209,28 +6267,13 @@ _cat150__ROUTE_POINT_TYPE = {
 }
 
 
-def _cat150_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat150__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat150__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
 def _cat150__ascii(b: bytes) -> str: return b.decode("ascii", "replace").strip("\x00 ")
 
 
 def _cat150_decode_cat150(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat150_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -8247,7 +6290,7 @@ def _cat150_decode_cat150(data: bytes) -> dict | None:
             msg["msg_type"] = _cat150__MSG_TYPES.get(data[pos], "type_{}".format(data[pos])); pos += 1
         elif frn == 3:                  # I150/040 Plan Reference Number
             if pos + 2 > len(data): break
-            msg["plan_ref_number"] = _cat150__u16(data[pos:pos + 2]); pos += 2
+            msg["plan_ref_number"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 4:                  # I150/050 Callsign
             if pos + 7 > len(data): break
             s = _cat150__ascii(data[pos:pos + 7]); pos += 7
@@ -8311,8 +6354,8 @@ def _cat150_decode_cat150(data: bytes) -> dict | None:
             for _ in range(rep):
                 if pos + 4 > len(data): break
                 points.append({
-                    "x_nm": round(_cat150__s16(data[pos:pos + 2]) / 64.0, 3),
-                    "y_nm": round(_cat150__s16(data[pos + 2:pos + 4]) / 64.0, 3),
+                    "x_nm": round(s16(data[pos:pos + 2]) / 64.0, 3),
+                    "y_nm": round(s16(data[pos + 2:pos + 4]) / 64.0, 3),
                 })
                 pos += 4
             if points: msg["route_point_coordinates"] = points
@@ -8354,20 +6397,20 @@ def _cat150_decode_cat150(data: bytes) -> dict | None:
             if s: msg["field_18"] = s
         elif frn == 20:                 # I150/210 Correlated Track Number
             if pos + 2 > len(data): break
-            msg["correlated_track_num"] = _cat150__u16(data[pos:pos + 2]); pos += 2
+            msg["correlated_track_num"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 21:                 # I150/220 Maximum Plan Count
             if pos + 2 > len(data): break
-            msg["max_plan_count"] = _cat150__u16(data[pos:pos + 2]); pos += 2
+            msg["max_plan_count"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 22:                 # I150/230 Number of Plans
             if pos + 2 > len(data): break
-            msg["number_of_plans"] = _cat150__u16(data[pos:pos + 2]); pos += 2
+            msg["number_of_plans"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 23:                 # I150/240 Newly Correlated Plans (repetitive 1, 4B/entry)
             if pos >= len(data): break
             rep = data[pos]; pos += 1
             pairs = []
             for _ in range(rep):
                 if pos + 4 > len(data): break
-                pairs.append({"plan": _cat150__u16(data[pos:pos + 2]), "track": _cat150__u16(data[pos + 2:pos + 4])})
+                pairs.append({"plan": u16(data[pos:pos + 2]), "track": u16(data[pos + 2:pos + 4])})
                 pos += 4
             if pairs: msg["newly_correlated_plans"] = pairs
         elif frn == 24:                 # I150/250 Newly De-correlated Plans (repetitive 1, 2B/entry)
@@ -8376,7 +6419,7 @@ def _cat150_decode_cat150(data: bytes) -> dict | None:
             plans = []
             for _ in range(rep):
                 if pos + 2 > len(data): break
-                plans.append(_cat150__u16(data[pos:pos + 2])); pos += 2
+                plans.append(u16(data[pos:pos + 2])); pos += 2
             if plans: msg["newly_decorrelated_plans"] = plans
         elif frn == 25:                 # I150/251 Tracks in Conflict (repetitive 1, 4B/entry)
             if pos >= len(data): break
@@ -8384,7 +6427,7 @@ def _cat150_decode_cat150(data: bytes) -> dict | None:
             pairs = []
             for _ in range(rep):
                 if pos + 4 > len(data): break
-                pairs.append({"track1": _cat150__u16(data[pos:pos + 2]), "track2": _cat150__u16(data[pos + 2:pos + 4])})
+                pairs.append({"track1": u16(data[pos:pos + 2]), "track2": u16(data[pos + 2:pos + 4])})
                 pos += 4
             if pairs: msg["tracks_in_conflict"] = pairs
         elif frn == 26:                 # I150/171 Route Points, Requested Flight Level (repetitive 1, 3B/entry)
@@ -8397,6 +6440,8 @@ def _cat150_decode_cat150(data: bytes) -> dict | None:
             if levels: msg["route_point_requested_flight_levels"] = levels
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -8417,8 +6462,6 @@ def _cat150_decode_cat150(data: bytes) -> dict | None:
 # ==========================================================================
 
 
-_cat205_CAT_205 = 205
-
 _cat205__MSG_TYPES = {
     1: "system_position_report", 2: "system_bearing_report",
     3: "conflicting_transmission_position", 4: "detection_end_report",
@@ -8426,46 +6469,9 @@ _cat205__MSG_TYPES = {
 }
 
 
-def _cat205_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat205__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat205__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat205__s16(b: bytes) -> int: return struct.unpack(">h", b)[0]
-
-def _cat205__s24(b: bytes) -> int:
-    v = int.from_bytes(b, "big")
-    return v - (1 << 24) if v & (1 << 23) else v
-
-def _cat205__s32(b: bytes) -> int: return struct.unpack(">i", b)[0]
-
-
-def _cat205__cartesian_to_wgs84(origin_lat: float, origin_lon: float, x_m: float, y_m: float):
-    """Local CAT-205 X=east/Y=north metres to WGS-84, relative to a System Reference Point."""
-    lat = origin_lat + y_m / 111_320.0
-    lon_scale = 111_320.0 * math.cos(math.radians(origin_lat))
-    lon = origin_lon + (x_m / lon_scale if lon_scale else 0.0)
-    return lat, lon
-
-
 def _cat205_decode_cat205_record(data: bytes, pos: int, site_lat=None, site_lon=None):
     """Decode exactly the public EUROCONTROL CAT-205 Edition 1.0 UAP."""
-    fspec, pos = _cat205_parse_fspec(data, pos)
+    fspec, pos = parse_fspec(data, pos)
     track = {"_ts": time.time(), "_src": "ASTERIX CAT-205 Ed.1.0"}
 
     for frn, present in enumerate(fspec):
@@ -8493,22 +6499,22 @@ def _cat205_decode_cat205_record(data: bytes, pos: int, site_lat=None, site_lon=
         elif frn == 6:                  # I205/050 Position WGS-84
             if pos + 8 > len(data): return track, len(data)
             scale = 180.0 / 2**25
-            track["lat_deg"] = round(_cat205__s32(data[pos:pos + 4]) * scale, 7)
-            track["lon_deg"] = round(_cat205__s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
+            track["lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 7)
+            track["lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
         elif frn == 7:                  # I205/060 Position Cartesian
             if pos + 6 > len(data): return track, len(data)
-            x_m = _cat205__s24(data[pos:pos + 3]) * 0.5
-            y_m = _cat205__s24(data[pos + 3:pos + 6]) * 0.5; pos += 6
+            x_m = s24(data[pos:pos + 3]) * 0.5
+            y_m = s24(data[pos + 3:pos + 6]) * 0.5; pos += 6
             track["cart_x_m"] = round(x_m, 2); track["cart_y_m"] = round(y_m, 2)
             if site_lat is not None and site_lon is not None:
-                lat, lon = _cat205__cartesian_to_wgs84(site_lat, site_lon, x_m, y_m)
+                lat, lon = cartesian_to_wgs84(site_lat, site_lon, x_m, y_m)
                 track.setdefault("lat_deg", round(lat, 7)); track.setdefault("lon_deg", round(lon, 7))
         elif frn == 8:                  # I205/070 Local Bearing
             if pos + 2 > len(data): return track, len(data)
-            track["local_bearing_deg"] = round(_cat205__u16(data[pos:pos + 2]) * 0.01, 2); pos += 2
+            track["local_bearing_deg"] = round(u16(data[pos:pos + 2]) * 0.01, 2); pos += 2
         elif frn == 9:                  # I205/080 System Bearing
             if pos + 2 > len(data): return track, len(data)
-            track["system_bearing_deg"] = round(_cat205__u16(data[pos:pos + 2]) * 0.01, 2); pos += 2
+            track["system_bearing_deg"] = round(u16(data[pos:pos + 2]) * 0.01, 2); pos += 2
         elif frn == 10:                 # I205/100 Quality of Measurement
             if pos >= len(data): return track, len(data)
             track["measurement_quality_raw"] = data[pos]; pos += 1
@@ -8526,32 +6532,32 @@ def _cat205_decode_cat205_record(data: bytes, pos: int, site_lat=None, site_lon=
         elif frn == 13:                 # I205/130 Conflicting Transmitter Position WGS-84
             if pos + 8 > len(data): return track, len(data)
             scale = 180.0 / 2**25
-            track["conflicting_lat_deg"] = round(_cat205__s32(data[pos:pos + 4]) * scale, 7)
-            track["conflicting_lon_deg"] = round(_cat205__s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
+            track["conflicting_lat_deg"] = round(s32(data[pos:pos + 4]) * scale, 7)
+            track["conflicting_lon_deg"] = round(s32(data[pos + 4:pos + 8]) * scale, 7); pos += 8
         elif frn == 14:                 # I205/140 Conflicting Transmitter Position Cartesian
             if pos + 6 > len(data): return track, len(data)
-            track["conflicting_cart_x_m"] = round(_cat205__s24(data[pos:pos + 3]) * 0.5, 2)
-            track["conflicting_cart_y_m"] = round(_cat205__s24(data[pos + 3:pos + 6]) * 0.5, 2); pos += 6
+            track["conflicting_cart_x_m"] = round(s24(data[pos:pos + 3]) * 0.5, 2)
+            track["conflicting_cart_y_m"] = round(s24(data[pos + 3:pos + 6]) * 0.5, 2); pos += 6
         elif frn == 15:                 # I205/150 Conflicting Transmitter Estimated Uncertainty
             if pos >= len(data): return track, len(data)
             track["conflicting_position_uncertainty_m"] = data[pos] * 100; pos += 1
         elif frn == 16:                 # I205/160 Track Number
             if pos + 2 > len(data): return track, len(data)
-            track["track_num"] = _cat205__u16(data[pos:pos + 2]); pos += 2
+            track["track_num"] = u16(data[pos:pos + 2]); pos += 2
         elif frn == 17:                 # I205/170 Sensor Identification
             if pos >= len(data): return track, len(data)
             track["sensor_id"] = data[pos]; pos += 1
         elif frn == 18:                 # I205/180 Signal Level
             if pos + 2 > len(data): return track, len(data)
-            track["signal_level_dbuv"] = round(_cat205__s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
+            track["signal_level_dbuv"] = round(s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
         elif frn == 19:                 # I205/190 Signal Quality
             if pos >= len(data): return track, len(data)
             track["signal_quality"] = data[pos]; pos += 1
         elif frn == 20:                 # I205/200 Signal Elevation
             if pos + 2 > len(data): return track, len(data)
-            track["signal_elevation_deg"] = round(_cat205__s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
+            track["signal_elevation_deg"] = round(s16(data[pos:pos + 2]) * 0.01, 2); pos += 2
         elif frn == 21:                 # I205/SP
-            pos = _cat205__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             return track, len(data)
     return track, pos
@@ -8577,8 +6583,6 @@ def _cat205_decode_cat205_record(data: bytes, pos: int, site_lat=None, site_lon=
 # ==========================================================================
 
 
-_cat240_CAT_240 = 240
-
 _cat240__MSG_TYPES = {1: "video_summary", 2: "video_message"}
 
 _cat240__RESOLUTION = {
@@ -8587,33 +6591,10 @@ _cat240__RESOLUTION = {
 }
 
 
-def _cat240_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat240__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
-def _cat240__u16(b: bytes) -> int: return struct.unpack(">H", b)[0]
-
-def _cat240__u32(b: bytes) -> int: return struct.unpack(">I", b)[0]
-
-
 def _cat240_decode_cat240(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat240_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -8627,7 +6608,7 @@ def _cat240_decode_cat240(data: bytes) -> dict | None:
             msg["msg_type"] = _cat240__MSG_TYPES.get(data[pos], "type_{}".format(data[pos])); pos += 1
         elif frn == 2:                  # I240/020 Video Record Header
             if pos + 4 > len(data): break
-            msg["sequence_number"] = _cat240__u32(data[pos:pos + 4]); pos += 4
+            msg["sequence_number"] = u32(data[pos:pos + 4]); pos += 4
         elif frn == 3:                  # I240/030 Video Summary (repetitive 1, ASCII chars)
             if pos >= len(data): break
             rep = data[pos]; pos += 1
@@ -8636,16 +6617,16 @@ def _cat240_decode_cat240(data: bytes) -> dict | None:
             if s: msg["video_summary"] = s
         elif frn == 4:                  # I240/040 Video Header Nano
             if pos + 12 > len(data): break
-            msg["start_azimuth_deg"] = round(_cat240__u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3)
-            msg["end_azimuth_deg"] = round(_cat240__u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 3)
-            msg["start_range_cells"] = _cat240__u32(data[pos + 4:pos + 8])
-            msg["cell_duration_ns"] = _cat240__u32(data[pos + 8:pos + 12]); pos += 12
+            msg["start_azimuth_deg"] = round(u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3)
+            msg["end_azimuth_deg"] = round(u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 3)
+            msg["start_range_cells"] = u32(data[pos + 4:pos + 8])
+            msg["cell_duration_ns"] = u32(data[pos + 8:pos + 12]); pos += 12
         elif frn == 5:                  # I240/041 Video Header Femto
             if pos + 12 > len(data): break
-            msg["start_azimuth_deg"] = round(_cat240__u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3)
-            msg["end_azimuth_deg"] = round(_cat240__u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 3)
-            msg["start_range_cells"] = _cat240__u32(data[pos + 4:pos + 8])
-            msg["cell_duration_fs"] = _cat240__u32(data[pos + 8:pos + 12]); pos += 12
+            msg["start_azimuth_deg"] = round(u16(data[pos:pos + 2]) * 360.0 / 65536.0, 3)
+            msg["end_azimuth_deg"] = round(u16(data[pos + 2:pos + 4]) * 360.0 / 65536.0, 3)
+            msg["start_range_cells"] = u32(data[pos + 4:pos + 8])
+            msg["cell_duration_fs"] = u32(data[pos + 8:pos + 12]); pos += 12
         elif frn == 6:                  # I240/048 Video Cells Resolution & Compression Indicator
             if pos + 2 > len(data): break
             b1 = data[pos]; res = data[pos + 1]; pos += 2
@@ -8653,7 +6634,7 @@ def _cat240_decode_cat240(data: bytes) -> dict | None:
             msg["bit_resolution"] = _cat240__RESOLUTION.get(res, "resolution_{}".format(res))
         elif frn == 7:                  # I240/049 Video Octets & Video Cells Counters
             if pos + 5 > len(data): break
-            msg["valid_octets"] = _cat240__u16(data[pos:pos + 2])
+            msg["valid_octets"] = u16(data[pos:pos + 2])
             msg["valid_cells"] = int.from_bytes(data[pos + 2:pos + 5], "big"); pos += 5
         elif frn == 8:                  # I240/050 Video Block Low Data Volume (repetitive 1, 4B/entry)
             if pos >= len(data): break
@@ -8677,9 +6658,11 @@ def _cat240_decode_cat240(data: bytes) -> dict | None:
             if pos + 3 > len(data): break
             msg["tod_s"] = int.from_bytes(data[pos:pos + 3], "big") / 128.0; pos += 3
         elif frn in (12, 13):           # I240/RE, I240/SP
-            pos = _cat240__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -8695,31 +6678,10 @@ def _cat240_decode_cat240(data: bytes) -> dict | None:
 # ==========================================================================
 
 
-_cat247_CAT_247 = 247
-
-
-def _cat247_parse_fspec(data: bytes, pos: int):
-    bits = []
-    while pos < len(data):
-        byte = data[pos]; pos += 1
-        for shift in range(7, 0, -1):
-            bits.append(bool(byte & (1 << shift)))
-        if not (byte & 0x01):
-            break
-    return bits, pos
-
-
-def _cat247__skip_len_field(data: bytes, pos: int) -> int:
-    if pos >= len(data):
-        return len(data)
-    length = data[pos]
-    return pos + length if length >= 1 and pos + length <= len(data) else len(data)
-
-
 def _cat247_decode_cat247(data: bytes) -> dict | None:
     if len(data) < 1:
         return None
-    fspec, pos = _cat247_parse_fspec(data, 0)
+    fspec, pos = parse_fspec(data, 0)
     msg = {}
 
     for frn, present in enumerate(fspec):
@@ -8750,9 +6712,11 @@ def _cat247_decode_cat247(data: bytes) -> dict | None:
         elif frn == 4:                  # spare (no encoded item)
             continue
         elif frn in (5, 6):             # I247/SP, I247/RE
-            pos = _cat247__skip_len_field(data, pos)
+            pos = skip_len_field(data, pos)
         else:
             break
+    else:
+        msg["_end"] = pos              # every item was read: the block's next record starts here
     return msg if msg else None
 
 
@@ -8808,66 +6772,86 @@ def _radar_site_affil(source: str, civil_radars: str = "") -> str:
     return "neutral" if source in civil else "friendly"
 
 
-def _status(decode, label: str, event: str = "sensor", source_of=None):
-    """A category whose data block is one status/service message: stamped and handed on."""
-    def records(data: bytes, options: dict, state: dict) -> list:
-        msg = decode(data)
+def _each_message(data: bytes, decode):
+    """Every record of a block whose decoder takes one record at a time. A decoder says where its record ended with `_end`; without it (a cut
+    or unknown item) the rest of the block has no known start and is left."""
+    pos = 0
+    while pos < len(data):
+        try:
+            msg = decode(data[pos:])
+        except (ValueError, IndexError, struct.error):
+            return
         if msg is None:
-            return []
-        msg["_ts"] = time.time()
-        msg["_src"] = label
-        return [(msg, {"event": event, "source": (source_of or _asterix_source)(msg)})]
+            return
+        end = msg.pop("_end", None)
+        if msg:
+            yield msg
+        if not end:
+            return
+        pos += end
+
+
+def _status(decode, label: str, event: str = "sensor", source_of=None):
+    """A category of status/service messages: stamped and handed on. One that says where the sensor stands is the pod's to show or hide."""
+    def records(data: bytes, options: dict, state: dict) -> list:
+        out = []
+        for msg in _each_message(data, decode):
+            msg["_ts"] = time.time()
+            msg["_src"] = label
+            hints = {"event": event, "source": (source_of or _asterix_source)(msg)}
+            if "lat_deg" in msg or "site_lat" in msg:
+                hints["privacy"] = "status"
+            out.append((msg, hints))
+        return out
     return records
 
 
 def _cat1_records(data: bytes, options: dict, state: dict) -> list:
-    site = _site_of(options)
-    msg = _cat1_decode_cat001(data, site_lat=site[0], site_lon=site[1])
-    if msg is None or "lat_deg" not in msg or "lon_deg" not in msg:
-        return []        # CAT-001 carries only radar-local polar/cartesian coordinates: without a site there is no position
-    msg["_ts"] = time.time()
-    msg["_src"] = "ASTERIX CAT-1 Ed.1.4"
-    return [(msg, {"event": "track", "source": _asterix_source(msg), "privacy": "track"})]
+    site, out = _site_of(options), []
+    for msg in _each_message(data, lambda record: _cat1_decode_cat001(record, site_lat=site[0], site_lon=site[1])):
+        msg["_ts"] = time.time()
+        msg["_src"] = "ASTERIX CAT-1 Ed.1.4"
+        # CAT-001 carries only radar-local polar/cartesian coordinates: without a site there is no position
+        out.append((msg, {"event": "track", "source": _asterix_source(msg), "privacy": "track", "position_required": True}))
+    return out
 
 
 def _cat4_records(data: bytes, options: dict, state: dict) -> list:
-    msg = _cat4_decode_cat004(data)
-    if msg is None:
-        return []
-    # The alert's own position is whichever aircraft's WGS-84 fix is present: aircraft1 (the primary/following aircraft in the
-    # conflict) takes priority, aircraft2 as fallback.
-    for aircraft in ("aircraft1", "aircraft2"):
-        if aircraft + "_wgs84_lat_deg" in msg and aircraft + "_wgs84_lon_deg" in msg:
-            msg["lat_deg"], msg["lon_deg"] = msg[aircraft + "_wgs84_lat_deg"], msg[aircraft + "_wgs84_lon_deg"]
-            break
-    if "lat_deg" not in msg or "lon_deg" not in msg:
-        return []
-    msg["_ts"] = time.time()
-    msg["_src"] = "ASTERIX CAT-4 Ed.1.13"
-    return [(msg, {"event": "alert", "source": _asterix_source(msg)})]
+    out = []
+    for msg in _each_message(data, _cat4_decode_cat004):
+        # The alert's own position is whichever aircraft's WGS-84 fix is present: aircraft1 (the primary/following aircraft in the
+        # conflict) takes priority, aircraft2 as fallback.
+        for aircraft in ("aircraft1", "aircraft2"):
+            if aircraft + "_wgs84_lat_deg" in msg and aircraft + "_wgs84_lon_deg" in msg:
+                msg["lat_deg"], msg["lon_deg"] = msg[aircraft + "_wgs84_lat_deg"], msg[aircraft + "_wgs84_lon_deg"]
+                break
+        if "lat_deg" not in msg or "lon_deg" not in msg:
+            continue
+        msg["_ts"] = time.time()
+        msg["_src"] = "ASTERIX CAT-4 Ed.1.13"
+        out.append((msg, {"event": "alert", "source": _asterix_source(msg)}))
+    return out
 
 
 def _cat7_records(data: bytes, options: dict, state: dict) -> list:
     site_lat, site_lon = _site_of(options)
-    msg = _cat7_decode_cat007(data)
-    if msg is None:
-        return []
-    if "rho_nm" in msg and "theta_deg" in msg and site_lat is not None:
-        lat, lon = _cat7__polar_to_wgs84(site_lat, site_lon, msg["rho_nm"], msg["theta_deg"])
-        msg.setdefault("lat_deg", round(lat, 7))
-        msg.setdefault("lon_deg", round(lon, 7))
-    elif "x_nm" in msg and "y_nm" in msg and site_lat is not None:
-        lat, lon = _cat7__cartesian_to_wgs84(site_lat, site_lon, msg["x_nm"] * 1852.0, msg["y_nm"] * 1852.0)
-        msg.setdefault("lat_deg", round(lat, 7))
-        msg.setdefault("lon_deg", round(lon, 7))
-    elif "mode5" in msg and "mode5_lat_deg" in msg["mode5"] and "mode5_lon_deg" in msg["mode5"]:
-        msg["lat_deg"] = msg["mode5"]["mode5_lat_deg"]
-        msg["lon_deg"] = msg["mode5"]["mode5_lon_deg"]
-    if "lat_deg" not in msg or "lon_deg" not in msg:
-        return []
-    msg["_ts"] = time.time()
-    msg["_src"] = "ASTERIX CAT-7 Ed.1.12"
-    return [(msg, {"event": "track", "source": _asterix_source(msg), "privacy": "track"})]
+    out = []
+    for msg in _each_message(data, _cat7_decode_cat007):
+        if "rho_nm" in msg and "theta_deg" in msg and site_lat is not None:
+            lat, lon = polar_to_wgs84(site_lat, site_lon, _ground_nm(msg, msg["rho_nm"]), msg["theta_deg"])
+            msg.setdefault("lat_deg", round(lat, 7))
+            msg.setdefault("lon_deg", round(lon, 7))
+        elif "x_nm" in msg and "y_nm" in msg and site_lat is not None:
+            lat, lon = cartesian_to_wgs84(site_lat, site_lon, msg["x_nm"] * 1852.0, msg["y_nm"] * 1852.0)
+            msg.setdefault("lat_deg", round(lat, 7))
+            msg.setdefault("lon_deg", round(lon, 7))
+        elif "mode5" in msg and "mode5_lat_deg" in msg["mode5"] and "mode5_lon_deg" in msg["mode5"]:
+            msg["lat_deg"] = msg["mode5"]["mode5_lat_deg"]
+            msg["lon_deg"] = msg["mode5"]["mode5_lon_deg"]
+        msg["_ts"] = time.time()
+        msg["_src"] = "ASTERIX CAT-7 Ed.1.12"
+        out.append((msg, {"event": "track", "source": _asterix_source(msg), "privacy": "track", "position_required": True}))
+    return out
 
 
 def _each_record(data: bytes, decode_record, *site):
@@ -8875,7 +6859,10 @@ def _each_record(data: bytes, decode_record, *site):
     pos = 0
     while pos < len(data):
         previous = pos
-        track, pos = decode_record(data, pos, *site)
+        try:
+            track, pos = decode_record(data, pos, *site)
+        except (ValueError, IndexError, struct.error):
+            break                       # a broken record hides where the next one starts; the ones before it are good
         if pos <= previous:
             break
         yield track, data[previous:pos]
@@ -8886,10 +6873,9 @@ def _cat10_records(data: bytes, options: dict, state: dict) -> list:
     for track, raw in _each_record(data, _cat10_decode_cat010_record, *site):
         source = _asterix_source(track)
         if track.get("msg_type") == "target_report":
-            if "lat_deg" not in track or "lon_deg" not in track:
-                continue
             ground = track.get("target_type") == "ground_vehicle" or "vehicle_fleet" in track
-            out.append((track, {"event": "ground" if ground else "air", "source": source, "privacy": "track", "native": _data_block(10, raw)}))
+            out.append((track, {"event": "ground" if ground else "air", "source": source, "privacy": "track", "native": _data_block(10, raw),
+                                "position_required": True}))
         elif track.get("msg_type") in ("start_update_cycle", "periodic_status", "event_status"):
             if None in site:
                 continue
@@ -8933,8 +6919,15 @@ def _cat18_records(data: bytes, options: dict, state: dict) -> list:
 def _positioned(category: int, decode_record):
     """A multi-record track category with its own WGS-84 position: every record that has one, with its own bytes for the raw view."""
     def records(data: bytes, options: dict, state: dict) -> list:
-        return [(track, {"event": "track", "source": _asterix_source(track), "native": _data_block(category, raw)})
-                for track, raw in _each_record(data, decode_record) if len(track) > 2 and "lat_deg" in track and "lon_deg" in track]
+        out = []
+        for track, raw in _each_record(data, decode_record):
+            if len(track) <= 2:
+                continue
+            hints = {"event": "track", "source": _asterix_source(track), "native": _data_block(category, raw), "position_required": True}
+            if "meas_range_nm" in track:                 # I062/340: seen from one radar, the one `measured_by` names (the track's SAC/SIC is the tracker)
+                hints["privacy"], hints["privacy_radar"] = "track", tuple(track.get("measured_by", "x/x").split("/"))
+            out.append((track, hints))
+        return out
     return records
 
 
@@ -8943,9 +6936,10 @@ def _cat34_records(data: bytes, options: dict, state: dict) -> list:
     radar heads. A north marker becomes a status record: what the radar reported, with its position and the antenna rotation period, so
     whoever draws a beam computes the angle from the marker's time and the period. Sector crossings are handed on only when the route's
     `sector_crossings` option is 1 (they arrive many times per rotation). Nothing here is republished on a clock."""
-    msg = _cat34_decode_cat034(data)
-    if not msg:
-        return []
+    return [item for msg in _each_message(data, _cat34_decode_cat034) for item in _cat34_message(msg, options, state)]
+
+
+def _cat34_message(msg: dict, options: dict, state: dict) -> list:
     sac, sic = msg.get("sac", 0), msg.get("sic", 0)
     key = (sac, sic)
     sites, ranges = state.setdefault("sites", {}), state.setdefault("ranges", {})
@@ -9041,7 +7035,7 @@ CATEGORIES = {
 
 
 def _cat205_records(data: bytes, options: dict, state: dict) -> list:
-    return [(track, {"event": "track", "source": _asterix_source(track), "native": _data_block(205, raw)})
+    return [(track, {"event": "track", "source": _asterix_source(track), "privacy": "track", "native": _data_block(205, raw)})
             for track, raw in _each_record(data, _cat205_decode_cat205_record, *_site_of(options)) if "lat_deg" in track and "lon_deg" in track]
 
 
@@ -9067,7 +7061,50 @@ class Decoder:
     def decode(self, frame: bytes, origin: str) -> list:
         if len(frame) < 3 or frame[0] != self.category or int.from_bytes(frame[1:3], "big") != len(frame):
             return []
-        return self.records(frame[3:], self.options, self.state)
+        out = []
+        for record, hints in self.records(frame[3:], self.options, self.state):
+            _keep_valid(record)
+            if hints["event"] in ("track", "air", "ground") and not self._remember(record):
+                continue
+            if hints.pop("position_required", False) and self.category != 48 and ("lat_deg" not in record or "lon_deg" not in record):
+                continue
+            if self.category == 48:
+                hints["position_required"] = True        # the pod places a CAT-048 plot after this (transform `radar_site`)
+            out.append((record, hints))
+        return out
+
+    def _remember(self, record: dict) -> bool:
+        """An end-of-track message often holds only the number: give it the identity and place the track had, so the delete finds its marker.
+        False for a delete that must not go out: nobody saw the track, or the marker is the aircraft's own (ICAO address) and other sensors
+        may still feed it; that one goes stale by itself."""
+        if record.get("track_num") is None:
+            return not record.get("_delete")
+        known, key = self.state.setdefault("tracks", {}), (record.get("sac"), record.get("sic"), record["track_num"])
+        if not record.get("_delete"):
+            known.pop(key, None)
+            known[key] = {k: record[k] for k in ("icao24", "callsign", "registration", "lat_deg", "lon_deg", "range_nm", "azimuth_deg", "radar_id") if k in record}
+            if len(known) > 20000:
+                del known[next(iter(known))]
+            return True
+        last = known.pop(key, None)
+        for name, value in (last or {}).items():
+            record.setdefault(name, value)
+        return "icao24" not in record and (last is not None or "lat_deg" in record or "range_nm" in record)
+
+
+def _keep_valid(record: dict) -> None:
+    """A code or height the radar itself calls not validated or garbled is kept under `<name>_raw`: a garbled 7700 is no emergency, and a wrong height
+    would place or join a track wrongly. CAT-001 and CAT-007 name their code after the item; the outputs read `squawk`."""
+    if record.get("mode3a_validated") and not record.get("mode3a_garbled") and record.get("mode3a_squawk"):
+        record.setdefault("squawk", record["mode3a_squawk"])
+    if record.get("squawk_invalid") or record.get("squawk_garbled") or record.get("squawk_not_validated"):
+        if "squawk" in record:
+            record["squawk_raw"] = record.pop("squawk")
+    if (record.get("alt_baro_invalid") or record.get("alt_baro_garbled") or record.get("altitude_garbled") or record.get("altitude_validated") is False
+            or record.get("flight_level_not_validated") or record.get("flight_level_garbled") or record.get("fl_garbled") or record.get("fl_validated") is False):
+        for name in ("alt_baro_ft", "flight_level"):
+            if name in record:
+                record[name + "_raw"] = record.pop(name)
 
 
 def new_decoder(options: dict) -> Decoder:

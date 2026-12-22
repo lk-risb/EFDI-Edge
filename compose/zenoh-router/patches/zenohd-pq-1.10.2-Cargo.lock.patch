@@ -111,23 +111,35 @@
  name = "plotters"
  version = "0.3.7"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -3108,6 +3170,7 @@
+@@ -3104,10 +3166,11 @@
+ 
+ [[package]]
+ name = "rustls"
+-version = "0.23.45"
++version = "0.23.47"
  source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
+-checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
++checksum = "4ac0e747c10d93d873fd4c50b26ef47ad92d1bfb48f6922003bb514070f6e88c"
  dependencies = [
 + "aws-lc-rs",
   "log",
   "once_cell",
   "ring",
-@@ -3181,6 +3244,7 @@
+@@ -3177,10 +3240,11 @@
+ 
+ [[package]]
+ name = "rustls-webpki"
+-version = "0.103.15"
++version = "0.103.17"
  source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2"
+-checksum = "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2"
++checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
  dependencies = [
 + "aws-lc-rs",
   "ring",
   "rustls-pki-types",
   "untrusted",
-@@ -5679,6 +5743,7 @@
+@@ -5678,6 +5742,7 @@
   "lazy_static",
   "rand 0.8.8",
   "rustc_version",

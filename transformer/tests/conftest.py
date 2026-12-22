@@ -2,9 +2,13 @@
 transformer/ folder of EFDI-Gateway, EFDI-Edge or EFDI-Allies). The bindings are not committed: a fresh checkout compiles them into
 generated/ beside this folder on the first run."""
 import importlib
+import os
 import pathlib
 import subprocess
 import sys
+import tempfile
+
+os.environ.setdefault("EFDI_STATS_DIR", os.path.join(tempfile.gettempdir(), "efdi-test-stats"))      # not the user's own state directory
 
 HERE = pathlib.Path(__file__).resolve().parents[1]          # the transformer/ folder
 for _sub in ("generated", "control", "."):

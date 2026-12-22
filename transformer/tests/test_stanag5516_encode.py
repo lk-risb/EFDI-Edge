@@ -35,12 +35,12 @@ def test_air_track_roundtrip():
 
 
 def test_ppli_surface_land_and_several_messages_in_one_pdu():
-    pdu = stanag._5516_encode_jreap([("J2.2", {**TRACK, "track_num": 301, "lon_deg": -70.25, "alt_baro_ft": 1000}), ("J3.5", {**TRACK, "affiliation": "friendly", "lat_deg": -33.5}),
-                                     ("J3.7", {**TRACK, "affiliation": "neutral"})])
+    pdu = stanag._5516_encode_jreap([("J2.2", {**TRACK, "track_num": 301, "lon_deg": -70.25, "alt_baro_ft": 1000}), ("J3.3", {**TRACK, "affiliation": "friendly", "lat_deg": -33.5}),
+                                     ("J3.5", {**TRACK, "affiliation": "neutral"})])
     first, second, third = decode_pdu(pdu)
     assert first[0] == "J2.2" and first[2]["track_num"] == 301 and first[2]["affiliation"] == "friendly" and abs(first[2]["lon_deg"] + 70.25) < 1e-4
-    assert second[0] == "J3.5" and second[2]["domain"] == "sea" and abs(second[2]["lat_deg"] + 33.5) < 1e-4 and second[2]["affiliation"] == "friendly"
-    assert third[0] == "J3.7" and third[2]["domain"] == "land" and third[2]["affiliation"] == "neutral"
+    assert second[0] == "J3.3" and second[2]["domain"] == "sea" and abs(second[2]["lat_deg"] + 33.5) < 1e-4 and second[2]["affiliation"] == "friendly"
+    assert third[0] == "J3.5" and third[2]["domain"] == "land" and third[2]["affiliation"] == "neutral"
 
 
 def test_the_ppli_altitude_field_is_ten_bits_so_a_cruise_level_is_refused():

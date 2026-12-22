@@ -4,7 +4,7 @@
   "expect": [
     {
       "record": {
-        "uid": "INGEST-J-01334",
+        "uid": "INGEST-vector:J-01334",
         "lat_deg": 30.009003,
         "lon_deg": -85.957818,
         "geo_alt_m": -42.6

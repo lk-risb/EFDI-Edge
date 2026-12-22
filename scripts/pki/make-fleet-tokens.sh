@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Make one-time step-ca tokens for several routers at once and print them as YAML for the Ansible vault.
-# Run where the step CLI is installed and the CA is reachable (ca1), by whoever holds the provisioner's password: it is asked ONCE
+# Run where the step CLI is installed and the CA is reachable, by whoever holds the provisioner's password: it is asked ONCE
 # at a hidden prompt, kept only in a mode-600 temporary file for the run, and deleted on exit. Nothing here is ever given to an agent.
 #
 # usage: make-fleet-tokens.sh <ca-url> <root-fingerprint> <names-file> [provisioner] > tokens.yml
@@ -8,7 +8,7 @@
 #
 # Output (stdout only), ready for group_vars/edges/vault.yml:
 #   vault_step_tokens:
-#     site-a-01-edge: "<token>"
+#     SITE-A-01-edge: "<token>"
 # Tokens are valid about 5 minutes by default (EFDI_TOKEN_TTL=30m asks for longer, untested against step-ca) and work once: make them for one batch right before the playbook run, then
 #   ansible-vault encrypt group_vars/edges/vault.yml
 set -euo pipefail

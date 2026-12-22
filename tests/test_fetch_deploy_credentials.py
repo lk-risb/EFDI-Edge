@@ -14,7 +14,7 @@ from cryptography.x509.oid import NameOID  # noqa: E402
 from signed_command import canonical  # noqa: E402
 
 
-def _cert(tmp_path, ns="site-a-01-edge"):
+def _cert(tmp_path, ns="SITE-A-01-edge"):
     import datetime
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, ns)])

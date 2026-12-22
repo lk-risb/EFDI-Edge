@@ -16,6 +16,10 @@ SitaWare's NVG export carries `_ingress: sitaware_nvg` and the NVG sink never se
 from __future__ import annotations
 
 import json
+import time
+
+from protocols.vendors.random.track_generation import stamp
+from protocols.vendors.random.track_views import about
 
 
 def key_matches(pattern: str, key: str) -> bool:
@@ -37,17 +41,44 @@ def first_match(patterns, key: str):
     return next((pattern for pattern in patterns if key_matches(pattern, key)), None)
 
 
+class Merged:
+    """track_merge.py for direct mode (--merge): what the gateway's fusion service and its output layers do together, in one process."""
+
+    def __init__(self) -> None:
+        from translator.fusion.track_merge import About, HeldBack, Settings, TrackMerge
+        self.about, self.merge, self.held = About, TrackMerge(Settings.from_env()), HeldBack()
+
+    def one(self, topic: str, record: dict) -> dict:
+        """The record as it is drawn (with its names, at the combined position), or its delete when another track already shows this object."""
+        now = time.time()
+        report = self.merge.report(record, self.about(**about(topic)), now)
+        for uid in report.hold:
+            self.held.hold(uid, self.merge.detail(uid), now)
+        for uid, detail in report.release:
+            self.held.release(uid, detail)
+        track = report.track
+        if track.get("_delete"):
+            return track
+        if self.held.is_suppressed(track, now):
+            return {**track, "_delete": True}        # it may have been drawn before the hold began: take that marker away
+        also = self.held.also_reported_by(track, now)
+        return {**track, "also_reported_by": also, **(self.held.fused_position(track, now) or {})} if also else track
+
+
 class Fanout:
     """What the engine publishes on in direct mode: every record goes to every sink, as a copy (a sink may add fields). `ingress` stamps
-    where the records of this source came from (`tak_server` for TAK Server's stream), so the sink of that same C2 system leaves them out."""
+    where the records of this source came from (`tak_server` for TAK Server's stream), so the sink of that same C2 system leaves them out.
+    `merge` (a Merged, the same one for every source) draws one marker for one object."""
 
-    def __init__(self, sinks: list, root: str, ingress: str | None = None, verbose: bool = False) -> None:
-        self.sinks, self.root, self.ingress, self.verbose = list(sinks), root.strip("/"), ingress, verbose
+    def __init__(self, sinks: list, root: str, ingress: str | None = None, verbose: bool = False, merge: "Merged | None" = None) -> None:
+        self.sinks, self.root, self.ingress, self.verbose, self.merge = list(sinks), root.strip("/"), ingress, verbose, merge
 
     def deliver(self, topic: str, record: dict) -> None:
         relative = topic[len(self.root) + 1:] if topic.startswith(self.root + "/") else topic
         if self.ingress:
             record = dict(record, _ingress=self.ingress)
+        if self.merge:
+            record = self.merge.one(relative, record)
         for sink in self.sinks:
             try:
                 sink.offer(relative, dict(record))
@@ -65,8 +96,9 @@ class Fanout:
 
 
 def publish_dual(session: Fanout, topic: str, record: dict, message=None, **_views) -> None:
-    """The engine's `publish_dual` in direct mode: no views to build, the record goes to the sinks."""
-    session.deliver(topic, record)
+    """The engine's `publish_dual` in direct mode: no views to build, the record goes to the sinks. Stamped like the gateway's: a radar track gets the
+    identity of its radar and number, else every move would be a new marker."""
+    session.deliver(topic, stamp(record))
 
 
 def no_subscribe(*_args, **_kwargs):

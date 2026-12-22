@@ -126,18 +126,17 @@ def _is_fabric_reflection(event: ET.Element) -> bool:
     return marker is not None and marker.get("role") == "fabric-export"
 
 
+# The side letters of a CoT type. s is suspect (probably enemy), a assumed friend; j (joker) and k (faker) are our own playing the enemy in an
+# exercise: red like the enemy they play, and `exercise` on the track puts the word in the name. p (pending) and the rest stay unknown.
+_SIDES = {"f": "friendly", "a": "friendly", "h": "hostile", "s": "hostile", "j": "hostile", "k": "hostile", "n": "neutral", "u": "unknown"}
+
+
+def _side_letter(cot_type: str) -> str:
+    return (cot_type.split("-") + [""])[1].lower()
+
+
 def _affiliation_from_cot(cot_type: str) -> str:
-    parts = cot_type.split("-")
-    if len(parts) >= 2:
-        code = parts[1].lower()
-        if code in {"f", "h", "n", "u"}:
-            return {
-                "f": "friendly",
-                "h": "hostile",
-                "n": "neutral",
-                "u": "unknown",
-            }[code]
-    return "unknown"
+    return _SIDES.get(_side_letter(cot_type), "unknown")
 
 
 def _domain_from_cot(cot_type: str, default: str = DEFAULT_DOMAIN) -> str:
@@ -261,18 +260,16 @@ def normalize(event: ET.Element, source: str = "cot", ingress: str = "cot", defa
         lon = _to_float(point.get("lon"))
         if lat == 0.0 and lon == 0.0:
             return None                  # TAK's "no position": a client with no GPS fix reports 0,0, which is not a place
-        if lat == 0.0 and lon == 0.0:
-            return None                  # TAK's "no position": a client with no GPS fix reports 0,0, which is not a place
         if lat is not None and lon is not None:
             record["lat_deg"] = lat
             record["lon_deg"] = lon
             record["lat"] = lat
             record["lon"] = lon
-        hae = _to_float(point.get("hae"))
+        # 9999999 is CoT's "unknown" for all three
+        hae, ce, le = (value if value is not None and abs(value) < 9_999_998 else None
+                       for value in (_to_float(point.get(name)) for name in ("hae", "ce", "le")))
         if hae is not None:
-            record["alt_m"] = hae
-        ce = _to_float(point.get("ce"))
-        le = _to_float(point.get("le"))
+            record["alt_m"] = record["geo_alt_m"] = hae
         if ce is not None:
             record["ce_m"] = ce
         if le is not None:
@@ -293,6 +290,8 @@ def normalize(event: ET.Element, source: str = "cot", ingress: str = "cot", defa
     record["cot_domain"] = domain
     record["cot_affiliation"] = affiliation
     record["cot_entity"] = entity
+    if _side_letter(cot_type) in ("j", "k"):
+        record["exercise"] = True
 
     return record
 
@@ -424,6 +423,10 @@ def split_frames(buffer: bytearray) -> list[bytes]:
             if len(buffer) > MAX_EVENT_BYTES:
                 del buffer[:]
             return frames
+        inner = buffer.find(b"<event", start + 6, end)
+        if inner >= 0 and buffer[inner + 6:inner + 7] in (b" ", b">", b"\t", b"\n", b"\r"):
+            del buffer[:inner]                       # the first one had no end of its own (<event .../> holds nothing we read): start at the next
+            continue
         stop = end + len(b"</event>")
         frames.append(bytes(buffer[start:stop]))
         del buffer[:stop]

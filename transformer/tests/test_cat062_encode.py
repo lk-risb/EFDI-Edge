@@ -46,7 +46,7 @@ def test_southern_and_western_positions_and_heading_quadrants():
 def test_optional_items_may_be_missing_and_a_bad_track_is_refused():
     minimal = {"lat_deg": 54.0, "lon_deg": 25.0, "tod_s": 10.0, "track_num": 5}
     assert roundtrip(minimal, sac=1, sic=2)["track_num"] == 5
-    for bad in ({**minimal, "track_num": 4096}, {**minimal, "track_num": None}, {**minimal, "lat_deg": 91}, {**minimal, "lon_deg": float("nan")},
+    for bad in ({**minimal, "track_num": 65536}, {**minimal, "track_num": None}, {**minimal, "lat_deg": 91}, {**minimal, "lon_deg": float("nan")},
                 {"track_num": 1}, {**minimal, "sac": 300}):
         assert encode_cat062_record(bad) is None
 

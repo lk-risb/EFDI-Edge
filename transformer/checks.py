@@ -10,6 +10,8 @@ import re
 import threading
 import time
 
+from translator.fusion.track_merge import _twin_facts, _twins_differ
+
 
 def own_force_track_system() -> str:
     """The source system of this pod's force tracks (nffi_layer.py): "EFDI-" and the pod's namespace, cut to the 30 characters NFFI takes."""
@@ -45,12 +47,12 @@ class TwinFilter:
         now = time.time() if now is None else now
         with self._lock:
             if record.get("icao24"):
-                self._seen[callsign] = (lat, lon, now)
+                self._seen[callsign] = (lat, lon, now, _twin_facts(record))
                 if len(self._seen) > 20000:
                     self._seen = {c: v for c, v in self._seen.items() if now - v[2] <= self.WINDOW_S}
                 return False
             seen = self._seen.get(callsign)
-        if not seen or now - seen[2] > self.WINDOW_S:
+        if not seen or now - seen[2] > self.WINDOW_S or _twins_differ(_twin_facts(record), seen[3]):
             return False
         km2 = ((lat - seen[0]) * 111.0) ** 2 + ((lon - seen[1]) * 111.0 * max(0.1, math.cos(math.radians(lat)))) ** 2
         return km2 <= self.RADIUS_KM ** 2
@@ -62,8 +64,10 @@ class GhostFilter:
     MAX_BITS = 2
     WINDOW_S = 600.0
 
-    def __init__(self):
+    def __init__(self, window_s: float = WINDOW_S):
+        self._window = window_s
         self._seen: dict = {}
+        self._pruned = 0.0
         self._lock = threading.Lock()
 
     def is_ghost(self, icao24: str, callsign: str, now: float | None = None, registration: str | None = None) -> bool:
@@ -77,7 +81,7 @@ class GhostFilter:
         now = time.time() if now is None else now
         ghost = False
         with self._lock:
-            known_by_key = {k: {a: t for a, t in self._seen.get(k, {}).items() if now - t <= self.WINDOW_S} for k in keys}
+            known_by_key = {k: {a: t for a, t in self._seen.get(k, {}).items() if now - t <= self._window} for k in keys}
             for known in known_by_key.values():
                 if address not in known and any(bin(address ^ other).count("1") <= self.MAX_BITS for other in known):
                     ghost = True
@@ -85,8 +89,9 @@ class GhostFilter:
                 if address in known or not ghost:
                     known[address] = now
                 self._seen[key] = known
-            if len(self._seen) > 20000:
-                self._seen = {c: v for c, v in self._seen.items() if v}
+            if len(self._seen) > 20000 and now - self._pruned > 60:
+                self._pruned = now
+                self._seen = {c: v for c, v in self._seen.items() if v and now - max(v.values()) <= self._window}
         return ghost
 
 
@@ -153,7 +158,7 @@ def _radar_privacy(record: dict, hints: dict):
     kind = hints.pop("privacy", None)
     if not kind:
         return record, hints
-    shown = radar_privacy.show_on_c2(record.get("sac"), record.get("sic"))
+    shown = radar_privacy.show_on_c2(*hints.pop("privacy_radar", (record.get("sac"), record.get("sic"))))
     if kind == "status":
         if not shown:
             hints["json_only"] = True
@@ -167,7 +172,14 @@ def _sensor_privacy(record: dict, hints: dict):
     """A JSON record that is a sensor's own position (hint `privacy: site`, set by the protocol from the record's type/role) is dropped unless the operator
     lists its source as shown (radar_privacy `sources`; hidden by default). Targets the sensor reports are untouched."""
     from protocols.vendors.random import radar_privacy
-    if hints.pop("privacy", None) != "site":
+    kind = hints.pop("privacy", None)
+    if kind == "health":                             # a sensor's health is for everyone, where it stands is not
+        shown = radar_privacy.show_source("sensor_health") or radar_privacy.show_source(str(record.get("sensor_id")))
+        if not shown:
+            hints["json_only"] = True
+            record = {k: v for k, v in radar_privacy.public_status(record, False).items() if k != "alt_m"}
+        return record, hints
+    if kind != "site":
         return record, hints
     names = [str(record.get("_src", "")).rsplit(":", 1)[-1]]
     if record.get("mqtt_topic"):

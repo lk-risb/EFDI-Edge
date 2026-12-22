@@ -223,10 +223,8 @@ class _4586_Decoder:
 # on .../raw/stanag_4607/**; it never owns a socket itself.
 #
 # Packet = 32-byte header + one or more segments (1-byte type + 4-byte size
-# + payload). Segments implemented: Mission(1), Dwell(2) — including every
-# Target Report inside it, one NormalizedTrack each — Job Definition(5), and
-# Platform Location(13). Unknown segment types are skipped by their declared
-# size rather than guessed.
+# + payload). Read: Dwell(2), one track per Target Report in it. Every other
+# segment is skipped by its declared size.
 #
 # Target Report's Delta Latitude/Longitude (2-byte, compact alternative to
 # the 4-byte absolute lat/lon) has no resolved scale even in the reference
@@ -236,10 +234,7 @@ class _4586_Decoder:
 # Latitude/Longitude fields, which do have a confirmed formula.
 # ============================================================================
 
-_4607_MISSION_SEGMENT = 1
 _4607_DWELL_SEGMENT = 2
-_4607_JOB_DEFINITION_SEGMENT = 5
-_4607_PLATFORM_LOCATION_SEGMENT = 13
 
 # D-numbers are STANAG 4607's own field numbers (Table 2-4 Dwell Segment /
 # Table 2-6 Target Report), not bit positions — the existence-mask bit
@@ -263,19 +258,6 @@ _4607_D32 = {  # target-report existence mask: field name -> bit offset
     "tag_app": 2 * 8 + 2, "tag_entity": 2 * 8 + 1, "section": 2 * 8 + 0,
 }
 
-_4607_SENSOR_TYPES = {
-    0: "unidentified", 1: "other", 2: "hisar", 3: "astor",
-    4: "rotary_wing_radar", 5: "global_hawk_sensor", 6: "horizon", 7: "apy-3",
-    8: "apy-6", 9: "apy-8_lynx_i", 10: "radarsat2", 11: "asars-2a",
-    12: "tesar", 13: "mp-rtip", 14: "apg-77", 15: "apg-79", 16: "apg-81",
-    17: "apy-6v1", 18: "spy-i_lynx_ii", 19: "sidm", 20: "limit",
-    21: "tcar_ags_a321", 22: "lsrs_sensor", 23: "ugs_single_sensor",
-    24: "ugs_cluster_sensor", 25: "imaster_gmti", 26: "an/zpy-1_starlite",
-    27: "vader", 255: "no_statement",
-}
-_4607_RADAR_MODES = {
-    0: "unspecified", 1: "mti", 2: "hrr", 3: "uhrr", 4: "hur", 5: "fti",
-}
 _4607_TARGET_CLASSES = {
     0: "no_info_live", 1: "tracked_vehicle_live", 2: "wheeled_vehicle_live",
     3: "rotary_wing_aircraft_live", 4: "fixed_wing_aircraft_live",
@@ -293,6 +275,9 @@ _4607_TARGET_CLASSES = {
     141: "large_multi_return_maritime_simulated", 143: "tagging_device",
     254: "other_simulated", 255: "unknown_simulated",
 }
+
+
+_4607_SIMULATED = frozenset(code for code, name in _4607_TARGET_CLASSES.items() if name.endswith("_simulated"))
 
 
 def _4607_sa32(raw: int) -> float:
@@ -367,69 +352,7 @@ def _4607_decode_header(data: bytes) -> dict | None:
     }
 
 
-def _4607_decode_mission(data: bytes, pos: int) -> tuple[dict, int]:
-    out = {
-        "mission_plan": data[pos:pos + 12].decode("ascii", "replace").strip("\x00").strip(),
-        "flight_plan": data[pos + 12:pos + 24].decode("ascii", "replace").strip("\x00").strip(),
-        "platform_type": data[pos + 24],
-        "platform_config": data[pos + 25:pos + 35].decode("ascii", "replace").strip("\x00").strip(),
-        "mission_year": _4607_u16(data[pos + 35:pos + 37]),
-        "mission_month": data[pos + 37],
-        "mission_day": data[pos + 38],
-    }
-    return out, pos + 39
-
-
-def _4607_decode_jobdef(data: bytes, pos: int) -> tuple[dict, int]:
-    start = pos
-    sensor_type = data[pos + 4]
-    out = {
-        "job_id": _4607_u32(data[pos:pos + 4]),
-        "sensor_type": _4607_SENSOR_TYPES.get(sensor_type, sensor_type),
-        "sensor_model": data[pos + 5:pos + 11].decode("ascii", "replace").strip("\x00").strip(),
-        "target_filtering_flag": data[pos + 11],
-        "radar_priority": data[pos + 12],
-        "bounding_area_a_lat_deg": round(_4607_sa32(_4607_s32(data[pos + 13:pos + 17])), 7),
-        "bounding_area_a_lon_deg": round(_4607_ba32(_4607_u32(data[pos + 17:pos + 21])), 7),
-        "bounding_area_b_lat_deg": round(_4607_sa32(_4607_s32(data[pos + 21:pos + 25])), 7),
-        "bounding_area_b_lon_deg": round(_4607_ba32(_4607_u32(data[pos + 25:pos + 29])), 7),
-        "bounding_area_c_lat_deg": round(_4607_sa32(_4607_s32(data[pos + 29:pos + 33])), 7),
-        "bounding_area_c_lon_deg": round(_4607_ba32(_4607_u32(data[pos + 33:pos + 37])), 7),
-        "bounding_area_d_lat_deg": round(_4607_sa32(_4607_s32(data[pos + 37:pos + 41])), 7),
-        "bounding_area_d_lon_deg": round(_4607_ba32(_4607_u32(data[pos + 41:pos + 45])), 7),
-        "radar_mode": _4607_RADAR_MODES.get(data[pos + 45], data[pos + 45]),
-        "revisit_interval_s": _4607_u16(data[pos + 46:pos + 48]),
-    }
-    pos = start + 48
-    # Nominal sensor uncertainty / sensing performance fields, all present.
-    out["nominal_pos_unc_along_m"] = _4607_u16(data[pos:pos + 2]); pos += 2
-    out["nominal_pos_unc_cross_m"] = _4607_u16(data[pos:pos + 2]); pos += 2
-    out["nominal_pos_unc_alt_m"] = _4607_u16(data[pos:pos + 2]); pos += 2
-    out["nominal_heading_unc_deg"] = data[pos]; pos += 1
-    out["nominal_speed_unc_ms"] = _4607_u16(data[pos:pos + 2]); pos += 2
-    out["nominal_sensing_slant_range_unc_m"] = _4607_u16(data[pos:pos + 2]); pos += 2
-    out["nominal_sensing_cross_range_unc_m"] = _4607_u16(data[pos:pos + 2]); pos += 2
-    out["nominal_sensing_vlos_unc_ms"] = _4607_u16(data[pos:pos + 2]); pos += 2
-    out["nominal_sensing_mdv_ms"] = data[pos]; pos += 1
-    out["nominal_detection_prob_pct"] = data[pos]; pos += 1
-    out["nominal_false_alarm_density"] = data[pos]; pos += 1
-    out["terrain_elevation_model"] = data[pos]; pos += 1
-    out["geoid_model"] = data[pos]; pos += 1
-    return out, pos
-
-
-def _4607_decode_platform_location(data: bytes, pos: int) -> tuple[dict, int]:
-    out = {
-        "location_time_s": round(_4607_millisec(_4607_u32(data[pos:pos + 4])), 3),
-        "platform_lat_deg": round(_4607_sa32(_4607_s32(data[pos + 4:pos + 8])), 7),
-        "platform_lon_deg": round(_4607_ba32(_4607_u32(data[pos + 8:pos + 12])), 7),
-        "platform_alt_m": round(_4607_centimeters(_4607_s32(data[pos + 12:pos + 16])), 2),
-        "platform_track_deg": round(_4607_ba16(_4607_u16(data[pos + 16:pos + 18])), 2),
-        "platform_speed_ms": round(_4607_speed_mmps(_4607_u32(data[pos + 18:pos + 22])), 3),
-        "platform_vertical_velocity_ms": round(
-            _4607_speed_deci(struct.unpack(">b", data[pos + 22:pos + 23])[0]), 1),
-    }
-    return out, pos + 23
+_4607_MAX_REPORTS = 10_000          # per message; a real dwell reports hundreds
 
 
 def _4607_decode_target_report(data: bytes, pos: int, mask: int) -> tuple[dict, int]:
@@ -542,9 +465,13 @@ def _4607_decode_dwell(data: bytes, pos: int) -> tuple[dict, list[dict], int]:
     if bit("mdv"):
         dwell["mdv_ms"] = round(_4607_speed_deci(data[pos]), 1); pos += 1
 
+    # The count is the sender's word: with an empty existence mask a report takes no bytes, and 92 bytes made 65,535 of them.
     targets = []
     for _ in range(target_count):
+        start = pos
         report, pos = _4607_decode_target_report(data, pos, mask)
+        if pos == start or len(targets) >= _4607_MAX_REPORTS:
+            break
         targets.append(report)
     return dwell, targets, pos
 
@@ -627,14 +554,9 @@ def _4607_decode_packet(data: bytes) -> tuple[dict, list[dict]] | None:
             break
         seg_end = pos + seg_size
         body = pos + 5
-        if seg_type == _4607_MISSION_SEGMENT:
-            _mission, _ = _4607_decode_mission(data, body)
-        elif seg_type == _4607_JOB_DEFINITION_SEGMENT:
-            _jobdef, _ = _4607_decode_jobdef(data, body)
-        elif seg_type == _4607_PLATFORM_LOCATION_SEGMENT:
-            _ploc, _ = _4607_decode_platform_location(data, body)
-        elif seg_type == _4607_DWELL_SEGMENT:
-            dwell, targets, _ = _4607_decode_dwell(data, body)
+        if seg_type == _4607_DWELL_SEGMENT:              # the others (mission, job, platform location) carry no target
+            dwell, targets, _ = _4607_decode_dwell(data[:seg_end], body)          # its own segment, never the next one's bytes
+            targets = targets[:_4607_MAX_REPORTS - len(tracks)]
             for report in targets:
                 track = {
                     "_ts": time.time(),
@@ -651,7 +573,8 @@ def _4607_decode_packet(data: bytes) -> tuple[dict, list[dict]] | None:
                     # physical target across dwells (4607 alone can't); it
                     # only guarantees two different reports never share a
                     # uid, which is the part that was actually broken.
-                    "uid": "stanag4607-{}-{}-{}".format(
+                    "uid": "stanag4607-{}{}-{}-{}".format(
+                        header["platform_id"].strip() + "-" if header["platform_id"].strip() else "",
                         header["job_id"], dwell["dwell_index"],
                         report.get("target_report_index", len(tracks))),
                     "job_id": header["job_id"],
@@ -662,6 +585,12 @@ def _4607_decode_packet(data: bytes) -> tuple[dict, list[dict]] | None:
                     "sensor_alt_m": dwell["sensor_alt_m"],
                 }
                 track.update(report)
+                if track.get("height_m") is not None:
+                    track["geo_alt_m"] = float(track["height_m"])      # the key the outputs read
+                if track.get("target_classification_code", 0) in _4607_SIMULATED or header["exercise_indicator"] % 128 in (1, 2):
+                    track["simulated"] = True
+                if header["exercise_indicator"] >= 128:
+                    track["exercise"] = True
                 tracks.append(track)
         pos = seg_end
     return header, tracks
@@ -984,6 +913,13 @@ def _4609_split_klv_packet(packet: bytes) -> tuple[bytes, bytes] | None:
     return key, packet[16 + len_size:total_len]
 
 
+def _4609_checksum_ok(packet: bytes, key: bytes, value: bytes) -> bool:
+    """False for an ST 0601 packet whose own checksum (tag 1, always last) does not fit: one flipped bit moves the aircraft by whole degrees."""
+    if key != _4609_ST0601_LOCAL_SET_KEY or value[-4:-2] != b"\x01\x02":
+        return True                                  # another set, or one without a checksum
+    return _4609_st0601_checksum(packet[:-2]) == int.from_bytes(packet[-2:], "big")
+
+
 def _4609_track(packet_index: int, key: bytes, value: bytes, stream_id: str, source: str) -> dict | None:
     """One raw KLV packet -> a track, only if it carries a position.
 
@@ -1007,10 +943,10 @@ def _4609_track(packet_index: int, key: bytes, value: bytes, stream_id: str, sou
         decoded = _4609_decode_st0601(tags)
         payload.update(decoded)
 
-        lat = decoded.get("sensor_lat_deg")
-        lon = decoded.get("sensor_lon_deg")
-        if lat is None: lat = decoded.get("frame_center_lat_deg")
-        if lon is None: lon = decoded.get("frame_center_lon_deg")
+        # One place or the other, never the latitude of the one with the longitude of the other
+        lat, lon = decoded.get("sensor_lat_deg"), decoded.get("sensor_lon_deg")
+        if lat is None or lon is None:
+            lat, lon = decoded.get("frame_center_lat_deg"), decoded.get("frame_center_lon_deg")
         if lat is not None and lon is not None:
             payload["lat_deg"] = lat
             payload["lon_deg"] = lon
@@ -1039,7 +975,7 @@ class _4609_Decoder:
 
     def decode(self, data: bytes, origin: str) -> list:
         parsed = _4609_split_klv_packet(data)
-        if parsed is None:
+        if parsed is None or not _4609_checksum_ok(data, *parsed):
             return []
         # Contact identity is the ingress source segment of the raw key; the configured source when the key carries none.
         source = origin if origin and "/" not in origin and "*" not in origin else self.source
@@ -1069,14 +1005,15 @@ _encode_ber = _4609_encode_ber
 #     UDP (port 3010)
 #       |-- JREAP-C header (4 bytes)
 #             |-- J-series words (75 bits each, LSB-padded to 10 bytes)
-#                   |-- Message label -> J3.2 / J2.2 / J3.5 / J3.7 ...
+#                   |-- Message label -> J3.2 / J2.2 / J3.3 / J3.5 ...
 #
 # Message types decoded:
 #     J2.2  PPLI Air        — friendly air unit (own-force position report)
-#     J2.5  PPLI Surface    — friendly surface unit
+#     J2.3  PPLI Surface    — friendly surface unit
+#     J2.5  PPLI Land Point — friendly land unit
 #     J3.2  Air Track       — surveillance air track (cooperative / PSR)
-#     J3.5  Surface Track   — surface track
-#     J3.7  Land Track      — land track
+#     J3.3  Surface Track   — surface track
+#     J3.5  Land Track/Point — land track
 #
 # Position encoding (Binary Angular Measurement — BAM):
 #     All positions in Link 16 use signed integer BAM fractions of the full
@@ -1090,8 +1027,8 @@ _encode_ber = _4609_encode_ber
 #
 # Output keys (stanag_5516.route.json: <root>/<domain>/stanag_5516/c2/<tail>, tail from the table below):
 #     air   friendly|hostile|neutral /aircraft, unknown        — J2.2 / J3.2
-#     sea   friendly|hostile|neutral|unknown /vessel           — J2.5 / J3.5
-#     land  friendly|hostile|neutral|unknown /unit             — J3.7
+#     sea   friendly|hostile|neutral|unknown /vessel           — J2.3 / J3.3
+#     land  friendly|hostile|neutral|unknown /unit             — J2.5 / J3.5
 #
 # Configuration is the route's: STANAG5516_PORT (JREAP-C UDP listen port, default 3010). TCP is not offered:
 # there is no verified JREAP-C stream framing/length ICD.
@@ -1104,11 +1041,12 @@ _5516_WORD_BYTES = 10     # 75 bits padded to 80 bits (5 unused LSBs per word)
 # Label field: bits 2-7 = J-number (0-63), bits 8-11 = sub-label (0-15)
 _5516_LABEL = {
     (2, 2): "J2.2",   # PPLI Air
-    (2, 5): "J2.5",   # PPLI Surface
+    (2, 3): "J2.3",   # PPLI Surface
+    (2, 5): "J2.5",   # PPLI Land Point
     (3, 2): "J3.2",   # Air Track
-    (3, 5): "J3.5",   # Surface Track
-    (3, 7): "J3.7",   # Land Track
-}
+    (3, 3): "J3.3",   # Surface Track
+    (3, 5): "J3.5",   # Land Track/Point
+}   # J3.7 is electronic warfare product information, not a track
 
 # Force/identity codes -> affiliation slug
 _5516_ID_AFF = {
@@ -1300,17 +1238,22 @@ def _5516_decode_j32(words: list[bytes]) -> dict | None:
     if abs(lat_deg) > 90 or abs(lon_deg) > 180:
         return None
 
-    return {
+    track = {
         "_ts":         time.time(),
         "_src":        "Link 16 J3.2",
+        "uid":         "LINK16-TN-{}".format(track_num),      # without one the marker is named by its position: a new one at every move
         "track_num":   track_num,
         "affiliation": aff,
         "lat_deg":     round(lat_deg, 6),
         "lon_deg":     round(lon_deg, 6),
-        "alt_baro_ft": round(alt_ft),
         "speed_ms":    round(spd_ms, 1),
         "heading_deg": round(hdg_deg, 1),
     }
+    if alt_raw:                                        # 0 = no statement, not 100,000 feet under ground
+        track["alt_baro_ft"] = round(alt_ft)
+    if r.u(20, 2):                                     # never to be taken for live: 1 is a real unit in an exercise, 2 (and the reserved 3) simulated
+        track["exercise" if r.u(20, 2) == 1 else "simulated"] = True
+    return track
 
 
 # J2.2  PPLI Air  (3 words, 225 bits)
@@ -1361,48 +1304,32 @@ def _5516_decode_j22(words: list[bytes]) -> dict | None:
     if abs(lat_deg) > 90 or abs(lon_deg) > 180:
         return None
 
-    return {
+    track = {
         "_ts":         time.time(),
         "_src":        "Link 16 J2.2",
+        "uid":         "LINK16-STN-{}".format(stn),            # a participant's own number: not the same list as the track numbers of J3
         "track_num":   stn,
         "affiliation": "friendly",   # PPLI = always own-force friendly
         "lat_deg":     round(lat_deg, 6),
         "lon_deg":     round(lon_deg, 6),
-        "alt_baro_ft": round(alt_ft),
         "speed_ms":    round(spd_ms, 1),
         "heading_deg": round(hdg_deg, 1),
     }
-
-
-# J3.5  Surface Track  (same layout as J3.2 except altitude = MSL, no speed)
-# J3.7  Land Track     (same layout, altitude = terrain clearance)
-# Both are 3-word messages with identical position encoding as J3.2.
-
-def _5516_decode_j35(words: list[bytes]) -> dict | None:
-    """Decode J3.5 Surface Track (same layout as J3.2, sea domain)."""
-    track = _5516_decode_j32(words)
-    if track:
-        track["_src"] = "Link 16 J3.5"
-        track["domain"] = "sea"
+    if alt_raw:
+        track["alt_baro_ft"] = round(alt_ft)
     return track
 
 
-def _5516_decode_j25(words: list[bytes]) -> dict | None:
-    """Decode J2.5 PPLI Surface (same layout as J2.2, sea domain)."""
-    track = _5516_decode_j22(words)
-    if track:
-        track["_src"] = "Link 16 J2.5"
-        track["domain"] = "sea"
-    return track
+# J3.3 Surface Track and J3.5 Land Track/Point: read with the position layout of J3.2; J2.3 (surface) and J2.5 (land) PPLI with that of J2.2.
+# The labels are from public message lists (Joint Publication 3-09.3 for J3.5); the layouts are not verified, see the note at the top.
 
-
-def _5516_decode_j37(words: list[bytes]) -> dict | None:
-    """Decode J3.7 Land Track."""
-    track = _5516_decode_j32(words)
-    if track:
-        track["_src"] = "Link 16 J3.7"
-        track["domain"] = "land"
-    return track
+def _5516_as(decode, msg_type: str, domain: str):
+    def decoder(words: list[bytes]) -> dict | None:
+        track = decode(words)
+        if track:
+            track["_src"], track["domain"] = "Link 16 " + msg_type, domain
+        return track
+    return decoder
 
 
 # ---- Link 16 J-series ENCODER (the reverse of the decoders above, with the same field layout) ---------------------------------------------------
@@ -1438,7 +1365,7 @@ _5516_AFF_CODE = {"friendly": 0b000, "neutral": 0b001, "hostile": 0b010, "unknow
 
 
 def _5516_encode_words(msg_type: str, track: dict) -> list[bytes] | None:
-    """The three 75-bit words of a J3.2 / J3.5 / J3.7 track or J2.2 / J2.5 PPLI from a track (`track_num`, `affiliation`, `lat_deg`, `lon_deg`,
+    """The three 75-bit words of a J3.2 / J3.3 / J3.5 track or J2.2 / J2.3 / J2.5 PPLI from a track (`track_num`, `affiliation`, `lat_deg`, `lon_deg`,
     `alt_baro_ft`, `speed_ms`, `heading_deg`); None for a value that does not fit. The label of the message type is written into the first word."""
     label = next((key for key, name in _5516_LABEL.items() if name == msg_type), None)
     try:
@@ -1496,29 +1423,18 @@ def _5516_encode_jreap(tracks: list[tuple[str, dict]], seq: int = 0) -> bytes | 
     return bytes([0x01, 0x01]) + struct.pack(">H", seq) + payload
 
 
-# How many continuation words each message type needs (after the initial word)
-_5516_MSG_WORD_COUNT = {
-    "J2.2": 3,
-    "J2.5": 3,
-    "J3.2": 3,
-    "J3.5": 3,
-    "J3.7": 3,
-}
+# How many words each message type needs, the initial word included
+_5516_MSG_WORD_COUNT = {name: 3 for name in _5516_LABEL.values()}
+
+_5516_MSG_DOMAIN = {"J2.2": "air", "J2.3": "sea", "J2.5": "land", "J3.2": "air", "J3.3": "sea", "J3.5": "land"}
 
 _5516_MSG_DECODER = {
     "J2.2": _5516_decode_j22,
-    "J2.5": _5516_decode_j25,
+    "J2.3": _5516_as(_5516_decode_j22, "J2.3", "sea"),
+    "J2.5": _5516_as(_5516_decode_j22, "J2.5", "land"),
     "J3.2": _5516_decode_j32,
-    "J3.5": _5516_decode_j35,
-    "J3.7": _5516_decode_j37,
-}
-
-_5516_MSG_DOMAIN = {
-    "J2.2": "air",
-    "J2.5": "sea",
-    "J3.2": "air",
-    "J3.5": "sea",
-    "J3.7": "land",
+    "J3.3": _5516_as(_5516_decode_j32, "J3.3", "sea"),
+    "J3.5": _5516_as(_5516_decode_j32, "J3.5", "land"),
 }
 
 
@@ -1547,7 +1463,8 @@ def _5516_decode_packet(data: bytes) -> list:
     while i < len(words):
         r = _5516_BitReader(words[i])
         jnum, sub = _5516_word_label(r)
-        msg_type  = _5516_LABEL.get((jnum, sub))
+        # Only an initial word (type 00) starts a message: the label bits of any other word are data
+        msg_type  = _5516_LABEL.get((jnum, sub)) if r.u(0, 2) == 0 else None
 
         if msg_type is None:
             i += 1

@@ -24,10 +24,10 @@ _MAX_DEPTH = 8
 _MAX_NODES = 2000
 
 
-def _find_point_feature(node, depth: int, budget: list[int]):
-    """Return (lon, lat, altitude or None) from the first GeoJSON Point Feature found, or None."""
+def _point_features(node, depth: int, budget: list[int]):
+    """Every GeoJSON Point Feature in the payload with a usable position: (feature, lon, lat, altitude or None)."""
     if depth > _MAX_DEPTH or budget[0] <= 0:
-        return None
+        return
     budget[0] -= 1
 
     if isinstance(node, dict):
@@ -41,30 +41,26 @@ def _find_point_feature(node, depth: int, budget: list[int]):
             if isinstance(coords, list) and len(coords) >= 2:
                 try:
                     lon, lat = float(coords[0]), float(coords[1])
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     lon = lat = None
                 if lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180:
                     alt = None                      # RFC 7946: the third coordinate is the altitude in metres (the encoder below writes `geo_alt_m` there)
                     if len(coords) >= 3 and isinstance(coords[2], (int, float)) and not isinstance(coords[2], bool) and abs(coords[2]) < 1e6:
                         alt = float(coords[2])
-                    return lon, lat, alt
+                    yield node, lon, lat, alt
+                    return
         for value in node.values():
-            found = _find_point_feature(value, depth + 1, budget)
-            if found is not None:
-                return found
+            yield from _point_features(value, depth + 1, budget)
     elif isinstance(node, list):
         for item in node:
-            found = _find_point_feature(item, depth + 1, budget)
-            if found is not None:
-                return found
-    return None
+            yield from _point_features(item, depth + 1, budget)
 
 
 def to_feature(track: dict) -> dict | None:
     """The reverse of `normalize`: a GeoJSON Point Feature ([lon, lat, altitude]) carrying the track id as `_id`. None without a usable position."""
     try:
         lat, lon = float(track["lat_deg"]), float(track["lon_deg"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         return None
@@ -76,27 +72,39 @@ def to_feature(track: dict) -> dict | None:
     return feature
 
 
-def normalize(payload, origin: str) -> dict | None:
-    found = _find_point_feature(payload, 0, [_MAX_NODES])
-    if found is None:
-        return None
-    lon, lat, alt = found
-    # `_id` is what this module's own encoder writes; a feed of standard GeoJSON carries `id` (RFC 7946 section 3.2). Without it every Feature of one
-    # origin got the same uid and became one marker.
-    raw_id = (payload.get("_id") or payload.get("id")) if isinstance(payload, dict) else None
-    record = {
-        "_ts": time.time(),
-        "_src": "ingest:geojson:" + origin,
-        "derived": "geojson",                   # translated from a feed that is already a common format, not from the native data
-        "uid": "INGEST-" + "".join(
-            ch if ch.isalnum() or ch in "._:-" else "_" for ch in str(raw_id or origin))[:120],
-        "lat_deg": round(lat, 6),
-        "lon_deg": round(lon, 6),
-        "callsign": str(raw_id or origin)[:120],
-    }
-    if alt is not None:
-        record["geo_alt_m"] = round(alt, 2)
-    return record
+def _id_of(node) -> object:
+    """`_id` is what this module's own encoder writes; a feed of standard GeoJSON carries `id` (RFC 7946 section 3.2)."""
+    return next((node[key] for key in ("_id", "id") if isinstance(node, dict) and node.get(key) not in (None, "")), None)
+
+
+def normalize(payload, origin: str) -> list[dict]:
+    """One record per Point Feature. The only feature of a wrapper that names itself takes that name; one with no name at all its place in the list."""
+    from protocols.vendors.random.generic_json import ingest_uid
+    found = list(_point_features(payload, 0, [_MAX_NODES]))
+    records = []
+    for index, (feature, lon, lat, alt) in enumerate(found):
+        raw_id = (_id_of(payload) if len(found) == 1 else None) or _id_of(feature)
+        if raw_id is None:
+            raw_id = origin if len(found) == 1 else "{}-{}".format(origin, index)
+        record = {
+            "_ts": time.time(),
+            "_src": "ingest:geojson:" + origin,
+            "derived": "geojson",               # translated from a feed that is already a common format, not from the native data
+            "uid": ingest_uid(origin, raw_id),
+            "lat_deg": round(lat, 6),
+            "lon_deg": round(lon, 6),
+            "callsign": str(raw_id)[:120],
+        }
+        if alt is not None:
+            record["geo_alt_m"] = round(alt, 2)
+        properties = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
+        if isinstance(properties.get("callsign"), str) and properties["callsign"].strip():
+            record["callsign"] = properties["callsign"].strip()[:120]
+        for key in ("speed_ms", "heading_deg"):
+            if isinstance(properties.get(key), (int, float)) and not isinstance(properties[key], bool):
+                record[key] = float(properties[key])
+        records.append(record)
+    return records
 
 
 def decode(data: bytes, origin: str) -> list[tuple[dict, dict]]:
@@ -105,8 +113,7 @@ def decode(data: bytes, origin: str) -> list[tuple[dict, dict]]:
         payload = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return []                       # not JSON: not addressed to this protocol
-    record = normalize(payload, origin)
-    return [(record, {})] if record else []
+    return [(record, {}) for record in normalize(payload, origin)]
 
 
 encode = to_feature        # the encoder of this protocol sits in the same file

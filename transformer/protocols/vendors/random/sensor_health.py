@@ -10,7 +10,7 @@ import time
 
 
 
-def normalize(value: dict, now: float | None = None) -> dict | None:
+def normalize(value: dict, now: float | None = None, origin: str = "") -> dict | None:
     if not isinstance(value, dict):
         return None
     payload = value
@@ -19,7 +19,7 @@ def normalize(value: dict, now: float | None = None) -> dict | None:
         return None
     now = time.time() if now is None else float(now)
     status = str(value.get("status") or value.get("state") or "unknown").lower()[:64]
-    record = {"_ts": now, "_src": "sensor_health", "uid": "HEALTH-{}".format(str(sensor_id)[:120]),
+    record = {"_ts": now, "_src": "sensor_health", "uid": "HEALTH-{}{}".format(origin[-80:] + ":" if origin else "", str(sensor_id)[:120]),
               "sensor_id": str(sensor_id)[:160], "health_status": status,
               "status": status,
               "source_kind": "sensor_health"}
@@ -51,5 +51,6 @@ def normalize(value: dict, now: float | None = None) -> dict | None:
 def decode(data: bytes, origin: str = "") -> list[tuple[dict, dict]]:
     """Bytes (one JSON object or a list of them) -> [(record, hints)]. No keys, no session: the route file beside this protocol decides where the result goes."""
     value = json.loads(data.decode("utf-8"))
-    records = (normalize(item) for item in (value if isinstance(value, list) else [value]))
-    return [(record, {}) for record in records if record]
+    records = (normalize(item, origin=origin) for item in (value if isinstance(value, list) else [value]))
+    # `health`: the record is about the sensor itself, so its position is the sensor's site (hidden unless the operator lists the source)
+    return [(record, {"privacy": "health"}) for record in records if record]

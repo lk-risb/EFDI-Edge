@@ -1,9 +1,13 @@
 """A test must never reboot or power off the machine that runs it (edge_control.reboot() runs `sudo -n reboot || reboot` five seconds later)."""
 
+import os
 import pathlib
 import subprocess
+import tempfile
 
 import pytest
+
+os.environ.setdefault("EFDI_STATS_DIR", os.path.join(tempfile.gettempdir(), "efdi-test-stats"))      # not the user's own state directory
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # transformer/ (the program shared with the gateway and partners) on the path the way scripts/start.sh puts it; its folders appended last

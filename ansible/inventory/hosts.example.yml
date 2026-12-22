@@ -5,13 +5,13 @@ all:
     edges:
       vars:
         ansible_user: debian               # a user with sudo
-        efdi_namespace_prefix: LTU/SP      # data root prefix; the router's namespace is this + / + efdi_name
+        efdi_namespace_prefix: XX/UNIT      # data root prefix; the router's namespace is this + / + efdi_name
       hosts:
-        site-a-01-edge:
+        SITE-A-01-edge:
           ansible_host: 192.0.2.201
           efdi_udp_bind: 192.168.1.1       # the router's LAN address the sensors send to
           efdi_udp_allow_source: 192.168.1.0/24
-        site-a-02-edge:
+        SITE-A-02-edge:
           ansible_host: 192.0.2.202
           efdi_udp_bind: 192.168.1.1
           efdi_udp_allow_source: 192.168.1.0/24

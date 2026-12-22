@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import pathlib
 import secrets
 import shutil
@@ -331,13 +332,13 @@ def test_socket_track_reaches_tak_and_the_nvg_feed_and_tak_cot_reaches_the_feed_
         with socket.create_connection(("127.0.0.1", json_port), timeout=5) as sock:
             sock.sendall(json.dumps({"id": "T1", "lat": 54.1, "lon": 25.2, "dimension": "land", "affiliation": "hostile",
                                      "label": "HOSTILE-1"}).encode())
-        wait_for(lambda: b"INGEST-T1" in tak.sent_by_clients(), what=lambda: "CoT for the socket track at TAK\n" + run.output)
+        wait_for(lambda: b"INGEST-127.0.0.1:T1" in tak.sent_by_clients(), what=lambda: "CoT for the socket track at TAK\n" + run.output)
         assert b'type="a-h-G-U-C' in tak.sent_by_clients()
         assert b"fabric-export" in tak.sent_by_clients()                     # marked, so TAK's reflection is not read back
 
         assert get_feed(feed_port)[0] == 401                                  # the feed asks for its credentials
         assert get_feed(feed_port, (user, "wrong"))[0] == 401
-        status, body = wait_for(lambda: (lambda r: r if b"INGEST-T1" in r[1] else None)(get_feed(feed_port, (user, password))),
+        status, body = wait_for(lambda: (lambda r: r if b"INGEST-127.0.0.1:T1" in r[1] else None)(get_feed(feed_port, (user, password))),
                                 what="the socket track in the NVG feed")
         assert status == 200
 
@@ -347,7 +348,7 @@ def test_socket_track_reaches_tak_and_the_nvg_feed_and_tak_cot_reaches_the_feed_
         time.sleep(1.5)
         assert b"TAK-USER-1" not in tak.sent_by_clients()                     # never sent back to TAK
         points = feed_points(get_feed(feed_port, (user, password))[1])
-        assert len([p for p in points if "INGEST-T1" in p.get("uri", "")]) == 1  # TAK's reflection of our own CoT did not come back as a copy
+        assert len([p for p in points if re.search("INGEST-127.0.0.1(:|%3A)T1", p.get("uri", ""))]) == 1  # TAK's reflection of our own CoT did not come back as a copy
         assert any(p.get("label") == "ALPHA" or "TAK-USER-1" in p.get("uri", "") for p in points)
     finally:
         tak.close()
@@ -394,7 +395,7 @@ def test_tak_over_tls_with_a_client_certificate(started, throwaway_pki):
         def sent():
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 sock.sendto(payload, ("127.0.0.1", udp_port))
-            return b"INGEST-TLS-1" in tak.sent_by_clients()
+            return b"INGEST-127.0.0.1:TLS-1" in tak.sent_by_clients()
 
         wait_for(sent, what=lambda: "CoT over TLS\n" + run.output)
     finally:

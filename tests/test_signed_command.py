@@ -135,8 +135,8 @@ def test_edge_control_runs_status_and_rejects_replay(pki, tmp_path, monkeypatch)
 
 
 def test_presence_tokens_sit_under_the_full_topic_root(monkeypatch):
-    monkeypatch.setenv("PARTNER_NAMESPACE", "site-a-EDGE")
-    monkeypatch.setenv("NAMESPACE_PREFIX", "LTU/SP")
+    monkeypatch.setenv("PARTNER_NAMESPACE", "SITE-A-EDGE")
+    monkeypatch.setenv("NAMESPACE_PREFIX", "XX/UNIT")
     import importlib
     import namespace_prefix
     importlib.reload(namespace_prefix)

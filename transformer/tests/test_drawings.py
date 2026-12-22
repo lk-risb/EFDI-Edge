@@ -135,7 +135,7 @@ def test_both_c2_outputs_subscribe_the_drawing_topic():
                 "land/sitaware-nvg-hq/nvg/unknown/overlay/nvg_overlay/x-urn-sw-z1/tracks/v1"):
         assert [p for p in sitaware_layer._TOPIC_SIDC if _matches(p, key)] == ["land/**/unknown/overlay/**"]
         assert [p for p in tak_layer._TOPIC_COT if _matches(p, key)] == ["land/**/unknown/overlay/**"]
-    assert _matches("air/**/unknown/**", "air/x/unknown/aircraft/1/tracks/v1") and not _matches("land/**/unknown/unit/**", "land/x/unknown/overlay/1")
+    assert _matches("air/*/unknown/**", "air/x/unknown/aircraft/1/tracks/v1") and not _matches("land/**/unknown/unit/**", "land/x/unknown/overlay/1")
     assert sitaware_layer._TOPIC_STALE_S["land/**/unknown/overlay/**"] > 30          # outlives the 30 s re-send of a TAK drawing
 
 

@@ -6,7 +6,7 @@
 # Environment:  VPN_REMOTE_NETS  comma-separated networks behind the tunnel that get source NAT (default: none)
 #               VPN_SNAT=0       do not source-NAT (the remote side has return routes to the networks in local_ts)
 #               VPN_PUBLISH      services on the NetBird side the remote end may start connections to, comma-separated
-#                                [tcp:|udp:]<port on the tunnel address>=<NetBird address>:<port>  (default protocol tcp), e.g. 8443=100.127.5.6:443
+#                                [tcp:|udp:]<port on the tunnel address>=<NetBird address>:<port>  (default protocol tcp), e.g. 8443=100.64.0.5:443
 #                                The tunnel address is the virtual IP; replies are masqueraded so the peer sees this router's own address.
 set -eu
 CONF_DIR=/etc/vpn-bridge

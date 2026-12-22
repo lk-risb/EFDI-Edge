@@ -20,7 +20,6 @@ tables of the milstd package). A track this pod itself sent to SitaWare (this po
 published) and SitaWare sends back is dropped (fusion.is_own_force_track); a partner pod's tracks are kept.
 """
 
-import re
 import time
 from datetime import datetime, timezone
 from xml.sax.saxutils import escape as xml_escape

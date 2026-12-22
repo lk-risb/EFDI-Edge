@@ -4,6 +4,7 @@ or GeoChat events to TAK (tak_layer.py, tak_alert_layer.py, ...).
 
 import os
 import queue
+import re
 import socket
 import ssl
 import sys
@@ -18,6 +19,9 @@ RECONNECT_S    = 5
 SEND_TIMEOUT_S = 10
 TAK_QUEUE_MAX  = 10000   # bounded CoT backlog; drops oldest when a link stalls
 TAK_QUEUE_MAX_BYTES = int(os.environ.get("TAK_QUEUE_MAX_BYTES", str(64 * 1024 * 1024)))   # a count alone is not a memory bound: drawings run to hundreds of KB
+# Characters XML 1.0 forbids (and lone surrogates, which UTF-8 cannot encode): a track string from any source may carry them, and one such
+# event must not fail the encode below, which used to close the socket and leave TAK without data for every user.
+_XML_FORBIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _enable_keepalive(sock: socket.socket) -> None:
@@ -169,7 +173,7 @@ class TcpSender:
                 with self._bytes_lock:
                     self._bytes -= len(xml)
                 try:
-                    wire = xml + b"\n" if isinstance(xml, bytes) else (xml + "\n").encode("utf-8")
+                    wire = xml + b"\n" if isinstance(xml, bytes) else (_XML_FORBIDDEN.sub("", xml) + "\n").encode("utf-8")
                     sock.sendall(wire)
                     record_out(_STATS_KEY, len(wire))
                 except Exception as exc:

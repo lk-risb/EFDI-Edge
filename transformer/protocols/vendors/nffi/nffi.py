@@ -98,7 +98,6 @@ def _echelon(unit_symbol) -> str | None:
 # were never checked against a real schema and would not have matched real
 # NFFI traffic. This parser now targets the real 1.4 element structure,
 # with a namespace-less fallback for transports that strip it.
-_NFFI_NS = "urn:nato:fft:protocols:nffi14"
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +186,8 @@ def _parse_track(track_elem) -> dict | None:
         unit_symbol = _child_text(identification, "unitSymbol")
         unit_short_name = _child_text(identification, "unitShortName")
 
-    uid_parts = [p for p in (system, subsystem, transponder_id) if p]
+    # Without a transponder id the system is the same for all its units: the unit's name tells them apart
+    uid_parts = [p for p in (system, subsystem, transponder_id or unit_short_name) if p]
     stable_id = "-".join(uid_parts) if uid_parts else (unit_short_name or "unknown")
 
     track = {
@@ -377,7 +377,7 @@ def decode(data: bytes, origin: str = "", parse=None, domain=None) -> list[tuple
 
 encode = build_nffi        # the encoder of this protocol sits in the same file
 
-_ROOT_ELEMENT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S)
+_ROOT_ELEMENT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S)
 
 
 def sniff(data: bytes, key: str = "", route: dict | None = None) -> bytes | None:
