@@ -8,7 +8,7 @@
 # overrides both. Then: next version from the last v* tag (patch by default; v0.1.0 when there is none),
 # a signed tag (git tag -s), the tag verified against the allowed-signers line made from your public key, and one push of main plus the tag
 # (RELEASE_REMOTE, default origin). Where transformer/ is a submodule, its newest version signed with the same key is taken along: the checks run
-# with it, and the link moves only when they pass and you agree. It prints the allowed_signers line every gateway and edge needs once.
+# with it, and the link moves only when they pass and you agree. On GitHub it also makes the release page (needs gh, logged in). It prints the allowed_signers line every gateway and edge needs once.
 #
 # One-time setup (SSH signing):  ssh-keygen -t ed25519 -f ~/.ssh/efdi_release -C you@example
 #                                git config --global gpg.format ssh; git config --global user.signingkey ~/.ssh/efdi_release.pub
@@ -127,6 +127,14 @@ git tag -s "$next" -m "$next"
 signed . "$next" || { git tag -d "$next" >/dev/null; die "the new tag does not verify against your key; tag removed"; }
 git push "$remote" main "$next"
 echo "release: $next signed and pushed."
+
+# The release page on GitHub. A tag alone is not listed under Releases. Where a workflow makes the page, this stays out of its way.
+github="$(git config "remote.$remote.url" | sed -nE 's#^(https://|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$#\2#p')"
+github="${github%.git}"
+if [ -n "$github" ] && [ ! -f .github/workflows/release.yml ]; then
+    gh release create "$next" --repo "$github" --verify-tag --title "$next" --notes "$(git log --format='- %s' "${last:+$last..}$next")" ||
+        echo "release: no release page was made. The tag is fine. Run: gh release create $next --repo $github --verify-tag --generate-notes" >&2
+fi
 [ ! -x tools/schema-baseline.py ] || echo "next: run tools/schema-baseline.py and commit tests/fixtures/schema-baseline.json (the schema the next upgrade starts from)."
 echo "allowed_signers line (enter it once on a gateway's Fleet page, Release signers; the edge routers get it from there):"
 echo "$line"

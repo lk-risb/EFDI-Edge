@@ -113,7 +113,7 @@ run_vpn_bridge() {   # the VPN-to-VPN role: the bridge script does the rest (it 
 }
 
 handover() {   # hand over to the full installer, which needs bash
-    [ -n "$REPO" ] || die "scripts/install.sh is not next to this script: clone the repository first (git clone https://github.com/lk-risb/EFDI-Edge.git) and run scripts/edge-setup.sh from it"
+    [ -n "$REPO" ] || die "scripts/install.sh is not next to this script: clone the repository first (git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git) and run scripts/edge-setup.sh from it"
     command -v bash >/dev/null 2>&1 || die "bash is required by the Edge scripts: install it with your package manager ($pm), then run again"
     say "Handing over to scripts/install.sh"
     if [ "$DRY" = 1 ]; then say "[dry run] bash $REPO/scripts/install.sh"; exit 0; fi
@@ -219,4 +219,4 @@ say "Building $tag on this machine (a few minutes; --network host because the de
 docker build --network host -t "$tag" "$ctx"
 sh "$ctx/pod-run.sh" "$tag"
 say ""
-say "Next, inside the pod: docker exec -it efdi-edge bash   then: git clone https://github.com/lk-risb/EFDI-Edge.git && cd EFDI-Edge && scripts/edge-setup.sh"
+say "Next, inside the pod: docker exec -it efdi-edge bash   then: git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git && cd EFDI-Edge && scripts/edge-setup.sh"

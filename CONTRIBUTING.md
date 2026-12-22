@@ -5,7 +5,7 @@
 - Commit no secrets: no tokens, certificates or private keys. `compose/.env` and `compose/certs/` are git-ignored.
 - Commit no real host names, addresses or namespaces. Use `example.org`, `192.0.2.x`, `xx/org`.
 - Put a value that differs between sites in `compose/.env` and `compose/.env.example`, not in code.
-- `transformer/` and the files in the gateway's `tools/shared-files.txt` must stay identical in the sibling repositories.
+- `transformer/` is a git submodule ([transformer](https://github.com/lk-risb/transformer)): change it in that repository. The files in the gateway's `tools/shared-files.txt` must stay identical in the sibling repositories.
 - Update the English and Lithuanian docs with the code.
 
 ## Checks
