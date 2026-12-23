@@ -118,25 +118,9 @@ echo hello | nc -u -w1 <router LAN address> 50000
 
 ## Buffering a cut link
 
-Two layers, both for data the gateway missed.
-
 | Setting | Default | Meaning |
 |---|---|---|
 | `EDGE_BUFFER_SAMPLES` | 5000 (0 = off) | last N samples per topic in RAM. Covers N divided by datagrams per second. Lost at restart |
 | `EDGE_BUFFER_MAX_DATAGRAM` | 4096 | larger samples are sent, not kept |
-| `EDGE_SPOOL_MB` | 256 (0 = off) | disk spool size |
-| `EDGE_SPOOL_HOURS` | 72 | disk spool age |
-| `EDGE_SPOOL_DIR` | `<POD_STATE_DIR>/spool` | disk spool place |
 
-The gateway recovers the RAM buffer unless its `EFDI_RECOVER_RAW=0`.
-
-The disk spool is written only while the gateway link is down. Oldest data is dropped first. The gateway pulls it after the link returns and acknowledges after it stored it. It goes to the gateway's history only, never to TAK or SitaWare.
-
-The spool never keeps a radar position:
-
-- Translated track views (`.../tracks/v1`) are kept; polar and site fields are refused.
-- Raw ASTERIX is kept only for categories 21, 48, 62 and 129. It is not kept while the router spools translated tracks.
-- CoT, NVG and JSON are kept only without site or polar words.
-- Everything else is counted as `withheld`.
-
-About 1.3 GB holds 72 h at 50 datagrams per second of 100 bytes. Flash wears with writes; set the size accordingly.
+The gateway recovers the buffer unless its `EFDI_RECOVER_RAW=0`. What the buffer cannot hold is lost: the router keeps no data on disk.

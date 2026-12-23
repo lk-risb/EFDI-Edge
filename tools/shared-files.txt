@@ -6,7 +6,6 @@
 compose/bridges/vendors/asterix/asterix_bridge.py
 compose/control/http_json.py
 compose/control/supervisor.py
-compose/protocols/vendors/random/spool_wire.py
 compose/protocols/vendors/random/edge_commands.py
 tests/test_edge_commands.py
 scripts/_deps.sh

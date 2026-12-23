@@ -74,7 +74,7 @@ Answers go to `<root>/ctl/status`. The gateway sends with `POST /api/edge-contro
 | `os_update` | `update.sh --os-only`; result is in `status` |
 | `self_destruct` | wipe, see below |
 
-`config` writes a `.bak-edge-control` copy. `EDGE_CONTROL_ROOT` and `EDGE_CONTROL_SIGNERS` are always refused. `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`, `EDGE_SPOOL_MB` and `EDGE_SPOOL_HOURS` have range checks. One bad value refuses the whole command. Restart the affected service afterwards.
+`config` writes a `.bak-edge-control` copy. `EDGE_CONTROL_ROOT` and `EDGE_CONTROL_SIGNERS` are always refused. `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES` and `EDGE_BUFFER_SAMPLES` have range checks. One bad value refuses the whole command. Restart the affected service afterwards.
 
 Anyone who controls a `gateway<N>` certificate from your CA can command every router. Protect the provisioner password. When a gateway gets a new CA or name, update the routers before the gateway.
 

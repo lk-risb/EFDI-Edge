@@ -74,9 +74,8 @@ if [ -d "$state" ]; then
         case "${entry##*/}" in
             stats|region-geometry|peers|video-klv) continue ;;                                        # written by services
             dangausakis-zones.json*|neptun-published.json*|war-status.json*|ntfy-status.json*|tak-*.json*) continue ;;
-            history-db|zenoh-admin|zenoh-admin-data) hidden "$entry"; continue ;;
+            zenoh-admin|zenoh-admin-data) hidden "$entry"; continue ;;
             pki) [ "$service" = ntfy-alerts ] || { hidden "$entry"; continue; } ;;                    # it reads the signer's end date
-            spool) [ "$service" != edge-udp-ingress ] || continue ;;                                 # what an edge router keeps while its link is down
             zenoh) [ "$service" != sitaware-nvg-bridge ] || continue ;;                               # it keeps its list of drawn items there
         esac
         mount --bind "$entry" "$entry"; mount -o remount,bind,ro "$entry"
@@ -88,7 +87,6 @@ fi
 for dir in "${BUNDLE_DIR:-}" "${EFDI_CERT_DIR:+${EFDI_CERT_DIR%/*}}" "$state/certs"; do
     [ -z "$dir" ] || hidden "$dir/ca"
 done
-[ "$service" != edge-udp-ingress ] || [ ! -d "${EDGE_SPOOL_DIR:-}" ] || writable "$EDGE_SPOOL_DIR"
 [ "$service" != mediamtx ] || writable "$root/compose/bridges/vendors/mediamtx/recordings"
 
 for name in $(compgen -e); do

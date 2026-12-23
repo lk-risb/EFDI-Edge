@@ -107,8 +107,6 @@ CONFIGURABLE = {
     "EDGE_TRANSLATE": ("flag", 0, 1, "edge-translate"),
     "EDGE_TRANSLATE_CATEGORIES": ("categories", 1, 255, "edge-translate"),
     "EDGE_BUFFER_SAMPLES": ("int", 0, 100000, "edge-udp-ingress"),
-    "EDGE_SPOOL_MB": ("int", 0, 100000, "edge-udp-ingress"),
-    "EDGE_SPOOL_HOURS": ("int", 1, 720, "edge-udp-ingress"),
 }
 
 
