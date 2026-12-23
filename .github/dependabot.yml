@@ -4,6 +4,9 @@ updates:
   - package-ecosystem: pip
     directory: /compose
     schedule: { interval: weekly, day: monday }
+    # The Zenoh client is moved in the gateway, the edge and the transformer together, after a test on real routers.
+    ignore:
+      - dependency-name: eclipse-zenoh
     groups:
       python-runtime:
         patterns: ["*"]

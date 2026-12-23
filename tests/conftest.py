@@ -20,6 +20,10 @@ for _sub in ("layers/vendors/tak", "layers/vendors/sitaware", "protocols/vendors
              "protocols/vendors/sitaware", "protocols/vendors/nffi", "protocols/vendors/sapient", "protocols/vendors/stanag", "protocols/vendors/aartos"):
     if str(ROOT / "transformer" / _sub) not in sys.path:
         sys.path.append(str(ROOT / "transformer" / _sub))
+# So that every test file also passes when it runs alone.
+for _sub in ("compose", "compose/control", "compose/generated"):
+    if str(ROOT / _sub) not in sys.path:
+        sys.path.append(str(ROOT / _sub))
 
 
 def pytest_configure(config):

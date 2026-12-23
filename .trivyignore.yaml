@@ -7,3 +7,10 @@ misconfigurations:
       - "docker/vpn-bridge/Dockerfile"
     statement: strongSwan's charon needs root and NET_ADMIN in the container's own network namespace (a private bridge, no host mounts but its config); it cannot run unprivileged. Doc 07.
     expired_at: 2027-01-10
+
+secrets:
+  - id: private-key
+    paths:
+      - "compose/zenoh-router/patches/upstream-2910-tls-stream-mutex-1.10.2.patch"
+    statement: The test key of the Zenoh project itself, part of an upstream test in the patch; nothing uses it.
+    expired_at: 2027-06-30
