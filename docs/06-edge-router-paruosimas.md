@@ -53,7 +53,7 @@ Kiekvieną router'į dėkite tik į `EDGE`. Ištrinkite numatytąją „All to A
 
 ## Pasirašytos komandos (`edge-control`)
 
-Router'is vykdo komandą temoje `<root>/ctl/cmd` tik jei:
+Router'is vykdo komandą eilėje `<root>/ctl/cmd` tik jei:
 
 - ją pasirašė sertifikatas, kurio grandinė veda į `efdi-ca-root.pem`;
 - pasirašytojas yra `EDGE_CONTROL_SIGNERS` (numatyta `EFDI_PARENT_NAMESPACE`, kitaip `gateway1`), gateway'ų sąraše arba vadinasi `gateway<N>`;
@@ -74,7 +74,7 @@ Atsakymai siunčiami į `<root>/ctl/status`. Gateway'as siunčia per `POST /api/
 | `os_update` | `update.sh --os-only`; rezultatas `status` |
 | `self_destruct` | ištrynimas, žr. žemiau |
 
-`config` palieka `.bak-edge-control` kopiją. `EDGE_CONTROL_ROOT` ir `EDGE_CONTROL_SIGNERS` visada atmetami. `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`, `EDGE_SPOOL_MB` ir `EDGE_SPOOL_HOURS` turi ribų tikrinimą. Viena bloga reikšmė atmeta visą komandą. Po to perkraukite paveiktą paslaugą.
+`config` palieka `.bak-edge-control` kopiją. `EDGE_CONTROL_ROOT` ir `EDGE_CONTROL_SIGNERS` visada atmetami. `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES` ir `EDGE_BUFFER_SAMPLES` turi ribų tikrinimą. Viena bloga reikšmė atmeta visą komandą. Po to perkraukite paveiktą paslaugą.
 
 Kas valdo jūsų CA išduotą `gateway<N>` sertifikatą, gali komanduoti visiems router'iams. Saugokite provisioner slaptažodį. Kai gateway'as gauna naują CA ar vardą, pirma atnaujinkite router'ius.
 

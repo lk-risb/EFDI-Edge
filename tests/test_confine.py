@@ -38,7 +38,7 @@ out = {"pid": os.getpid(), "argv": sys.argv[1:], "keys": [n for _, _, names in o
        "compose": sorted(os.listdir("compose")), "secrets": sorted(k for k in os.environ if k in ("NETBIRD_SETUP_KEY", "BACKUP_PASSPHRASE_FILE")),
        "outside": can_list("/proc/%s/root/run" % os.environ["OUTSIDE_PID"]) or can_list("/proc/%s/root/etc" % os.environ["OUTSIDE_PID"])}
 for path in ("scripts/start.sh", "compose/.env", "compose/control/agent.py", state + "/.pids/x.pid", state + "/launcher-state.env", state + "/zenoh/config.json5",
-             state + "/update-history.jsonl", state + "/stats/a.json", state + "/integrations/radar/sites.json", state + "/spool/spool.db"):
+             state + "/update-history.jsonl", state + "/stats/a.json", state + "/integrations/radar/sites.json"):
     try_to_write(path)
 s = socket.socket(socket.AF_UNIX)
 try:
@@ -80,19 +80,13 @@ KEPT = ["compose/state/integrations/radar/sites.json", "compose/state/stats/a.js
 
 
 @needs_namespaces
-@pytest.mark.parametrize("name,keeps", [("edge-udp-ingress", [*KEPT[:1], "compose/state/spool/spool.db", *KEPT[1:]]), ("edge-translate-cat48", KEPT), ("presence", KEPT)])
-def test_a_taken_over_service_reaches_neither_docker_nor_keys_nor_the_program(tree, name, keeps):
-    (tree / "compose/state/spool").mkdir()
+@pytest.mark.parametrize("name", ["edge-udp-ingress", "edge-translate-cat48", "presence"])
+def test_a_taken_over_service_reaches_neither_docker_nor_keys_nor_the_program(tree, name):
     seen, pid, changed = run(tree, name)
     assert seen["docker"] is False and seen["keys"] == [] and seen["secrets"] == [] and seen["outside"] is False
     assert seen["compose"] == ["bridges", "control", "state"]
-    assert changed == keeps                                                      # only what services keep; the spool belongs to the UDP input alone
+    assert changed == KEPT                                                       # only what services keep
     assert seen["pid"] == pid and seen["argv"] == ["--port", "1"]                # pid files and stop.sh rely on this
-
-
-@needs_namespaces
-def test_the_udp_input_may_make_its_spool_on_a_new_router(tree):
-    assert "compose/state/spool/spool.db" in run(tree, "edge-udp-ingress")[2]
 
 
 UNCONFINED = r"supervisor\.py|renew-step-identities\.sh"

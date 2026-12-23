@@ -97,14 +97,14 @@ Antra komanda tik parodo firewall'o taisykles; `--execute` jas pritaiko, `--remo
 
 ## UDP dump port'as
 
-`edge-udp-ingress` kiekvieną datagramą nepakeistą publikuoja RawEnvelope (baitai, siuntėjas, laikas, eilės numeris) temoje `<prefix>/<vardas>/raw/udp/ingress`. Dekoduoja gateway'as.
+`edge-udp-ingress` kiekvieną datagramą nepakeistą publikuoja RawEnvelope (baitai, siuntėjas, laikas, eilės numeris) eilėje `<prefix>/<vardas>/raw/udp/ingress`. Dekoduoja gateway'as.
 
 | Nustatymas `compose/.env` | Numatyta | Reikšmė |
 |---|---|---|
 | `UDP_INGRESS_PORT` | 50000 | port'as |
 | `UDP_INGRESS_BIND` | LAN adresas (paklausia installer'is) | klausymo adresas; port'as nematomas iš WAN ir mesh |
 | `UDP_INGRESS_ALLOW_SOURCE` | LAN tinklas (paklausia) | leidžiami siuntėjai, per kablelį. Tuščias: paslauga nestartuoja, nebent `UDP_INGRESS_ALLOW_ANY=1` |
-| `UDP_INGRESS_DISPATCH` | installer'is įrašo `asterix,cot,nvg` | protokolai, publikuojami ir į savo temą |
+| `UDP_INGRESS_DISPATCH` | installer'is įrašo `asterix,cot,nvg` | protokolai, publikuojami ir į savo eilę |
 | `ASTERIX_CATEGORIES` | visos | kategorijos į `raw/asterix/cat<N>` |
 | `UDP_INGRESS_MULTICAST_GROUP`, `UDP_INGRESS_MULTICAST_INTERFACE` | išjungta | multicast |
 
@@ -118,25 +118,9 @@ echo hello | nc -u -w1 <router LAN adresas> 50000
 
 ## Buferiai nutrūkus ryšiui
 
-Du sluoksniai duomenims, kurių gateway'as negavo.
-
 | Nustatymas | Numatyta | Reikšmė |
 |---|---|---|
-| `EDGE_BUFFER_SAMPLES` | 5000 (0 = išjungta) | paskutiniai N sample'ų temai RAM'e. Padengia N, padalytą iš datagramų per sekundę. Dingsta po restart |
+| `EDGE_BUFFER_SAMPLES` | 5000 (0 = išjungta) | paskutiniai N sample'ų eilei RAM'e. Padengia N, padalytą iš datagramų per sekundę. Dingsta po restart |
 | `EDGE_BUFFER_MAX_DATAGRAM` | 4096 | didesni sample'ai išsiunčiami, bet nesaugomi |
-| `EDGE_SPOOL_MB` | 256 (0 = išjungta) | disko spool dydis |
-| `EDGE_SPOOL_HOURS` | 72 | disko spool amžius |
-| `EDGE_SPOOL_DIR` | `<POD_STATE_DIR>/spool` | disko spool vieta |
 
-RAM buferį gateway'as atkuria, nebent jo `EFDI_RECOVER_RAW=0`.
-
-Disko spool rašomas tik kol gateway'o ryšys nutrūkęs. Seniausi duomenys metami pirmi. Gateway'as juos parsisiunčia ryšiui grįžus ir patvirtina tik įrašęs. Jie patenka tik į gateway'o istoriją, niekada į TAK ar SitaWare.
-
-Spool niekada nesaugo radaro pozicijos:
-
-- Išversti track'ų vaizdai (`.../tracks/v1`) saugomi; poliariniai ir pozicijos laukai atmetami.
-- Raw ASTERIX saugomas tik kategorijoms 21, 48, 62 ir 129. Kai router'is kaupia išverstus track'us, raw nesaugomas.
-- CoT, NVG ir JSON saugomi tik be radaro vietos ar poliarinių žodžių.
-- Visa kita skaičiuojama kaip `withheld`.
-
-Apie 1,3 GB užtenka 72 h esant 50 datagramų per sekundę po 100 baitų. Flash'as dėvisi nuo rašymo; dydį parinkite atitinkamai.
+Buferį gateway'as atkuria, nebent jo `EFDI_RECOVER_RAW=0`. Kas netelpa į buferį, prarandama: router'is duomenų diske nesaugo.
