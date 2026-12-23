@@ -25,7 +25,7 @@ def router(tmp_path, monkeypatch):
     monkeypatch.setattr(services, "PID_DIR", tmp_path)
     monkeypatch.setattr(services, "_blocked", lambda: set())
     monkeypatch.setattr(services, "_run_script", lambda script, args: asked.append(args) or {"ok": True, "output": ""})
-    monkeypatch.setattr(supervisor, "_wait_running", lambda name, timeout_s=0: True)
+    monkeypatch.setattr(supervisor, "_wait_running", lambda name: True)
 
     class Router:
         started = asked
@@ -40,6 +40,8 @@ def router(tmp_path, monkeypatch):
         def alive(name, script):
             process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", f"/edge/{script}"])
             processes.append(process)
+            while script.encode() not in Path(f"/proc/{process.pid}/cmdline").read_bytes():      # the kernel fills it in a moment after the start
+                pass
             (tmp_path / f"{name}.pid").write_text(f"{process.pid}\n")
 
     yield Router

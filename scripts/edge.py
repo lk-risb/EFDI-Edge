@@ -2,16 +2,19 @@
 """An edge router on Windows, macOS or any Linux: no Docker, no shell. Python 3.11 or newer and git.
 
   python scripts/edge.py install      the packages, then the questions, then what to do for the start with the machine
+  python scripts/edge.py install --join <file>     the same with the join file of a T2: it asks only for the data ports
   python scripts/edge.py configure    only the questions again (ports, name, where the data goes)
   <Python of compose/venv> scripts/edge.py run      run it here; Ctrl-C stops it (install prints the whole command)
   python scripts/edge.py routes       what the translator reads with the settings in the environment (for scripts/start.sh)
 
 It takes data from sensors on the network (UDP) and from programs on this machine, translates it, and keeps it on a Zenoh router that only this machine
-reaches. With the address of another Zenoh router and a certificate it sends everything on. On Debian, scripts/install.sh does the same and more: there a
-gateway can manage the router.
+reaches. With the address of another Zenoh router and a certificate it sends everything on. A gateway or a T2 above can then send it signed commands:
+status, logs, config, restart and update (compose/control/edge_control.py). On Debian, scripts/install.sh does the same and more.
 Answers without questions: EFDI_INSTALL_UNATTENDED=1 and variables with the names of the settings (compose/.env.example).
 """
+import base64
 import getpass
+import hashlib
 import importlib.util
 import json
 import os
@@ -20,6 +23,7 @@ import re
 import runpy
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -32,6 +36,10 @@ SETTINGS = Path(os.environ.get("EDGE_ENV_FILE") or COMPOSE / ".env")
 VENV = COMPOSE / "venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 UNATTENDED = os.environ.get("EFDI_INSTALL_UNATTENDED") == "1"
 RESTART_S, RENEW_CHECK_S, LOG_MAX = 3, 900, 20_000_000
+TRUST_FILE = "command-signers.json"
+REPLY_S, SETTLE_S, EXIT_UPDATE = 2, 8, 75
+sys.path.insert(0, str(COMPOSE / "control"))
+import edge_release  # noqa: E402 - loaded once: the process that decides about an update keeps the code from before it
 
 
 def stop(reason: str) -> None:
@@ -126,15 +134,24 @@ def own_address() -> str:
             return ""
 
 
+def certificate_fits(name: str, folder: Path) -> bool | None:
+    """None when the three files are not all there, else whether they fit together and are valid now (the reason is printed)."""
+    files = [str(folder / "efdi-ca-root.pem"), str(folder / f"{name}-cert.pem"), str(folder / f"{name}-key.pem")]
+    if not all(Path(file).is_file() for file in files):
+        return None
+    code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import step_ca\n"
+            "try: step_ca.check(*map(Path, sys.argv[2:5]), sys.argv[5])\nexcept ValueError as exc: sys.exit(str(exc))")
+    python = str(VENV) if VENV.is_file() else sys.executable
+    return not subprocess.run([python, "-c", code, str(ROOT / "scripts"), *files, name]).returncode
+
+
 def certificate(name: str, folder: Path, url: str) -> None:
     """The one that is there, or a new one from the CA."""
     tool = ROOT / "scripts" / "step_ca.py"
-    files = [str(folder / "efdi-ca-root.pem"), str(folder / f"{name}-cert.pem"), str(folder / f"{name}-key.pem")]
     python = str(VENV) if VENV.is_file() else sys.executable
-    if all(Path(file).is_file() for file in files):
-        code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import step_ca\n"
-                "try: step_ca.check(*map(Path, sys.argv[2:5]), sys.argv[5])\nexcept ValueError as exc: sys.exit(str(exc))")
-        if subprocess.run([python, "-c", code, str(tool.parent), *files, name]).returncode:
+    fits = certificate_fits(name, folder)
+    if fits is not None:
+        if not fits:
             stop(f"The certificate in {folder} cannot be used.")
         return
     if not url:
@@ -144,18 +161,132 @@ def certificate(name: str, folder: Path, url: str) -> None:
         raise SystemExit(2)
 
 
-def configure() -> None:
+# ── joining a T2 ─────────────────────────────────────────────────────────────
+
+def der_of(pem: str) -> bytes:
+    if pem.count("BEGIN CERTIFICATE") != 1:
+        raise ValueError("not one certificate")
+    return ssl.PEM_cert_to_DER_cert(pem.strip())
+
+
+def read_join(path: Path) -> dict:
+    """The join file of a T2, checked before anything is changed. Each refusal is one sentence."""
+    damaged = f"{path} is damaged or not a join file: ask the T2 for a new one."
+    try:
+        join = json.loads(path.read_bytes().decode("utf-8-sig"))
+        version = join["version"]
+    except OSError as exc:
+        stop(f"{path} cannot be read ({exc.strerror}).")
+    except (ValueError, KeyError, TypeError):
+        stop(damaged)
+    if version != 1:
+        stop(f"{path} has version {version!r}, which this program does not know: update this router or ask the T2 for a new file.")
+    foreign = f"{path} is not for this router: "
+    address = r"[^\s\"\\]+"
+    try:
+        name, org = join["name"], join["org"]
+        inter = re.fullmatch(re.escape(org) + r"/(inter[0-9]+)/" + re.escape(name), join["root"])
+        if not (inter and re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", org) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name)
+                and join["endpoints"] and all(re.fullmatch(rf"(tls|quic)/{address}:[0-9]{{1,5}}", e) for e in join["endpoints"])
+                and re.fullmatch(rf"https://{address}", join["ca_url"]) and re.fullmatch(r"[0-9a-fA-F:]{64,95}", join["ca_fingerprint"])
+                and isinstance(join["allowed_signers"], str) and isinstance(join.get("token", ""), str)):
+            stop(damaged)
+        t2 = [s for s in join["signers"] if set(s) == {"ca", "names"}]
+        gateway = [s for s in join["signers"] if set(s) == {"ca", "pattern"}]
+        if len(join["signers"]) != 2 or len(t2) != 1 or len(gateway) != 1 or t2[0]["names"] != [inter[1]] or gateway[0]["pattern"] != "gateway[0-9]+":
+            stop(foreign + "it does not name exactly its own T2 and the gateways as the ones that may command it.")
+        mine, theirs = der_of(t2[0]["ca"]), der_of(gateway[0]["ca"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        stop(damaged)
+    if mine == theirs or hashlib.sha256(mine).hexdigest() != join["ca_fingerprint"].lower().replace(":", ""):
+        stop(foreign + "the certificate authorities in it do not fit each other.")
+    try:      # the token is a JWT: what it says about itself is enough to say early why the CA would refuse it
+        part = join.get("token", "").split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        subject, expires = claims.get("sub", name), float(claims.get("exp", 1e12))
+    except (IndexError, ValueError, TypeError, AttributeError):
+        subject, expires = name, 1e12
+    if subject != name:
+        stop(foreign + "its one-time token is for another name.")
+    if expires < time.time():
+        stop(f"{path} is too old: its one-time token has expired, ask the T2 for a new one.")
+    return {**join, "file": path, "t2_ca": t2[0]["ca"], "gateway_ca": gateway[0]["ca"], "t2_names": t2[0]["names"]}
+
+
+def join_certificate(join: dict, folder: Path) -> None:
+    """With the token a new certificate, and the token leaves the file. Without it (run again) the certificate that is there."""
+    name, token = join["name"], join.get("token")
+    if token:
+        python = str(VENV) if VENV.is_file() else sys.executable
+        done = subprocess.run([python, str(ROOT / "scripts" / "step_ca.py"), join["ca_url"], join["ca_fingerprint"], name, str(folder)],
+                              env={**os.environ, "EFDI_STEP_TOKEN": token})
+        if done.returncode:
+            raise SystemExit(2)
+        kept = {k: v for k, v in json.loads(join["file"].read_bytes().decode("utf-8-sig")).items() if k != "token"}
+        edge_release.put_file(str(join["file"]), json.dumps(kept), mode=0o600)
+        return
+    if not certificate_fits(name, folder) or der_of((folder / "efdi-ca-root.pem").read_text()) != der_of(join["t2_ca"]):
+        stop(f"{join['file']} was already used and its certificate is not here: ask the T2 for a new one.")
+
+
+def keep_signers(join: dict, state: Path) -> None:
+    """Who may command this router, each with its own CA, and who may sign a release."""
+    for file, text in (("command-ca-t2.pem", join["t2_ca"]), ("command-ca-gateway.pem", join["gateway_ca"]), ("allowed_signers", join["allowed_signers"])):
+        (state / file).write_text(text, encoding="utf-8", newline="\n")
+    edge_release.put_file(str(state / TRUST_FILE), json.dumps({"signers": [{"ca": "command-ca-t2.pem", "names": join["t2_names"]},
+                                                                           {"ca": "command-ca-gateway.pem", "gateway": True}]}))
+
+
+def add_rules(router: str, rules: list[dict], subject: str, ids: list[str] | None = None) -> str:
+    """Rules into the template's list, and into the policy of `subject`: in front of what it has, or instead of it (`ids`)."""
+    router, added = re.subn(r"\n    rules: \[\n", lambda m: m[0] + "".join(f"      {json.dumps(r)},\n" for r in rules), router, count=1)
+    router, changed = re.subn(rf'\{{ rules: (\[[^\]]*\]), subjects: \["{subject}"\] \}}',
+                              lambda m: f'{{ rules: {json.dumps(ids if ids is not None else [r["id"] for r in rules] + json.loads(m[1]))}, subjects: ["{subject}"] }}', router)
+    if (added, changed) != (1, 1):
+        stop("examples/zenoh-router.json5.tmpl no longer has the access lists this program changes.")
+    return router
+
+
+def local_interest(router: str) -> str:
+    """A publisher on this machine sends nothing until it has heard that someone asks, also when what is asked above is more than this router's own root.
+    This router package keeps that from programs here unless a rule lets it through; for them only."""
+    return add_rules(router, [{"id": "local-interest", "messages": ["declare_subscriber"], "flows": ["egress"], "permission": "allow", "key_exprs": ["**"]}], "local-tcp")
+
+
+def send_only(router: str, root: str) -> str:
+    """A router in a stack: only its own keys go up, and the one thing that comes down is its command key. Allow rules only: the router package
+    on these systems refuses a deny rule only for a key wholly inside it."""
+    own = [f"{root}/**", f"{root}/**/@adv/**"]
+    rules = [{"id": "own-up", "messages": ["put", "delete", "reply", "declare_queryable", "liveliness_token"], "flows": ["egress"], "permission": "allow", "key_exprs": own},
+             {"id": "asked-from-above", "messages": ["query", "liveliness_query"], "flows": ["ingress"], "permission": "allow", "key_exprs": own},
+             {"id": "commands-asked", "messages": ["declare_subscriber"], "flows": ["egress"], "permission": "allow", "key_exprs": [f"{root}/ctl/cmd"]},
+             {"id": "commands-down", "messages": ["put"], "flows": ["ingress"], "permission": "allow", "key_exprs": [f"{root}/ctl/cmd"]}]
+    return add_rules(router, rules, "mtls-peer", [r["id"] for r in rules] + ["pod-admin-introspect", "wide-interest"])
+
+
+# ── the questions ────────────────────────────────────────────────────────────
+
+def configure(join: dict | None = None) -> None:
     old = settings()
 
     def had(key, default=""):
         return old.get(key) or default
-    mode = ask_mode(had("EDGE_MODE", "standalone"))
-    name = ask("PARTNER_NAMESPACE", "Name of this router (small letters, ends in -edge)", had("PARTNER_NAMESPACE"))
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name):
-        stop("The name must end in -edge and hold only letters, digits, . _ -")
-    prefix = ask("NAMESPACE_PREFIX", "First part of the topics (for example xx/org)", had("NAMESPACE_PREFIX", "EFDI")).strip("/")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", prefix):
-        stop("The first part of the topics may hold only letters, digits, . _ - and /")
+    state = Path(os.environ.get("POD_STATE_DIR") or had("POD_STATE_DIR", str(COMPOSE / "state"))).resolve()
+    folder = Path(os.environ.get("EFDI_CERT_DIR") or had("EFDI_CERT_DIR", str(state / "certs" / "efdi"))).resolve()
+    state.mkdir(parents=True, exist_ok=True)
+    if join:
+        mode, name, prefix = "t2", join["name"], join["root"].rsplit("/", 1)[0]
+        join_certificate(join, folder)
+    else:
+        mode = ask_mode(had("EDGE_MODE", "standalone"))
+        if mode == "gateway" and (state / TRUST_FILE).exists():
+            stop(f"This router joined a T2 and trusts its CA: to connect it to a gateway directly, remove {state / TRUST_FILE} and {folder} first.")
+        name = ask("PARTNER_NAMESPACE", "Name of this router (small letters, ends in -edge)", had("PARTNER_NAMESPACE"))
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name):
+            stop("The name must end in -edge and hold only letters, digits, . _ -")
+        prefix = ask("NAMESPACE_PREFIX", "First part of the topics (for example xx/org)", had("NAMESPACE_PREFIX", "EFDI")).strip("/")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", prefix):
+            stop("The first part of the topics may hold only letters, digits, . _ - and /")
     ours = had("UDP_INGRESS_PORT") + "," + had("EDGE_LOCAL_PORTS")
     network = ask_ports("network", "UDP_INGRESS_PORT", "UDP port(s) the sensors on the network send to, comma-separated, 1024 or higher (none: no such sensors)",
                         had("UDP_INGRESS_PORT", "50000"), ours)
@@ -169,13 +300,11 @@ def configure() -> None:
     if network != "none":
         bind = ask("UDP_INGRESS_BIND", "This machine's address on the sensor network", had("UDP_INGRESS_BIND", own_address()))
         allow = ask("UDP_INGRESS_ALLOW_SOURCE", "Sensor network allowed to send (for example 10.0.0.0/29)", had("UDP_INGRESS_ALLOW_SOURCE"))
-    onward = ask("ZENOH_FABRIC_ENDPOINT", {"gateway": "Zenoh address of the gateway (for example tls/gateway1.example.org:7447)", "t2": "Zenoh address of the T2 (for example tls/t2.example.org:7447)",
+    onward = " ".join(join["endpoints"]) if join else ask("ZENOH_FABRIC_ENDPOINT", {"gateway": "Zenoh address of the gateway (for example tls/gateway1.example.org:7447)", "t2": "Zenoh address of the T2 (for example tls/t2.example.org:7447)",
                  "standalone": "Another Zenoh router to send the data to (for example tls/router.example.org:7447; empty: keep it here)"}[mode], had("ZENOH_FABRIC_ENDPOINT"), needed=mode != "standalone")
-    state = Path(os.environ.get("POD_STATE_DIR") or had("POD_STATE_DIR", str(COMPOSE / "state"))).resolve()
-    folder = Path(os.environ.get("EFDI_CERT_DIR") or had("EFDI_CERT_DIR", str(state / "certs" / "efdi"))).resolve()
-    ca = ""
-    if onward:
-        if not re.fullmatch(r"(tls|quic)/[^\s\"\\]+:[0-9]{1,5}", onward):
+    ca = join["ca_url"] if join else ""
+    if onward and not join:
+        if not all(re.fullmatch(r"(tls|quic)/[^\s\"\\]+:[0-9]{1,5}", one) for one in onward.split()):
             stop("Data leaves this machine only encrypted: write tls/<address>:<port>.")
         ca = os.environ.get("EFDI_STEP_CA_URL") or had("EFDI_STEP_CA_URL")
         if not UNATTENDED:
@@ -186,24 +315,31 @@ def configure() -> None:
     chosen = {"EDGE_MODE": mode, "PARTNER_NAMESPACE": name, "NAMESPACE_PREFIX": prefix, "DATA_NAMESPACE_PREFIX": prefix, "POD_STATE_DIR": str(state),
               "EFDI_CERT_DIR": str(folder), "ZENOH_FABRIC_ENDPOINT": onward, "ZENOH_LOCAL_TCP_PORT": port, "ZENOH_LOCAL_ENDPOINT": f"tcp/127.0.0.1:{port}",
               "EFDI_STEP_CA_URL": ca, "UDP_INGRESS_PORT": network, "UDP_INGRESS_BIND": bind, "UDP_INGRESS_ALLOW_SOURCE": allow, "EDGE_LOCAL_PORTS": inside,
-              "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_REQUIRE_ENROLLED": "0"}      # no command is taken here: do not wait for one
+              "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_REQUIRE_ENROLLED": "0"}      # data does not wait for a first command
     if mode == "standalone":
         del chosen["EDGE_REQUIRE_ENROLLED"]
     cert, key, authority = ((folder / file).as_posix() for file in (f"{name}-cert.pem", f"{name}-key.pem", "efdi-ca-root.pem"))
-    values = {"ZENOH_CONNECT_ENDPOINTS": json.dumps([onward] if onward else []), "ZENOH_LOCAL_TCP_PORT": port, "DATA_TOPIC_ROOT": root, "INBOUND_NAMESPACE": root,
+    values = {"ZENOH_CONNECT_ENDPOINTS": json.dumps(onward.split()), "ZENOH_LOCAL_TCP_PORT": port, "DATA_TOPIC_ROOT": root, "INBOUND_NAMESPACE": root,
               "PARTNER_NAMESPACE": name, "NAMESPACE_PREFIX": prefix, "ZENOH_PLUGINS_LOADING_ENABLED": "false", "LISTEN_CERT_PEM": cert, "LISTEN_KEY_PEM": key,
               "CONNECT_CERT_PEM": cert, "CONNECT_KEY_PEM": key, "CA_ROOTS_PEM": authority, "STANDALONE_RULE": ', "no-data-from-above"'}
     router = (ROOT / "examples" / "zenoh-router.json5.tmpl").read_text(encoding="utf-8").replace('"tls/0.0.0.0:${ZENOH_LISTEN_PORT}", ', "")      # nobody dials in
     router = re.sub(r"\$\{([A-Z_]+)\}", lambda m: values.get(m[1], ""), router)
+    router = local_interest(router)
+    if mode != "standalone":
+        router = send_only(router, root)
     (state / "zenoh").mkdir(parents=True, exist_ok=True)
     (state / "zenoh" / "config.json5").write_text(router, encoding="utf-8")
     kept = [f"{key}={value}" for key, value in old.items() if key not in chosen and key != "EDGE_REQUIRE_ENROLLED"]
     fresh = SETTINGS.with_name(SETTINGS.name + ".new")
     fresh.write_text("\n".join(["# Written by scripts/edge.py; the settings are explained in .env.example", *(f"{k}={v}" for k, v in chosen.items()), *kept]) + "\n", encoding="utf-8")
     os.replace(fresh, SETTINGS)
+    if join:
+        keep_signers(join, state)
     print(f"Written: {SETTINGS}\nThe data is at tcp/127.0.0.1:{port}, topics {root}/**" + (f", and goes on to {onward}" if onward else ""))
-    if mode != "standalone":
-        print("The gateway cannot manage a router of this kind yet: change its settings and update it here.")
+    if mode == "t2" and not (state / TRUST_FILE).exists():
+        print("It takes no commands: for that, run `python scripts/edge.py install --join <join file of the T2>`.")
+    elif mode != "standalone":
+        print(f"Signed commands of {'the gateway' if mode == 'gateway' else 'the T2 and the gateway'} are done here: status, logs, config, restart, update.")
     if network != "none" and sys.platform == "win32":
         print("Windows blocks the sensors until an administrator allows them:\n"
               f'  netsh advfirewall firewall add rule name="EFDI-Edge" dir=in action=allow protocol=UDP localport={network} remoteip={allow}')
@@ -276,24 +412,151 @@ def part(name: str, program: str, arguments: list[str]) -> None:
     runpy.run_path(program, run_name="__main__")
 
 
-def run() -> None:
+def check() -> Path:
+    """The state folder of a router that can be started here; ends with the reason when there is none."""
     found = settings()
     if found.get("EDGE_MODE") != "standalone" and found.get("EDGE_REQUIRE_ENROLLED") != "0":      # none, or one of scripts/install.sh
         stop(f"{SETTINGS} holds no router of this kind: run `python scripts/edge.py install` first.")
     if not importlib.util.find_spec("zenoh"):
         stop(f"This Python has no packages for the router. Run: {VENV} {Path(__file__).resolve()} run")
-    state = Path(found["POD_STATE_DIR"])
-    logs = state / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    environment = {**os.environ, **found, "EFDI_STATS_DIR": str(state / "stats"), "PYTHONUNBUFFERED": "1"}
+    return Path(found["POD_STATE_DIR"])
+
+
+def wanted(found: dict[str, str], state: Path) -> dict[str, list[str]]:
+    """The parts of this router and what each runs."""
     translate = routes(found)
     parts = {"router": [str(state / "zenoh" / "config.json5")], "data-ports": [str(COMPOSE / "bridges" / "edge_udp_ingress_bridge.py")]}
     if translate:
         parts["translate"] = [str(PROGRAM / "main.py"), *translate]
-    processes: dict[str, subprocess.Popen] = {}
-    stopping = threading.Event()
+    mode = found.get("EDGE_MODE")
+    if found.get("ZENOH_FABRIC_ENDPOINT") and (mode == "gateway" or (mode == "t2" and (state / TRUST_FILE).exists())):
+        parts["commands"] = [str(COMPOSE / "control" / "edge_control.py")]
+        parts["presence"] = [str(COMPOSE / "control" / "presence.py")]
+    return parts
+
+
+def stop_signals(stopping: threading.Event) -> None:
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: stopping.set())
+
+
+def run() -> None:
+    """Keeps `serve` running and does the updates that a command asks for. This process stays as it was before an update, so it can go back."""
+    state, stopping = check(), threading.Event()
+    stop_signals(stopping)
+
+    def serve_process() -> subprocess.Popen:
+        for marker in ("up", "commands.ready"):
+            (state / marker).unlink(missing_ok=True)
+        return subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve"], stdin=subprocess.PIPE)
+
+    def end(child: subprocess.Popen) -> None:
+        child.stdin.close()                                  # it stops its parts and ends
+        try:
+            child.wait(30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+
+    child = None
+    while not stopping.is_set():
+        if (state / "update.json").is_file():
+            child = update(state, serve_process, end, stopping)
+        elif child is None:
+            child = serve_process()
+        while not stopping.wait(1) and child.poll() is None:
+            pass
+        if not stopping.is_set() and child.returncode != EXIT_UPDATE:
+            raise SystemExit(child.returncode)
+    end(child)
+
+
+def update(state: Path, serve_process, end, stopping: threading.Event) -> subprocess.Popen:
+    """Move to the commit the command named (already verified there), start it, and go back when it does not start."""
+    job = json.loads((state / "update.json").read_text(encoding="utf-8"))
+    job.setdefault("old", edge_release.head())              # written down first: a machine that stops half way does it again at its next start
+    edge_release.put_file(str(state / "update.json"), json.dumps(job))
+    (state / "logs").mkdir(exist_ok=True)
+    child, error = None, ""
+    with open(state / "logs" / "update.log", "a", encoding="utf-8") as log:
+        def note(text: str) -> None:
+            log.write(text + "\n")
+            log.flush()
+
+        def move(commit: str, before: str, back: bool) -> None:
+            edge_release.move(commit, back)
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "refresh", before], check=True, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "EFDI_INSTALL_UNATTENDED": "1"})
+        try:
+            note(f"== from {job['old']} to {job['to']}")
+            move(job["update"], job["old"], job.get("back", False))
+            child = serve_process()
+            last = time.monotonic() + float(os.environ.get("EDGE_UPDATE_WAIT_S") or 90)
+            while time.monotonic() < last and child.poll() is None and not (state / "up").exists() and not stopping.is_set():
+                time.sleep(0.5)
+            if not (state / "up").exists():
+                if stopping.is_set():
+                    return child
+                error = "the new version did not start"
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            error = str(exc)
+        if error:
+            note(error)
+            if child:
+                end(child)
+            if edge_release.head() != job["old"]:
+                try:
+                    move(job["old"], job["update"], True)
+                    error += "; back on the version before"
+                except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                    error += f"; NOT back on the version before: {exc}"
+                note(error)
+            child = serve_process()
+    code = 1 if error else 0
+    if not error:
+        edge_release.put_file(str(state / "previous-version"), job["old"] + "\n")
+    edge_release.put_file(str(state / "last-update.json"),
+                          json.dumps({"state": "done", "to": job["to"], "rc": code, "at": int(time.time()), **({"error": error[-500:]} if error else {})}))
+    with open(state / "deploy-history.jsonl", "a", encoding="utf-8") as ledger:
+        ledger.write(json.dumps({"action": "update", "ref": job["to"], "rc": code, "state": "failed" if code else "done", "ts": int(time.time())}) + "\n")
+    (state / "update.json").unlink()
+    return child
+
+
+def refresh(before: str) -> None:
+    """The new version's own install, without questions: packages only when what they are made from changed, then the settings and the router's file."""
+    if edge_release.changed(before, "compose/requirements.lock", "compose/requirements-translate.txt", "compose/schemas", "transformer"):
+        packages()
+    configure()
+
+
+def serve() -> None:
+    """The parts of the router: started, watched, restarted, stopped. It ends when `run` is gone or a command asks for an update."""
+    state, stopping = check(), threading.Event()
+    stop_signals(stopping)
+
+    def parent_gone():
+        while os.read(0, 1024):      # not sys.stdin: a thread inside its buffer crashes the interpreter when this process ends by itself
+            pass
+        stopping.set()
+    threading.Thread(target=parent_gone, daemon=True).start()
+    logs = state / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    (state / "request.json").unlink(missing_ok=True)
+    processes: dict[str, subprocess.Popen] = {}
+    found: dict[str, str] = {}
+    parts: dict[str, list[str]] = {}
+    environment: dict[str, str] = {}
+
+    def load() -> None:
+        found.clear()
+        found.update(settings())
+        parts.clear()
+        parts.update(wanted(found, state))
+        environment.update({**os.environ, **found, "EFDI_STATS_DIR": str(state / "stats"), "PYTHONUNBUFFERED": "1",
+                            "EDGE_ENV_FILE": str(SETTINGS), "EDGE_PARTS_FILE": str(state / "parts.json")})
+
+    def note() -> None:
+        edge_release.put_file(str(state / "parts.json"), json.dumps({n: p.pid for n, p in processes.items()}))
 
     def start(name: str) -> None:
         log = logs / f"{name}.log"
@@ -302,7 +565,7 @@ def run() -> None:
         with open(log, "ab") as output:
             processes[name] = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "part", name, *parts[name]], env=environment, stdin=subprocess.PIPE,
                                                stdout=output, stderr=subprocess.STDOUT)
-        (state / "parts.json").write_text(json.dumps({n: p.pid for n, p in processes.items()}))
+        note()
 
     def end(name: str) -> None:
         processes[name].terminate()
@@ -310,22 +573,53 @@ def run() -> None:
             processes[name].wait(10)
         except subprocess.TimeoutExpired:
             processes[name].kill()
+        del processes[name]
+        note()
 
-    renew_at = 0.0
+    def asked() -> dict | None:
+        try:
+            job = json.loads((state / "request.json").read_text(encoding="utf-8"))
+            (state / "request.json").unlink()
+            return job
+        except (OSError, ValueError):
+            return None
+
+    load()
     for name in parts:
         start(name)
     print(f"running: {', '.join(parts)}; logs in {logs}; Ctrl-C stops it", flush=True)
-    while not stopping.wait(RESTART_S):
-        for name, process in list(processes.items()):
-            if process.poll() is not None:
-                print(f"{name} ended ({process.returncode}), starting it again; see {logs / (name + '.log')}", flush=True)
+    renew_at, look_at, steady_since, code = 0.0, time.monotonic() + RESTART_S, time.monotonic(), 0
+    while not stopping.wait(0.5):
+        job = asked()
+        if job:
+            stopping.wait(REPLY_S)                           # the answer leaves before the router stops
+            if "update" in job:
+                edge_release.put_file(str(state / "update.json"), json.dumps(job))
+                code = EXIT_UPDATE
+                break
+            load()
+            for name in [n for n in processes if n == job.get("restart") or n not in parts]:
+                end(name)
+            for name in [n for n in parts if n not in processes]:
                 start(name)
-        if found.get("EFDI_STEP_CA_URL") and found.get("ZENOH_FABRIC_ENDPOINT") and time.monotonic() >= renew_at:
-            renew_at = time.monotonic() + RENEW_CHECK_S
-            if renewed(found):
-                end("router")                        # the loop starts it again, with the new certificate
-    for name in reversed(list(processes)):
+        if time.monotonic() >= look_at:
+            look_at = time.monotonic() + RESTART_S
+            for name, process in list(processes.items()):
+                if process.poll() is not None:
+                    print(f"{name} ended ({process.returncode}), starting it again; see {logs / (name + '.log')}", flush=True)
+                    steady_since = time.monotonic()
+                    start(name)
+            if found.get("EFDI_STEP_CA_URL") and found.get("ZENOH_FABRIC_ENDPOINT") and time.monotonic() >= renew_at:
+                renew_at = time.monotonic() + RENEW_CHECK_S
+                if renewed(found):
+                    end("router")
+                    start("router")                          # with the new certificate
+        if (state / "commands.ready").exists() and not (state / "up").exists() and time.monotonic() - steady_since >= SETTLE_S \
+                and all(p.poll() is None for p in processes.values()):
+            (state / "up").touch()                           # what `run` waits for after an update
+    for name in list(reversed(processes)):
         end(name)
+    raise SystemExit(code)
 
 
 def renewed(found: dict[str, str]) -> bool:
@@ -344,14 +638,23 @@ def main() -> None:
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "part":
         part(sys.argv[2], sys.argv[3], sys.argv[4:])
-    elif command == "install":
-        packages()
-        configure()
-        print(f"\nTry it now:\n  {VENV} {Path(__file__).resolve()} run\n{at_start(Path(settings()['POD_STATE_DIR']))}")
-    elif command == "configure":
-        configure()
+    elif command in ("install", "configure"):
+        join = None
+        if len(sys.argv) == 4 and sys.argv[2] == "--join":
+            join = read_join(Path(sys.argv[3]).resolve())      # before anything is installed
+        elif sys.argv[2:]:
+            sys.exit(__doc__)
+        if command == "install":
+            packages()
+        configure(join)
+        if command == "install":
+            print(f"\nTry it now:\n  {VENV} {Path(__file__).resolve()} run\n{at_start(Path(settings()['POD_STATE_DIR']))}")
     elif command == "run":
         run()
+    elif command == "serve":
+        serve()
+    elif command == "refresh":
+        refresh(sys.argv[2])
     elif command == "routes":
         print(*routes(os.environ))
     else:

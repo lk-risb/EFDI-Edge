@@ -32,7 +32,7 @@ where="$PWD"
 
 writable() { mount --bind "$1" "$1"; mount -o remount,bind,rw "$1"; }
 read_only() {                             # another program may replace or remove the file at this moment
-    local tries=20
+    local tries=300                       # a few seconds on a busy machine: every program writes its state right after a start of everything
     while [ $((tries--)) -gt 0 ]; do
         [ -e "$1" ] || return 0
         if mount --bind "$1" "$1" 2>/dev/null && mount -o remount,bind,ro "$1" 2>/dev/null; then return 0; fi
@@ -60,7 +60,7 @@ mount -t tmpfs -o size=1m,mode=755 none "$root/compose"
 for item in /tmp/.compose/{bridges,protocols,layers,control,generated*,schemas,venv,state,*.py}; do
     here="$root/compose/${item##*/}"
     if [ -L "$item" ]; then cp -P "$item" "$here"
-    elif [ -d "$item" ]; then mkdir "$here"; mount --bind "$item" "$here"
+    elif [ -d "$item" ]; then mkdir "$here"; mount --bind "$item" "$here" || [ ! -e "$item" ]      # gone since: an old generated.*
     elif [ -f "$item" ]; then : > "$here"; mount --bind "$item" "$here"
     fi
 done

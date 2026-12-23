@@ -43,9 +43,10 @@ fi
 # concurrent regenerations to leave it half-swapped — whichever one's final
 # rename() lands last simply wins outright, same as any other lock-free
 # last-writer-wins rename.
-TMP_OUTPUT="$(mktemp -d "$ROOT/compose/generated.XXXXXX")"
+# The name starts with a dot until it is used: a service that starts now (confine.sh) takes every compose/generated* it sees.
+TMP_OUTPUT="$(mktemp -d "$ROOT/compose/.generated.XXXXXX")"
 trap 'rm -rf "$TMP_OUTPUT"' EXIT
-OUTPUT_LINK="$ROOT/compose/generated.link.$$"
+OUTPUT_LINK="$ROOT/compose/.generated.link.$$"
 VENDOR_ROOT="$ROOT/transformer/protocols/vendors/sapient"
 
 # The track schemas live with the protocols in transformer/ (the program shared with partners); compose/schemas holds this repository's own.
@@ -95,7 +96,9 @@ if [[ -e "$OUTPUT" && ! -L "$OUTPUT" ]]; then
     rm -rf "$OUTPUT"
 fi
 OLD_TARGET="$(readlink "$OUTPUT" 2>/dev/null || true)"
-ln -s "$TMP_OUTPUT" "$OUTPUT_LINK"
+FINAL="$ROOT/compose/${TMP_OUTPUT##*/.}"
+mv -T "$TMP_OUTPUT" "$FINAL"
+ln -s "$FINAL" "$OUTPUT_LINK"
 mv -T "$OUTPUT_LINK" "$OUTPUT"
 trap - EXIT
 [[ -n "$OLD_TARGET" && -e "$OLD_TARGET" ]] && rm -rf "$OLD_TARGET"

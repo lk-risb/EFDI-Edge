@@ -8,7 +8,7 @@
 
 </div>
 
-The router takes data from sensors on the network and from programs on the same machine. It keeps the data for local use, and sends it to a gateway or another Zenoh router over mTLS. It has no web console. A gateway can control it with signed commands.
+The router takes data from sensors on the network and from programs on the same machine. It keeps the data for local use, and sends it to a gateway or another Zenoh router over mTLS. It has no web console. A gateway or a T2 can control it with signed commands.
 
 ```
 sensors --UDP--> [ edge router: zenohd + services ] --mTLS 7447--> gateway or another router (optional)
@@ -21,7 +21,7 @@ sensors --UDP--> [ edge router: zenohd + services ] --mTLS 7447--> gateway or an
 |---|---|
 | `zenoh` | Zenoh router. mTLS to the gateway, plain TCP on loopback (7448) for local services |
 | `edge-udp-ingress` | Publishes everything from the data ports you choose: sensors on the network, programs on this machine |
-| `edge-control` | Runs signed gateway commands and pulls the gateway's settings and releases |
+| `edge-control` | Runs signed commands. On Debian it also pulls the gateway's settings and releases |
 | `edge-translate` | Translation on the router. Standalone: every format. Stack: AARTOS, and ASTERIX if you turn it on ([08](docs/08-translation-and-router-features.md)) |
 | `presence` | Declares liveliness tokens for the running services |
 | `supervisor` | Restarts a crashed service |
@@ -45,6 +45,8 @@ git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git
 cd EFDI-Edge
 python scripts/edge.py install
 ```
+
+Behind a T2 add `--join <file>`, the join file that the T2 gives you.
 
 On a machine where you do not know the path, run `sh scripts/edge-setup.sh` from a clone. It asks for the CPU, the environment and the role.
 

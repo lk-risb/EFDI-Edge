@@ -125,3 +125,22 @@ def test_the_list_of_services_with_more_rights_is_the_same_in_the_health_check()
     names = "admin-control|supervisor|router-watchdog|cert-renewer|swarm-cert-renewer|edge-control)"
     for script in ("confine.sh", "health.sh"):
         assert names in (ROOT / "scripts" / script).read_text(), script
+
+
+@needs_namespaces
+def test_a_folder_that_goes_away_at_that_moment_does_not_stop_the_start(tree):
+    """compose/generated.* is replaced when the message contracts change, which is right when an update starts everything."""
+    gone, tools = tree / "compose" / "generated.old", tree / "tools"
+    gone.mkdir()
+    tools.mkdir()
+    (tools / "mount").write_text(f"""#!/bin/bash
+if [[ "$*" == *generated.old* ]]; then echo now >&2; while [ -e "$2" ]; do sleep 0.01; done; fi
+exec {shutil.which("mount")} "$@"
+""")
+    (tools / "mount").chmod(0o755)
+    service = subprocess.Popen([str(tree / "scripts" / "confine.sh"), "cot-in", "echo", "started"], cwd=tree, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**os.environ, "HOME": str(tree / "home"), "PATH": f"{tools}:{os.environ['PATH']}", "POD_STATE_DIR": str(tree / "compose/state")})
+    assert service.stderr.readline() == "now\n"
+    gone.rename(tree / "elsewhere")
+    out, err = service.communicate(timeout=20)
+    assert out == "started\n", err

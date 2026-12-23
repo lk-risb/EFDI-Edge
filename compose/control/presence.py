@@ -19,6 +19,7 @@ restarts it within its sweep interval.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -33,9 +34,25 @@ SWEEP_SECONDS = int(os.environ.get("PRESENCE_SWEEP_SECONDS", "10"))
 # Infrastructure processes are not data feeds; keep the node graph to producers.
 _EXCLUDE = {"presence", "supervisor"}
 
+# A scripts/edge.py router has no pid files: its supervisor writes the parts that run into one file. Nothing is probed with os.kill there,
+# because on Windows signal 0 is Ctrl-C, not a question.
+PARTS_FILE = os.environ.get("EDGE_PARTS_FILE")
+PART_SERVICES = {"router": "zenoh", "data-ports": "edge-udp-ingress", "translate": "edge-translate", "commands": "edge-control", "presence": "presence"}
+
+
+def parts_running(path: str) -> set[str]:
+    """The parts of a scripts/edge.py router that run, under the names scripts/install.sh gives the same services."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return {PART_SERVICES.get(name, name) for name in json.load(handle)}
+    except (OSError, ValueError):
+        return set()
+
 
 def _live_services() -> set[str]:
     """Names of services whose pidfile names a running process."""
+    if PARTS_FILE:
+        return parts_running(PARTS_FILE) - _EXCLUDE
     live = set()
     try:
         entries = os.listdir(PID_DIR)

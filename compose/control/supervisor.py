@@ -47,6 +47,8 @@ STABLE_AFTER_S = 60.0
 BACKOFF_BASE_S = 15.0
 BACKOFF_MAX_S = 600.0
 
+_WAIT_S = 8.0                               # how long a started service may take to show up
+
 SUPERVISED_KINDS = frozenset({"bridge", "protocol", "layer"})
 
 
@@ -62,6 +64,18 @@ def supervisable() -> list[str]:
 
 def _backoff(failures: int) -> float:
     return min(BACKOFF_BASE_S * (2 ** max(0, failures - 1)), BACKOFF_MAX_S)
+
+
+def _healthy(status: dict) -> bool:
+    """Running with every part: the ASTERIX bundle reads "degraded" while one of its receivers is gone."""
+    return status["running"] and status["status"] != "degraded"
+
+
+def _parent(pid: int) -> int:
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
 
 
 def _has_direction(argv: list[str], wanted: str) -> bool:
@@ -87,6 +101,7 @@ def orphan_pids(name: str) -> list[int]:
     source = ac.SERVICE_SOURCES.get(name, "")
     if not source.endswith(".py"):
         return []
+    program = os.path.realpath(ac.ROOT / "compose" / source)      # real paths: a moved install is still reached through its old name
     known = None
     try:
         known = int((ac.PID_DIR / f"{name}.pid").read_text().strip())
@@ -122,8 +137,12 @@ def orphan_pids(name: str) -> list[int]:
             continue
         if not Path(argv[0]).name.startswith("python"):
             continue
-        if not any(arg == source or arg.endswith("/" + source) for arg in argv[1:]):
-            continue
+        if not any(arg == source or os.path.realpath(arg) == program for arg in argv[1:]):
+            continue                        # another program, or the same one of another checkout
+        if source.endswith("transformer/main.py") and name not in argv:
+            continue                        # one program for every translator: the route tells them apart
+        if _parent(pid) in claimed:
+            continue                        # another service started it for itself (the relay's translators of a peer)
         wanted = getattr(ac, "SERVICE_DIRECTION", {}).get(name)
         if wanted and not _has_direction(argv, wanted):
             continue                        # the other direction of the same script is its own service
@@ -131,7 +150,7 @@ def orphan_pids(name: str) -> list[int]:
     return found
 
 
-def _wait_running(name: str, timeout_s: float = 8.0) -> bool:
+def _wait_running(name: str) -> bool:
     """Poll until the service reports running, or the grace period expires.
 
     start.sh backgrounds a subshell that only then exec()s the interpreter, and
@@ -140,9 +159,9 @@ def _wait_running(name: str, timeout_s: float = 8.0) -> bool:
     the cmdline check correctly says "that is not the service" — a healthy
     start looks like an immediate failure. Give the exec a moment to land.
     """
-    deadline = time.time() + timeout_s
+    deadline = time.time() + _WAIT_S
     while True:
-        if ac._service_status(name)["running"]:
+        if _healthy(ac._service_status(name)):
             return True
         if time.time() >= deadline:
             return False
@@ -161,7 +180,7 @@ def sweep(state: dict, start_stopped: bool, dry_run: bool, verbose: bool) -> Non
         status = ac._service_status(name)
         entry = state.setdefault(name, {"failures": 0, "next_attempt": 0.0, "started_at": 0.0})
 
-        if status["running"]:
+        if _healthy(status):
             # Survived the probation window, so the last restart worked and the
             # backoff must be cleared — otherwise a service that crashes once a
             # day would inherit an ever-growing delay.
@@ -178,7 +197,7 @@ def sweep(state: dict, start_stopped: bool, dry_run: bool, verbose: bool) -> Non
         # the saved selection) was left dead forever. A stopped service (no
         # pidfile) is only (re)started on an explicit boot sweep, and only when
         # the launcher actually wants it.
-        if status["status"] == "crashed":
+        if status["status"] in ("crashed", "degraded"):
             wanted = True
         elif start_stopped and status["status"] == "stopped" and name in selected:
             wanted = True

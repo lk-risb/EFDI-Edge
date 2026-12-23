@@ -25,12 +25,19 @@ ROOT_CERT=$2
 shift 2
 IMAGE=${EFDI_STEP_CA_IMAGE:-smallstep/step-ca:0.30.2@sha256:a2b17872915c193259b75a5474c398326f41bd199f0842093e52cf4182bc8270}
 INTERVAL=${EFDI_STEP_RENEW_CHECK_SECONDS:-900}
-RENEW_BEFORE=${EFDI_STEP_RENEW_BEFORE_SECONDS:-28800}
+RENEW_BEFORE=${EFDI_STEP_RENEW_BEFORE_SECONDS:-}      # empty: when a third of the certificate's life is left
 CA_URLS="$CA_URL ${EFDI_STEP_CA_URLS:-}"
 for url in $CA_URLS; do [[ "$url" == https://* ]] || { echo "CA URL must use HTTPS" >&2; exit 2; }; done
 [[ -f "$ROOT_CERT" ]] || { echo "root certificate not found" >&2; exit 2; }
 [[ "$INTERVAL" =~ ^[0-9]+$ && "$INTERVAL" -ge 60 ]] || { echo "renew check interval must be at least 60 seconds" >&2; exit 2; }
-[[ "$RENEW_BEFORE" =~ ^[0-9]+$ && "$RENEW_BEFORE" -ge 300 ]] || { echo "renew-before interval must be at least 300 seconds" >&2; exit 2; }
+[[ -z "$RENEW_BEFORE" || ( "$RENEW_BEFORE" =~ ^[0-9]+$ && "$RENEW_BEFORE" -ge 300 ) ]] || { echo "renew-before interval must be at least 300 seconds" >&2; exit 2; }
+
+third_of_life() {   # seconds; Python reads the dates, because the date command of Busybox and macOS cannot. -I: without the time stamps of start.sh
+    openssl x509 -noout -startdate -enddate -in "$1" | python3 -I -c '
+import ssl, sys
+start, end = (ssl.cert_time_to_seconds(line.strip().partition("=")[2]) for line in sys.stdin)
+print((end - start) // 3)' 2>/dev/null
+}
 
 step_health() {   # does the CA at $1 answer?
     if [[ "$(zenoh_mode)" == native ]]; then
@@ -41,29 +48,32 @@ step_health() {   # does the CA at $1 answer?
     fi
 }
 
-step_renew() {   # renew <url> <cert> <key>
+step_renew() {   # renew <url> <cert> <key> <new cert>
     if [[ "$(zenoh_mode)" == native ]]; then
-        step ca renew --force --ca-url "$1" --root "$(readlink -f "$ROOT_CERT")" "$2" "$3"
+        step ca renew --force --out "$4" --ca-url "$1" --root "$(readlink -f "$ROOT_CERT")" "$2" "$3"
     else
-        docker run --rm --network host --user "$(id -u):$(id -g)" --entrypoint step \
+        docker run --rm --network host --user "$(id -u):$(id -g)" --group-add 10001 --entrypoint step \
             -v "$(readlink -f "$ROOT_CERT"):/work/root.pem:ro" \
             -v "$(dirname "$2"):/work/certs" \
             -v "$(dirname "$3"):/work/keys:ro" \
-            "$IMAGE" ca renew --force \
+            "$IMAGE" ca renew --force --out "/work/certs/$(basename "$4")" \
             --ca-url "$1" --root /work/root.pem \
             "/work/certs/$(basename "$2")" "/work/keys/$(basename "$3")"
     fi
 }
 
 renew_once() {
-    local rc=0 pair cert key before after url renewed_at pending=()
+    local rc=0 pair cert key new limit before after url renewed_at pending=()
     for pair in "$@"; do
         cert=${pair%%:*}
         key=${pair#*:}
         [[ "$cert" != "$key" && -f "$cert" && -f "$key" ]] || { echo "invalid cert:key pair" >&2; return 2; }
         cert=$(readlink -f "$cert")
         key=$(readlink -f "$key")
-        if openssl x509 -checkend "$RENEW_BEFORE" -noout -in "$cert" >/dev/null; then
+        new="$(dirname "$cert")/.$(basename "$cert").new"
+        limit=${RENEW_BEFORE:-$(third_of_life "$cert" || true)}
+        [[ "$limit" =~ ^[0-9]+$ ]] || { echo "cannot read the dates of $cert" >&2; rc=1; continue; }
+        if openssl x509 -checkend "$limit" -noout -in "$cert" >/dev/null; then
             continue
         fi
         before=$(sha256sum "$cert" | cut -d' ' -f1)
@@ -73,13 +83,14 @@ renew_once() {
                 echo "CA $url is not reachable, trying the next one" >&2
                 continue
             fi
-            step_renew "$url" "$cert" "$key" || { rc=1; continue 2; }   # a refusal from a CA that answers is final; the other pairs still count
+            step_renew "$url" "$cert" "$key" "$new" || { rc=1; continue 2; }   # a refusal from a CA that answers is final; the other pairs still count
+            chmod 644 "$new"                 # step writes 0600; the router (uid 10001) reads it
+            mv -f "$new" "$cert"             # a rename: never half a certificate
             renewed_at=$url
             break
         done
         [[ -n "$renewed_at" ]] || { echo "no CA reachable for $cert" >&2; rc=1; continue; }
         after=$(sha256sum "$cert" | cut -d' ' -f1)
-        chmod 644 "$cert"   # step writes 0600; the router (uid 10001 in the efdi-zenoh-router image) must still read the public certificate
         if [[ "$before" != "$after" ]]; then
             : >"$cert.needs-restart" || pending+=("$cert")      # stays until the restart worked, also over a restart of this script
         fi

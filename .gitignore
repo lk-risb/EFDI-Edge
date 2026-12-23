@@ -54,6 +54,7 @@ COMMIT_MSG.txt
 # Generated protobuf bindings (scripts/generate-protobuf.sh builds them when the optional edge-translate service starts)
 compose/generated
 compose/generated.*
+compose/.generated.*
 
 # Ansible: real inventory and plain secrets never go in git
 ansible/inventory/hosts.yml

@@ -55,7 +55,8 @@ def test_in_a_stack_it_sends_everything_up_and_says_who_manages_it(tmp_path, ans
     identities(certs, "a-edge")
     code, text, found = install(tmp_path, EDGE_LOCAL_PORTS=f"udp:{inside}", ZENOH_FABRIC_ENDPOINT="tls/192.0.2.1:7447", EFDI_CERT_DIR=str(certs), **answers)
     assert code == 0 and found["EDGE_MODE"] == mode, text
-    assert found["EDGE_REQUIRE_ENROLLED"] == "0" and "cannot manage" in text      # nothing here takes a command, so nothing may wait for one
+    assert found["EDGE_REQUIRE_ENROLLED"] == "0" and "cannot manage" not in text      # data does not wait for a first command
+    assert ("join file" if mode == "t2" else "Signed commands of the gateway") in text
     code, text, found = install(tmp_path, EDGE_LOCAL_PORTS=f"udp:{inside}", EDGE_MODE="2", ZENOH_FABRIC_ENDPOINT="")
     assert code == 0 and found["EDGE_MODE"] == "standalone" and "EDGE_REQUIRE_ENROLLED" not in found, text
 

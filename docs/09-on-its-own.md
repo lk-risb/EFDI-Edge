@@ -13,7 +13,7 @@ Through a T2 the router needs a certificate and the address of the T2, but no Ne
 |---|---|---|
 | Standalone | yes | yes |
 | Stack: sends to a gateway, directly or through a T2 | yes | yes |
-| Managed by a gateway (settings, updates, restart) | yes | no |
+| Signed commands of a gateway or a T2 | yes | yes: status, logs, settings, restart, update |
 | Needs | Docker, or a native `zenohd` | Python 3.11 or newer, git |
 | Router | our image, with revocation check and post-quantum key exchange | the `eclipse-zenoh` package, without those two. It accepts no connection from other machines |
 
@@ -25,6 +25,8 @@ cd EFDI-Edge
 python scripts/edge.py install
 ```
 
+Behind a T2, use the join file that the T2 gives you: `python scripts/edge.py install --join <file>`. It asks only for the data ports.
+
 On a Mac with an Intel processor this does not work: two of the packages have no ready build for it.
 
 It installs the packages into `compose/venv`, asks the questions below, and prints two commands: one to try the router now, one for an administrator that starts it with the machine.
@@ -33,8 +35,26 @@ It installs the packages into `compose/venv`, asks the questions below, and prin
 |---|---|
 | Change the answers | `python scripts/edge.py configure`, then start the router again |
 | Run it in this window | `compose/venv/bin/python scripts/edge.py run` (Windows: `compose\venv\Scripts\python.exe scripts\edge.py run`); Ctrl-C stops it |
-| Update | `git pull --recurse-submodules`, then `python scripts/edge.py install` |
-| Look for a fault | `<POD_STATE_DIR>/logs/router.log`, `data-ports.log`, `translate.log` |
+| Update | a signed command (below), or `git pull --recurse-submodules` and then `python scripts/edge.py install` |
+| Look for a fault | `<POD_STATE_DIR>/logs/`: `router.log`, `data-ports.log`, `translate.log`, `commands.log`, `update.log` |
+
+## Join a T2
+
+The join file holds the name of the router, the address of the T2, the certificate authorities, who may sign a release, and a one-time token. The installer gets the certificate with the token and removes the token from the file. It refuses a damaged, old or foreign file. A router that has a T2 address but no join file sends data and takes no commands.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `status` | what runs, the settings below, version, clock |
+| `logs` | the log of one part |
+| `config` | changes `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`. Restart the part to use the new value |
+| `restart` | restarts the router, the data ports or the translator |
+| `update` | moves to a release tag that is signed, or back to the version before. When the new version does not start, the router goes back |
+
+Nothing else is done: there is no shell. Behind a T2 the router obeys the T2 and the gateway, each only with its own certificate authority.
+
+An update is refused when a file of the checkout was changed by hand. A router connected directly to a gateway takes an update only when you put the keys that may sign releases into `<POD_STATE_DIR>/allowed_signers`. A join file does this itself.
 
 ## The ports
 
@@ -75,7 +95,7 @@ Give the address (`tls/router.example.org:7447`) when the installer asks. A stac
 
 The other router must trust the same CA and allow this router's keys. A gateway does when the router is on its list of edge routers.
 
-Only the router's own keys leave it. The other router can put no data in.
+Only the router's own keys leave it. The other router can put no data in; only the command key comes down.
 
 If the other side is not our gateway, answer `2`. With answer `1` on Debian the router waits for a gateway's first command and drops its data until then. A standalone router that sends to a gateway would show CoT and ASTERIX there twice.
 

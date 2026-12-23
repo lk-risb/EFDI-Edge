@@ -13,7 +13,7 @@ Per T2 router'iui reikia sertifikato ir T2 adreso, bet nereikia NetBird. Debian 
 |---|---|---|
 | Savarankiškas (standalone) | taip | taip |
 | Stack: siunčia į gateway'ų tiesiai arba per T2 | taip | taip |
-| Valdomas iš gateway'o (nustatymai, atnaujinimai, restart) | taip | ne |
+| Pasirašytos gateway'o ar T2 komandos | taip | taip: status, log'ai, nustatymai, restart, atnaujinimas |
 | Reikia | Docker arba native `zenohd` | Python 3.11 ar naujesnio, git |
 | Router'is | mūsų image'as su atšauktų sertifikatų tikrinimu ir post-quantum raktų apsikeitimu | `eclipse-zenoh` paketas, be šių dviejų. Kitų mašinų jungčių jis nepriima |
 
@@ -25,6 +25,8 @@ cd EFDI-Edge
 python scripts/edge.py install
 ```
 
+Už T2 naudokite join failą, kurį duoda T2: `python scripts/edge.py install --join <failas>`. Jis klausia tik duomenų port'ų.
+
 Mac'e su Intel procesoriumi tai neveikia: dviem paketams nėra paruoštos versijos.
 
 Paketai įdiegiami į `compose/venv`, tada užduodami toliau aprašyti klausimai. Pabaigoje parodomos dvi komandos: viena router'iui išbandyti dabar, kita administratoriui, kad router'is startuotų kartu su mašina.
@@ -33,8 +35,26 @@ Paketai įdiegiami į `compose/venv`, tada užduodami toliau aprašyti klausimai
 |---|---|
 | Pakeisti atsakymus | `python scripts/edge.py configure`, tada paleiskite router'į iš naujo |
 | Paleisti šiame lange | `compose/venv/bin/python scripts/edge.py run` (Windows: `compose\venv\Scripts\python.exe scripts\edge.py run`); sustabdo Ctrl-C |
-| Atnaujinti | `git pull --recurse-submodules`, tada `python scripts/edge.py install` |
-| Ieškoti gedimo | `<POD_STATE_DIR>/logs/router.log`, `data-ports.log`, `translate.log` |
+| Atnaujinti | pasirašyta komanda (žr. žemiau) arba `git pull --recurse-submodules` ir tada `python scripts/edge.py install` |
+| Ieškoti gedimo | `<POD_STATE_DIR>/logs/`: `router.log`, `data-ports.log`, `translate.log`, `commands.log`, `update.log` |
+
+## Prisijungimas prie T2
+
+Join faile yra router'io vardas, T2 adresas, sertifikavimo institucijos (CA), raktai, kuriais galima pasirašyti release'ą, ir vienkartinis token'as. Installer'is su token'u gauna sertifikatą ir token'ą iš failo ištrina. Sugadintą, pasenusį ar svetimą failą jis atmeta. Router'is, kuris turi T2 adresą, bet neturi join failo, duomenis siunčia, o komandų nepriima.
+
+## Komandos
+
+| Komanda | Ką daro |
+|---|---|
+| `status` | kas veikia, toliau išvardyti nustatymai, versija, laikrodis |
+| `logs` | vienos dalies log'as |
+| `config` | keičia `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`. Kad nauja reikšmė galiotų, perkraukite tą dalį |
+| `restart` | perkrauna router'į, duomenų port'us arba vertėją |
+| `update` | pereina į pasirašytą release tag'ą arba grįžta į ankstesnę versiją. Jei nauja versija nestartuoja, router'is grįžta atgal |
+
+Daugiau nieko nedaroma: shell'o nėra. Už T2 router'is klauso T2 ir gateway'o, kiekvieno tik su jo paties CA.
+
+Atnaujinimas atmetamas, jei checkout'o failas pakeistas ranka. Tiesiai prie gateway'o prijungtas router'is atnaujinimą priima tik tada, kai į `<POD_STATE_DIR>/allowed_signers` įrašote raktus, kuriais galima pasirašyti release'ą. Join failas tai padaro pats.
 
 ## Port'ai
 
@@ -75,7 +95,7 @@ Kai installer'is paklausia, įveskite adresą (`tls/router.example.org:7447`). S
 
 Kitas router'is turi pasitikėti ta pačia CA ir leisti šio router'io raktus. Gateway'as tai daro, kai router'is yra jo edge router'ių sąraše.
 
-Iš router'io išeina tik jo paties raktai. Kitas router'is į jį duomenų įrašyti negali.
+Iš router'io išeina tik jo paties raktai. Kitas router'is į jį duomenų įrašyti negali; žemyn ateina tik komandų raktas.
 
 Jei kita pusė nėra mūsų gateway'as, atsakykite `2`. Atsakius `1` Debian sistemoje, router'is laukia pirmos gateway'o komandos ir iki tol duomenis atmeta. Savarankiško router'io, siunčiančio į gateway'ų, CoT ir ASTERIX ten matytųsi du kartus.
 

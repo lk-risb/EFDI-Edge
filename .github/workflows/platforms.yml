@@ -44,9 +44,9 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           compose/venv/Scripts/python.exe -m pip install --quiet pytest
-          compose/venv/Scripts/python.exe -m pytest -q tests/test_edge_everywhere.py tests/test_data_doors.py
+          compose/venv/Scripts/python.exe -m pytest -q tests/test_edge_everywhere.py tests/test_edge_managed.py tests/test_data_doors.py
       - name: Test
         if: runner.os != 'Windows'
         run: |
           compose/venv/bin/python -m pip install --quiet pytest
-          compose/venv/bin/python -m pytest -q tests/test_edge_everywhere.py tests/test_data_doors.py
+          compose/venv/bin/python -m pytest -q tests/test_edge_everywhere.py tests/test_edge_managed.py tests/test_data_doors.py

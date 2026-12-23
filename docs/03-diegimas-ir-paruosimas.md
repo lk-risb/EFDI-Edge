@@ -56,7 +56,7 @@ Token'as veikia vieną kartą, kelias minutes, tik tam vardui. `EFDI_STEP_EXTRA_
 EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> site-a-edge ~/efdi-edge-state/certs/efdi
 ```
 
-`cert-renewer` atnaujina likus 8 valandoms iki galiojimo pabaigos ir perkrauna router'į. Žiūrėkite `<POD_STATE_DIR>/logs/cert-renewer.log`. Pasibaigusiam sertifikatui reikia naujo token'o.
+`cert-renewer` atnaujina likus trečdaliui sertifikato galiojimo ir perkrauna router'į. Žiūrėkite `<POD_STATE_DIR>/logs/cert-renewer.log`. Pasibaigusiam sertifikatui reikia naujo token'o.
 
 ## Firewall'as
 

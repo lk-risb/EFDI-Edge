@@ -56,7 +56,7 @@ The token works once, for a few minutes, for that name. `EFDI_STEP_EXTRA_SANS=19
 EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> site-a-edge ~/efdi-edge-state/certs/efdi
 ```
 
-`cert-renewer` renews 8 hours before expiry and restarts the router. Check `<POD_STATE_DIR>/logs/cert-renewer.log`. An expired certificate needs a new token.
+`cert-renewer` renews when a third of the certificate's life is left and restarts the router. Check `<POD_STATE_DIR>/logs/cert-renewer.log`. An expired certificate needs a new token.
 
 ## Firewall
 

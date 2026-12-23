@@ -65,7 +65,7 @@ banner "Update"
 # Numbered, framed step banners (
 # "====\n[N/TOTAL] Title...\n====" style), overriding _spinner.sh's plain
 # underlined section() for this script only.
-TOTAL_STEPS=10
+TOTAL_STEPS=$(( $(grep -c '^section "' "${BASH_SOURCE[0]}") + OS_PATCH ))
 STEP=0
 SECTION_TITLE=""
 _SECTION_RULE="$(printf '=%.0s' $(seq 1 70))"
@@ -330,6 +330,14 @@ ok "Docker storage preflight: ${free_mb} MiB free"
 fi
 section_done
 
+section "Router image build"
+if [ "$(zenoh_mode)" = native ]; then
+    ok "The router runs without a container here: no image"
+else    # while the old router still runs: building takes minutes, and a build that fails has changed nothing
+    docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build zenoh-router || fail "Router image build failed"
+fi
+section_done
+
 section "Shutdown"
 # Stop everything before anything is changed, remembering what was on, so the update never swaps files under a running
 # service and the same set comes back afterwards. The saved launcher selection and all state are kept.
@@ -370,10 +378,6 @@ bash "$ROOT/scripts/ensure-tools.sh" || warn "shellcheck/gitleaks could not be i
 section_done
 
 section "Infrastructure restart"
-# No local image to rebuild — zenoh-router is an already-published,
-# digest-pinned upstream image, unlike the parent EFDI repo's own
-# locally-built zenoh-admin. `up -d` alone picks up a docker-compose.yml
-# change (a new pinned digest, an added port) without a build step.
 # install.sh renders the router config once, so an older router never gets ACL changes from the template: add the liveliness types
 # (presence tokens) if they are missing. A copy of the old config is kept and put back if the router does not come up.
 ACL_BACKUP=""
@@ -406,8 +410,6 @@ info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then
     zenoh_up || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
 else
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build zenoh-router \
-    || { restore_acl; fail "Router image build failed"; }
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --remove-orphans zenoh-router \
     || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
 fi

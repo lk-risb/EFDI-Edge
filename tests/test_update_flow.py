@@ -1,6 +1,7 @@
 """scripts/update.sh run as a whole in a throwaway checkout, with stand-ins for the router, Python and the other scripts: whatever a step
 answers, a router that was running before the update runs after it."""
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,7 +27,7 @@ def checkout(tmp_path):
     for name in ("start.sh", "stop.sh", "health.sh", "ensure-tools.sh", "install-journald-cap.sh", "install-crl-fetch.sh"):
         _script(repo / "scripts" / name, f'echo "{name} $*" >> {log}\n[ "${{FAIL:-}}" != "{name}" ]')
     _script(repo / "scripts" / "_os.sh", "os_ensure_packages() { :; }; os_auto_security() { :; }; os_patch() { :; }")
-    _script(repo / "scripts" / "_zenoh.sh", f"""zenoh_mode() {{ echo native; }}; zenoh_is_up() {{ true; }}
+    _script(repo / "scripts" / "_zenoh.sh", f"""zenoh_mode() {{ echo "${{ROUTER:-native}}"; }}; zenoh_is_up() {{ true; }}
 zenoh_down() {{ echo router-down >> {log}; }}
 zenoh_up() {{ echo router-up >> {log}; [ "${{FAIL:-}}" != router ] || [ "$(grep -c router-up {log})" -gt 1 ]; }}
 zenoh_restart() {{ zenoh_up; }}; dump_service_logs() {{ :; }}""")
@@ -43,6 +44,8 @@ esac
 exit 0"""
     _script(repo / "compose" / "venv" / "bin" / "python3", fake)
     _script(tmp_path / "bin" / "python3", fake)
+    _script(tmp_path / "bin" / "docker", f"""echo "docker $*" >> {log}
+case "$*" in info*) echo /;; *" build "*) [ "${{FAIL:-}}" != build ];; esac""")
     _script(tmp_path / "bin" / "sudo", 'exec "$@"')
     _script(tmp_path / "bin" / "getent", "exit 0")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(repo)]
@@ -70,6 +73,19 @@ def _runs(calls: list[str]) -> bool:
 def test_an_update_with_nothing_to_patch_ends_with_everything_running(checkout):
     code, calls, text = checkout()
     assert code == 0 and _runs(calls), text[-1500:]
+
+
+def test_the_router_image_is_built_while_the_old_router_still_runs(checkout):
+    """Building it takes minutes: the data stops only for the restart."""
+    code, calls, text = checkout(ROUTER="docker", EFDI_UPDATE_MIN_FREE_MB="0")
+    built = next(i for i, line in enumerate(calls) if line.endswith(" build zenoh-router"))
+    assert code == 0 and built < calls.index("router-down"), "\n".join(calls) + text[-1500:]
+
+
+def test_a_router_image_that_does_not_build_touches_nothing(checkout):
+    code, calls, text = checkout(ROUTER="docker", FAIL="build", EFDI_UPDATE_MIN_FREE_MB="0")
+    assert any(line.endswith(" build zenoh-router") for line in calls), text[-1500:]
+    assert code != 0 and "router-down" not in calls, "\n".join(calls) + text[-1500:]
 
 
 def test_a_patched_router_config_does_not_end_the_update(checkout):
@@ -102,3 +118,11 @@ def test_an_update_takes_the_secrets_of_the_removed_control_agent_out_of_the_set
     code, calls, text = checkout()
     assert code == 0 and _runs(calls), text[-1500:]
     assert "made-up" not in settings.read_text() and "UDP_INGRESS_PORT=50000" in settings.read_text()
+
+
+@pytest.mark.parametrize("router", ["native", "docker"])
+def test_the_steps_are_counted_right(checkout, router):
+    """A step was added, the total beside it was not."""
+    code, _, text = checkout(ROUTER=router)
+    shown = re.findall(r"\[(\d+)/(\d+)\] [^\n]+\.\.\.", text)
+    assert code == 0 and [int(n) for n, _ in shown] == list(range(1, len(shown) + 1)) and {int(total) for _, total in shown} == {len(shown)}, shown

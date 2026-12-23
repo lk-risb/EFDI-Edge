@@ -9,6 +9,12 @@ Accepted actions are a fixed list, nothing is run from the payload:
   restart <service>     stop and start one of the pod's own services (never zenoh or edge-control itself)
 Every outcome, accepted or refused, goes to <topic root>/ctl/status as JSON and to the log.
 
+A router that joined a T2 obeys two signers, listed in POD_STATE_DIR/command-signers.json: the T2 by name with the T2's CA, and any
+gateway<N> with the EFDI root. Each has its own CA and its own counter.
+
+On a scripts/edge.py router (EDGE_PARTS_FILE is set) there are no shell scripts: status, logs, config (the CONFIGURABLE keys), restart and update are
+done, and scripts/edge.py restarts or updates after the answer has gone out. Nothing else is done there.
+
 Env:
   EDGE_CONTROL_SIGNERS   comma list of signer names to obey (default EFDI_PARENT_NAMESPACE, else gateway1)
   EDGE_CONTROL_ROOT      CA root PEM (default $EFDI_CERT_DIR/efdi-ca-root.pem)
@@ -22,6 +28,7 @@ import shutil
 import subprocess
 import time
 
+import edge_release
 from namespace_prefix import topic_root
 from protocols.vendors.random import edge_commands
 from signed_command import CommandError, verify
@@ -63,17 +70,42 @@ def signers_for(envelope) -> set[str]:
     The last rule is what keeps a router from being locked out when every old gateway is lost and a new one is stood up: the new one needs
     only a gateway<N> certificate from the same CA, not a name this router has seen before. The chain to the CA root, the signature, the
     target and the freshness are still checked by verify()."""
-    names = set(SIGNERS)
+    return set(SIGNERS) | gateway_names(envelope)
+
+
+def gateway_names(envelope) -> set[str]:
+    """The gateway<N> names in the signer's certificate. Whether its CA may carry them is for verify()."""
     try:
         if isinstance(envelope, (bytes, bytearray)):
             envelope = json.loads(envelope)
         from cryptography import x509
         from cryptography.x509.oid import NameOID
         leaf = x509.load_pem_x509_certificates(envelope["chain"].encode())[0]
-        names |= {str(a.value) for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if GATEWAY_NAME.fullmatch(str(a.value).lower())}
+        return {str(a.value) for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if GATEWAY_NAME.fullmatch(str(a.value).lower())}
     except Exception:  # noqa: BLE001 - an unreadable message is refused by verify() with its own reason
-        pass
-    return names
+        return set()
+
+
+TRUST_FILE = "command-signers.json"      # written by scripts/edge.py from a join file
+
+
+def trusted(raw, root_pem: bytes | None) -> list[tuple]:
+    """(CA root, the names it may sign for, where its replay counter is) for each signer this router obeys. () = the one counter of before."""
+    path = os.path.join(STATE, TRUST_FILE)
+    if not os.path.exists(path):
+        return [(root_pem, signers_for(raw), ())]
+    with open(path, encoding="utf-8") as handle:
+        entries = json.load(handle)["signers"]
+    found = []
+    for entry in entries:
+        with open(os.path.join(STATE, entry["ca"]), "rb") as handle:
+            ca = handle.read()
+        if entry.get("gateway"):
+            found.append((ca, gateway_names(raw), ()))
+        else:
+            names = set(entry["names"])
+            found.append((ca, names, ("{}.{}".format(COUNTER_FILE, "-".join(sorted(names))),)))
+    return found
 
 
 def apply_gateways(gateways: list, path: str | None = None) -> dict:
@@ -100,7 +132,7 @@ RESTARTABLE = {"cert-renewer", "presence", "supervisor", "router-watchdog", "edg
 
 # What the gateway may change in this router's compose/.env, and nothing else: no addresses, ports, certificates, credentials or ACLs.
 # key -> (kind, low, high, service to restart afterwards). A command naming any other key, or a bad value, is refused as a whole.
-ENV_FILE = os.path.join(SCRIPTS, "..", "compose", ".env")
+ENV_FILE = os.environ.get("EDGE_ENV_FILE") or os.path.join(SCRIPTS, "..", "compose", ".env")
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 DENIED = {"EDGE_CONTROL_ROOT", "EDGE_CONTROL_SIGNERS", "EDGE_MODE"}      # changing these remotely could hand the router to someone else or lock the gateway out
 CONFIGURABLE = {
@@ -354,19 +386,20 @@ def update(args: dict) -> dict:
     return {"ok": True, "started": True, "note": "update runs detached; see status (last_update, version) and logs (service update)"}
 
 
-def read_counter() -> int:
+def read_counter(path: str | None = None) -> int:
     try:
-        return int(open(COUNTER_FILE).read().strip())
+        return int(open(path or COUNTER_FILE).read().strip())
     except (OSError, ValueError):
         return 0
 
 
-def write_counter(value: int) -> None:
+def write_counter(value: int, path: str | None = None) -> None:
+    path = path or COUNTER_FILE
     os.makedirs(STATE, exist_ok=True)
-    tmp = COUNTER_FILE + ".tmp"
+    tmp = path + ".tmp"
     with open(tmp, "w") as fh:
         fh.write(str(value))
-    os.replace(tmp, COUNTER_FILE)
+    os.replace(tmp, path)
 
 
 def running() -> list[str]:
@@ -492,7 +525,7 @@ def facts() -> dict:
             out["last_os_update"] = json.load(handle)
     except (OSError, ValueError):
         out["last_os_update"] = None
-    out["os"] = os_facts()
+    out["os"] = None if PARTS else os_facts()
     try:
         from cryptography import x509
         name = os.environ.get("PARTNER_NAMESPACE", "")
@@ -507,6 +540,49 @@ def facts() -> dict:
     return out
 
 
+PARTS = os.environ.get("EDGE_PARTS_FILE")      # set by scripts/edge.py: this router is one Python supervisor and its parts
+_AFTER: list = []      # what waits until the answer has been published: it stops the router the answer travels through
+
+
+def _request(job: dict) -> None:
+    """For the supervisor in scripts/edge.py; it gives the answer a moment to leave first."""
+    _AFTER.append(lambda: edge_release.put_file(os.path.join(STATE, "request.json"), json.dumps(job)))
+
+
+def execute_here(action: str, args: dict) -> dict:
+    """The commands of a scripts/edge.py router. It has no shell, so what is not named here is not done; `config` takes only the CONFIGURABLE keys,
+    because another key could point the router at other certificates or load other code."""
+    import presence      # here, not at the top: it loads zenoh
+    part_of = {service: part for part, service in presence.PART_SERVICES.items()}
+    if action == "status":
+        return {"ok": True, "running": sorted(presence.parts_running(PARTS)), "config": read_env(), **facts()}
+    if action == "restart":
+        service = args.get("service")
+        part = part_of.get(service)
+        if part in (None, "commands"):
+            return {"ok": False, "error": "service not restartable: {!r}".format(service)}
+        _request({"restart": part})
+        return {"ok": True, "service": service, "note": "restarting after this answer"}
+    if action == "config":
+        settings = args.get("set") if isinstance(args.get("set"), dict) else {}
+        other = sorted(str(key) for key in settings if key not in CONFIGURABLE)
+        if other:
+            return {"ok": False, "error": "this router does not let a command change: {}".format(", ".join(other))}
+        return apply_settings(args.get("set"))
+    if action == "logs":
+        service = args.get("service")
+        return service_log({**args, "service": part_of.get(service, service)})
+    if action == "update":
+        try:
+            commit, label = edge_release.target(args.get("to"), bool(args.get("rollback")), STATE)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        edge_release.put_file(UPDATE_RESULT, json.dumps({"state": "running", "to": label, "at": int(time.time())}))
+        _request({"update": commit, "to": label, "back": bool(args.get("rollback"))})
+        return {"ok": True, "started": True, "note": "update runs after this answer; see status (last_update, version) and logs (service update)"}
+    return {"ok": False, "error": "this router does not do {!r} (status, logs, config, restart, update)".format(action)}
+
+
 def execute(payload: dict) -> dict:
     action, args = payload["action"], payload.get("args") or {}
     if isinstance(action, str) and action in edge_commands.ACTIONS:      # the shape first; each action below still applies this router's own rules
@@ -518,6 +594,8 @@ def execute(payload: dict) -> dict:
                 import socket
                 out["hostname"] = socket.gethostname()
             return out
+    if PARTS:
+        return execute_here(action, args if isinstance(args, dict) else {})
     if action == "status":
         return {"ok": True, "running": running(), "config": read_env(), **facts()}
     if action == "restart":
@@ -549,10 +627,20 @@ def execute(payload: dict) -> dict:
 def handle(raw: bytes, root_pem: bytes, now: float | None = None) -> dict:
     """Verify and execute one command; returns the status record to publish."""
     try:
-        payload = verify(raw, root_pem=root_pem, signers=signers_for(raw), target=SLOT, last_counter=read_counter(), now=now)
-    except CommandError as exc:
-        return {"ok": False, "refused": str(exc)}
-    write_counter(payload["counter"])    # before running, so a crash mid-command cannot replay it
+        signers = trusted(raw, root_pem)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"ok": False, "refused": "this router's list of command signers cannot be read"}
+    refusals = []
+    for root, names, counter in signers:
+        try:
+            payload = verify(raw, root_pem=root, signers=names, target=SLOT, last_counter=read_counter(*counter), now=now)
+            break
+        except CommandError as exc:
+            refusals.append(str(exc))
+    else:
+        # The signer whose CA fits knows the reason; "another CA" is what every other entry says.
+        return {"ok": False, "refused": next((r for r in refusals if "chain to" not in r), (refusals or ["no signer is trusted"])[0])}
+    write_counter(payload["counter"], *counter)    # before running, so a crash mid-command cannot replay it
     try:
         record = execute(payload)
     except Exception as exc:  # noqa: BLE001 — the gateway must always get an answer
@@ -680,11 +768,16 @@ def main() -> None:
     if not SLOT:
         print("edge-control: PARTNER_NAMESPACE unset — nothing to listen on, exiting", flush=True)
         return
-    try:
-        root_pem = open(ROOT_PATH, "rb").read()
-    except OSError as exc:
-        print("edge-control: cannot read CA root {} ({}) — exiting".format(ROOT_PATH, exc), flush=True)
-        return
+    root_pem = None
+    if not os.path.exists(os.path.join(STATE, TRUST_FILE)):
+        if PARTS and os.environ.get("EDGE_MODE") != "gateway":      # the CA of a T2 must not be taken as the one that names gateways
+            print("edge-control: no list of command signers (join with a join file of the T2), exiting", flush=True)
+            return
+        try:
+            root_pem = open(ROOT_PATH, "rb").read()
+        except OSError as exc:
+            print("edge-control: cannot read CA root {} ({}) — exiting".format(ROOT_PATH, exc), flush=True)
+            return
     while True:
         try:
             session = open_session()
@@ -699,13 +792,18 @@ def main() -> None:
         record["at"] = int(time.time())
         print("edge-control: {}".format(json.dumps(record)), flush=True)
         status.put(json.dumps(record).encode())
+        while _AFTER:
+            _AFTER.pop(0)()
 
     subscribe(session, "{}/ctl/cmd".format(SLOT), on_command)
-    start_intent_pull(root_pem)
+    if PARTS:
+        edge_release.put_file(os.path.join(STATE, "commands.ready"), "")      # scripts/edge.py counts an update as good only from here on
+    else:
+        start_intent_pull(root_pem)
     import threading
     import clock_guard
     threading.Thread(target=clock_guard.loop, name="clock-guard", daemon=True).start()
-    print("edge-control: obeying {} on {}/ctl/cmd".format(sorted(SIGNERS), SLOT), flush=True)
+    print("edge-control: obeying signed commands on {}/ctl/cmd".format(SLOT), flush=True)
     while True:
         time.sleep(3600)
 
