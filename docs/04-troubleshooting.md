@@ -74,4 +74,4 @@ scripts/restore-install.sh <backup-dir> # restore
 
 ## Releases
 
-`tools/release.sh [major|minor|patch] [--yes] [--dry-run]` makes a signed tag and pushes it. Run it on your own machine; the signing key stays there. The script prints the `allowed_signers` line.
+`tools/release.sh [major|minor|patch] [--yes] [--dry-run]` makes a signed tag and pushes it. Run it on your own machine; the signing key stays there. The script prints the `allowed_signers` line. It pushes to `git config remote.pushDefault` (else `origin`) and runs the tests with `.venv/bin/python` when it exists: `uv venv .venv && uv pip install -p .venv -r compose/requirements.txt -r compose/requirements-translate.txt pytest pyyaml`.

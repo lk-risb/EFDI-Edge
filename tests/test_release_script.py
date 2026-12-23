@@ -46,6 +46,28 @@ def test_first_release_is_v0_1_0_signed_and_pushed_then_patch_bumps(repo):
     assert "v0.2.0 signed and pushed" in run(repo, "bash", "tools/release.sh", "minor", "--yes").stdout
 
 
+def test_the_release_goes_where_the_repository_pushes(repo, tmp_path):
+    """A repository whose public history is on a second remote (`git config remote.pushDefault public`): the tag must not go to `origin`."""
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(tmp_path / "public.git")], check=True)
+    for argv in (["remote", "add", "public", str(tmp_path / "public.git")], ["push", "-q", "public", "main"], ["config", "remote.pushDefault", "public"]):
+        subprocess.run(["git", *argv], cwd=repo, check=True, capture_output=True)
+    done = run(repo, "bash", "tools/release.sh", "--yes")
+    tags = {r: subprocess.run(["git", "ls-remote", "--tags", r], cwd=repo, capture_output=True, text=True).stdout for r in ("origin", "public")}
+    assert done.returncode == 0 and "v0.1.0" in tags["public"] and not tags["origin"], done.stderr
+
+
+def test_the_checks_run_with_the_repositorys_own_python(repo):
+    """The system's python lacks the libraries; `.venv` is where a developer has them."""
+    import os
+    fake = repo / ".venv" / "bin" / "python"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("#!/bin/sh\necho ran > used\necho '1 passed'\n")
+    fake.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "RELEASE_TEST_CMD"}
+    done = subprocess.run(["bash", "tools/release.sh", "--dry-run"], cwd=repo, text=True, capture_output=True, env=env)
+    assert done.returncode == 0 and (repo / "used").exists(), done.stderr
+
+
 def test_refusals_and_dry_run(repo):
     (repo / "tools" / "release.sh").write_text((repo / "tools" / "release.sh").read_text() + "\n# edit\n")
     assert "uncommitted changes" in run(repo, "bash", "tools/release.sh", "--yes").stderr

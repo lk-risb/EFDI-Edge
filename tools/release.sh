@@ -7,7 +7,7 @@
 # it exists. The tests are this repo's own tools/release-test.sh when that is executable, else the default below (pytest); RELEASE_TEST_CMD
 # overrides both. Then: next version from the last v* tag (patch by default; v0.1.0 when there is none),
 # a signed tag (git tag -s), the tag verified against the allowed-signers line made from your public key, and one push of main plus the tag
-# (RELEASE_REMOTE, default origin). Where transformer/ is a submodule, its newest version signed with the same key is taken along: the checks run
+# (RELEASE_REMOTE, else git's remote.pushDefault, else origin). Where transformer/ is a submodule, its newest version signed with the same key is taken along: the checks run
 # with it, and the link moves only when they pass and you agree. On GitHub it also makes the release page (needs gh, logged in). It prints the allowed_signers line every gateway and edge needs once.
 #
 # One-time setup (SSH signing):  ssh-keygen -t ed25519 -f ~/.ssh/efdi_release -C you@example
@@ -25,8 +25,8 @@ for arg in "$@"; do
         *) echo "usage: tools/release.sh [major|minor|patch] [--yes] [--dry-run]" >&2; exit 2 ;;
     esac
 done
-remote="${RELEASE_REMOTE:-origin}"
 cd "$(git rev-parse --show-toplevel)"
+remote="${RELEASE_REMOTE:-$(git config remote.pushDefault || echo origin)}"
 
 die() { echo "release: $*" >&2; exit 1; }
 
@@ -83,7 +83,7 @@ elif [ -x tools/release-test.sh ]; then
     tools/release-test.sh >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
     if grep -qiw skipped "$out"; then { grep -iw skipped "$out" || true; } | head -n 15 >&2; rm -f "$out"; die "checks were skipped: a skipped test is not a pass (reasons above)"; fi
 else
-    py=python3; [ -x compose/zenoh-admin/.venv/bin/python ] && py=compose/zenoh-admin/.venv/bin/python
+    py=python3; for venv in .venv compose/zenoh-admin/.venv; do [ ! -x "$venv/bin/python" ] || py="$venv/bin/python"; done
     # The opt-in end-to-end tests (real routers in docker) run for a release; a skipped test is not a pass, so any skip refuses the tag (no switch).
     # The admin-database test needs a disposable PostgreSQL: start one in docker for the run (port and credentials are throwaway) and remove it after.
     if [ -f tests/test_admin_db.py ] && command -v docker >/dev/null 2>&1; then

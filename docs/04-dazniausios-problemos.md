@@ -74,4 +74,4 @@ scripts/restore-install.sh <backup-dir> # atkurti
 
 ## Releases
 
-`tools/release.sh [major|minor|patch] [--yes] [--dry-run]` sukuria pasirašytą tag'ą ir jį išsiunčia. Paleiskite savo mašinoje; pasirašymo raktas lieka joje. Script'as atspausdina `allowed_signers` eilutę.
+`tools/release.sh [major|minor|patch] [--yes] [--dry-run]` sukuria pasirašytą tag'ą ir jį išsiunčia. Paleiskite savo mašinoje; pasirašymo raktas lieka joje. Script'as atspausdina `allowed_signers` eilutę. Siunčia į `git config remote.pushDefault` (kitu atveju `origin`), o testus paleidžia su `.venv/bin/python`, jei jis yra: `uv venv .venv && uv pip install -p .venv -r compose/requirements.txt -r compose/requirements-translate.txt pytest pyyaml`.
