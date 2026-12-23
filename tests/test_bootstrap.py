@@ -65,3 +65,8 @@ def test_garbage_is_refused(tmp_path):
 def test_custom_allow_list(tmp_path):
     r = check(tmp_path, code(allow=["udp/50000"]))
     assert r.returncode == 0 and "inbound allowed: udp/50000" in r.stdout
+
+
+def test_the_sensor_ports_of_the_code_are_the_ports_of_the_installer(tmp_path):
+    r = check(tmp_path, code(allow=["tcp/22", "udp/50010", "udp/50020"]))
+    assert r.returncode == 0 and "sensor ports: 50010,50020" in r.stdout

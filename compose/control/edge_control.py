@@ -102,7 +102,7 @@ RESTARTABLE = {"cert-renewer", "presence", "supervisor", "router-watchdog", "edg
 # key -> (kind, low, high, service to restart afterwards). A command naming any other key, or a bad value, is refused as a whole.
 ENV_FILE = os.path.join(SCRIPTS, "..", "compose", ".env")
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
-DENIED = {"EDGE_CONTROL_ROOT", "EDGE_CONTROL_SIGNERS"}      # changing these remotely could hand the router to someone else or lock the gateway out
+DENIED = {"EDGE_CONTROL_ROOT", "EDGE_CONTROL_SIGNERS", "EDGE_MODE"}      # changing these remotely could hand the router to someone else or lock the gateway out
 CONFIGURABLE = {
     "EDGE_TRANSLATE": ("flag", 0, 1, "edge-translate"),
     "EDGE_TRANSLATE_CATEGORIES": ("categories", 1, 255, "edge-translate"),

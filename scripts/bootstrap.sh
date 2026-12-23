@@ -79,6 +79,10 @@ unset PARSED
 LEFT=$(( EXPIRES - $(date +%s) ))
 echo "Enrollment code for ${NAME}: valid for another $(( LEFT / 60 )) min"
 echo "  NetBird: ${NB_URL}   CA: ${CA_URL} (root ${CA_FP:0:16}...)   inbound allowed: ${ALLOW}"
+# What the firewall opens for sensors is what the installer listens on.
+UDP_INGRESS_PORT="${UDP_INGRESS_PORT:-$(tr ' ' '\n' <<<"$ALLOW" | sed -n 's#^udp/##p' | paste -sd,)}"
+export UDP_INGRESS_PORT="${UDP_INGRESS_PORT:-none}"
+echo "  sensor ports: ${UDP_INGRESS_PORT}"
 if [[ $CHECK_ONLY == 1 ]]; then
     echo "Plan: firewall (inbound default deny) -> NetBird join as ${NAME} -> certificate ${NAME} -> install -> self-check"
     exit 0

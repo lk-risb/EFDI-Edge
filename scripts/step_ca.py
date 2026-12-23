@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Certificate of this router from a step-ca, over its HTTP interface: no step program or Docker needed. Runs on Linux, Windows and macOS.
+
+  step_ca.py <CA URL> <SHA-256 of the root> <name> <folder>       asks for the one-time token (or EFDI_STEP_TOKEN), writes <name>-cert.pem, <name>-key.pem, efdi-ca-root.pem
+"""
+import datetime
+import getpass
+import http.client
+import json
+import os
+import ssl
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+
+def _call(url: str, path: str, context: ssl.SSLContext, body: dict | None = None) -> dict:
+    where = urlsplit(url)
+    if where.scheme != "https":
+        raise ValueError("the CA address must start with https://")
+    connection = http.client.HTTPSConnection(where.hostname, where.port or 443, timeout=15, context=context)
+    try:
+        connection.request("POST" if body is not None else "GET", path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        text = response.read(1 << 20)
+    except http.client.HTTPException as exc:         # no CA at that address: the next one may answer
+        raise OSError("no usable answer ({})".format(type(exc).__name__)) from None
+    finally:
+        connection.close()
+    if response.status not in (200, 201):
+        raise ValueError("the CA refused the request (HTTP {}): the token may be used, expired or made for another name".format(response.status))
+    return json.loads(text)
+
+
+def _chain(answer: dict, key) -> str:
+    """The new certificate and those above it; ValueError when the answer holds no certificate for this key."""
+    try:
+        text = "".join(answer.get("certChain") or [answer["crt"], answer.get("ca", "")])
+        if x509.load_pem_x509_certificates(text.encode())[0].public_key() == key:
+            return text
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    raise ValueError("the CA answered without a certificate for this router")
+
+
+def _write(path: Path, text: str, secret: bool = False) -> None:
+    """In one step: a stop in between leaves the old file."""
+    fresh = path.with_name(path.name + ".new")
+    fresh.unlink(missing_ok=True)
+    with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if secret else 0o644), "w", newline="\n") as file:
+        file.write(text)
+    if secret and sys.platform == "win32":           # the mode above means nothing there: only this user, the system and the administrators
+        subprocess.run(["icacls", str(fresh), "/inheritance:r", "/grant:r", getpass.getuser() + ":F", "*S-1-5-18:F", "*S-1-5-32-544:F"], check=True, capture_output=True)
+    os.replace(fresh, path)
+
+
+def check(root: Path, cert: Path, key: Path, name: str) -> x509.Certificate:
+    """The three files fit together, the certificate is this router's and is valid now; ValueError with the reason if not."""
+    try:
+        chain = x509.load_pem_x509_certificates(cert.read_bytes())
+        roots = x509.load_pem_x509_certificates(root.read_bytes())
+        secret = serialization.load_pem_private_key(key.read_bytes(), None)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError("no usable certificate: {}".format(exc)) from None
+    leaf = chain[0]
+    names = [a.value for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
+    if names != [name]:
+        raise ValueError("the certificate is for {}, not for {}".format(", ".join(map(str, names)), name))
+    if leaf.public_key() != secret.public_key():
+        raise ValueError("the key does not belong to the certificate")
+    for i, issued in enumerate(chain):
+        for issuer in chain[i + 1:i + 2] + roots:
+            try:
+                issued.verify_directly_issued_by(issuer)
+                break
+            except (ValueError, TypeError, InvalidSignature):
+                continue
+        else:
+            raise ValueError("the certificate does not come from this CA root")
+        if issuer in roots:
+            break
+    else:
+        raise ValueError("the certificate does not come from this CA root")
+    if not leaf.not_valid_before_utc <= datetime.datetime.now(datetime.UTC) < leaf.not_valid_after_utc:
+        raise ValueError("the certificate is valid from {} to {}: check the clock, or get a new one".format(leaf.not_valid_before_utc, leaf.not_valid_after_utc))
+    return leaf
+
+
+def request(url: str, fingerprint: str, token: str, name: str, folder: Path) -> None:
+    """The key is made here and never leaves this machine."""
+    fingerprint = fingerprint.lower().replace(":", "")
+    blind = ssl.create_default_context()
+    blind.check_hostname, blind.verify_mode = False, ssl.CERT_NONE       # nothing is trusted yet: the root counts only when it has the fingerprint
+    try:
+        root = _call(url, "/root/" + fingerprint, blind)["ca"]
+        if x509.load_pem_x509_certificate(root.encode()).fingerprint(hashes.SHA256()).hex() != fingerprint:
+            raise ValueError
+    except (ValueError, KeyError):
+        raise ValueError("this CA has no root with that fingerprint") from None
+    key = ec.generate_private_key(ec.SECP256R1())
+    wanted = (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+              .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), False).sign(key, hashes.SHA256()))
+    answer = _call(url, "/1.0/sign", ssl.create_default_context(cadata=root), {"csr": wanted.public_bytes(serialization.Encoding.PEM).decode(), "ott": token})
+    chain = _chain(answer, key.public_key())
+    folder.mkdir(parents=True, exist_ok=True)
+    _write(folder / "efdi-ca-root.pem", root)
+    _write(folder / (name + "-key.pem"),
+           key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode(), secret=True)
+    _write(folder / (name + "-cert.pem"), chain)
+    check(folder / "efdi-ca-root.pem", folder / (name + "-cert.pem"), folder / (name + "-key.pem"), name)
+
+
+def renew(urls: list[str], root: Path, cert: Path, key: Path, now: float | None = None) -> bool:
+    """A new certificate for the same key when a third of its life is left (as step does). False = still fresh. ValueError: no CA gave one."""
+    leaf = x509.load_pem_x509_certificates(cert.read_bytes())[0]
+    start, end = leaf.not_valid_before_utc.timestamp(), leaf.not_valid_after_utc.timestamp()
+    if (now or datetime.datetime.now().timestamp()) < end - (end - start) / 3:
+        return False
+    context = ssl.create_default_context(cafile=str(root))
+    context.load_cert_chain(cert, key)
+    for url in urls:
+        try:
+            answer = _call(url, "/1.0/renew", context, {})
+        except OSError as exc:                       # this CA does not answer: ask the next one. A refusal is final
+            print("CA {}: {}".format(url, exc), flush=True)
+            continue
+        _write(cert, _chain(answer, leaf.public_key()))
+        return True
+    raise ValueError("no CA answered")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 5:
+        sys.exit(__doc__)
+    try:
+        request(sys.argv[1], sys.argv[2], os.environ.pop("EFDI_STEP_TOKEN", "") or getpass.getpass("One-time token of the CA: "), sys.argv[3], Path(sys.argv[4]))
+    except (ValueError, OSError) as exc:
+        sys.exit("no certificate: {}".format(exc))
+    print("certificate for {} written to {}".format(sys.argv[3], sys.argv[4]))

@@ -17,7 +17,7 @@ Unattended: `EFDI_SETUP_ARCH`, `EFDI_SETUP_ENV`, `EFDI_SETUP_PM`, `EFDI_SETUP_RO
 ## Checklist
 
 1. *router*: correct clock (`date -u`), NetBird connected. A router OS also needs the pod ([05](05-edge-hardware.md)).
-2. Optional LAN for sensors: for example `10.0.0.1/29`, DHCP start 2, limit 5. Change it while connected over NetBird. On RutOS, add no port forward and do not use "Open ports on router" for UDP 50000.
+2. Optional LAN for sensors: for example `10.0.0.1/29`, DHCP start 2, limit 5. Change it while connected over NetBird. On RutOS, add no port forward and do not use "Open ports on router" for the sensor ports.
 3. *gateway*: add the router's namespace (`xx/org/site-a-edge`) under **Config → Edge routers** and apply.
 4. *gateway*: to decode this router's ASTERIX, set these (WebUI, Sensors and data sources) and restart `asterix-bridge`:
    ```

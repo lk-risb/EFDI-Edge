@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 import pytest
 
@@ -90,6 +92,27 @@ def test_a_taken_over_service_reaches_neither_docker_nor_keys_nor_the_program(tr
 
 
 UNCONFINED = r"supervisor\.py|renew-step-identities\.sh"
+
+
+@needs_namespaces
+def test_a_state_file_that_is_replaced_at_that_moment_does_not_stop_the_start(tree):
+    """Another program writes its state files anew all the time: seen on a real start, the service then did not come up."""
+    state, stop = tree / "compose" / "state", threading.Event()
+
+    def writer():
+        while not stop.is_set():
+            (state / "last-known-time.new").write_text("1")
+            os.replace(state / "last-known-time.new", state / "last-known-time")
+            time.sleep(0.005)
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        env = {**os.environ, "HOME": str(tree / "home"), "POD_STATE_DIR": str(state)}
+        starts = [subprocess.run(["bash", str(tree / "scripts" / "confine.sh"), "presence", "true"], env=env, capture_output=True, text=True) for _ in range(25)]
+    finally:
+        stop.set()
+        thread.join()
+    assert [start.stderr for start in starts if start.returncode] == []
 
 
 def test_every_service_starts_through_it():

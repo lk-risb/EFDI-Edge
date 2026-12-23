@@ -27,10 +27,11 @@ fi
 ISOLATED="${EFDI_POD_ISOLATED:-0}"
 if [ "$ISOLATED" = 1 ]; then
     NET="${EFDI_POD_NET:-efdi-pod-net}"; SUBNET="${EFDI_POD_SUBNET:-172.31.77.0/24}"
-    UDP_BIND="${EFDI_POD_UDP_BIND:-}"; UDP_PORT="${EFDI_POD_UDP_PORT:-50000}"
+    UDP_BIND="${EFDI_POD_UDP_BIND:-}"; UDP_PORTS="${EFDI_POD_UDP_PORT:-50000}"      # comma-separated: the same ports as in the installer
     [ -n "$UDP_BIND" ] || { echo "isolated mode needs EFDI_POD_UDP_BIND (the router's LAN address the sensors send to)" >&2; exit 1; }
     docker network inspect "$NET" >/dev/null 2>&1 || docker network create --subnet "$SUBNET" "$NET" >/dev/null
-    NETWORK_ARGS="--network $NET -p $UDP_BIND:$UDP_PORT:$UDP_PORT/udp -e EFDI_NETWORK_ISOLATED=1"
+    NETWORK_ARGS="--network $NET -e EFDI_NETWORK_ISOLATED=1"
+    for port in $(echo "$UDP_PORTS" | tr ',' ' '); do NETWORK_ARGS="$NETWORK_ARGS -p $UDP_BIND:$port:$port/udp"; done
 else
     iface="${EFDI_NETBIRD_IFACE:-wt0}"
     ip -4 addr show "$iface" 2>/dev/null | grep -q 'inet ' \

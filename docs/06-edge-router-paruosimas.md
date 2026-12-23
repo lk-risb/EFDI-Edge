@@ -17,7 +17,7 @@ Be klausimų: `EFDI_SETUP_ARCH`, `EFDI_SETUP_ENV`, `EFDI_SETUP_PM`, `EFDI_SETUP_
 ## Checklist'as
 
 1. *router*: teisingas laikrodis (`date -u`), prijungtas NetBird. Router'io OS'ui reikia ir pod'o ([05](05-edge-iranga.md)).
-2. Nebūtinas sensorių LAN: pvz., `10.0.0.1/29`, DHCP start 2, limit 5. Keiskite prisijungę per NetBird. RutOS'e UDP 50000 nedarykite port forward ir nenaudokite „Open ports on router".
+2. Nebūtinas sensorių LAN: pvz., `10.0.0.1/29`, DHCP start 2, limit 5. Keiskite prisijungę per NetBird. RutOS'e sensorių port'ams nedarykite port forward ir nenaudokite „Open ports on router".
 3. *gateway*: **Config → Edge routers** pridėkite router'io namespace (`xx/org/site-a-edge`) ir pritaikykite.
 4. *gateway*: kad būtų dekoduotas šio router'io ASTERIX, nustatykite (WebUI, Sensors and data sources) ir perkraukite `asterix-bridge`:
    ```

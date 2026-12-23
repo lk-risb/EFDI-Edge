@@ -110,6 +110,23 @@
         key_exprs: ["${INBOUND_NAMESPACE}/**"],
       },
       {
+        // A router above may ask for more than this router has (`<prefix>/**` instead of this router's own keys): Zenoh drops a subscription that is wider
+        // than the allowed keys, and the other side then hears nothing. What leaves is still only what pod-firstparty names.
+        id: "wide-interest",
+        messages: ["declare_subscriber", "declare_liveliness_subscriber"],
+        flows: ["ingress"],
+        permission: "allow",
+        key_exprs: ["**"],
+      },
+      {
+        // Only for a router on its own (the installers add it to the policy below): the router above it gets the data and puts none in.
+        id: "no-data-from-above",
+        messages: ["put", "delete", "reply"],
+        flows: ["ingress"],
+        permission: "deny",
+        key_exprs: ["${DATA_TOPIC_ROOT}/**", "${DATA_TOPIC_ROOT}/**/@adv/**"],
+      },
+      {
         // Admin-space introspection: read-only (query/reply), no put/delete/subscribe —
         // lets a local mTLS client (e.g. the Zenoh admin GUI) read the router's own
         // session/transport info via `get("@/**")`. Never grants write access to @/**.
@@ -133,7 +150,7 @@
       },
     ],
     policies: [
-      { rules: ["pod-firstparty", "pod-inbound", "pod-admin-introspect"], subjects: ["mtls-peer"] },
+      { rules: ["pod-firstparty", "pod-inbound", "pod-admin-introspect", "wide-interest"${STANDALONE_RULE}], subjects: ["mtls-peer"] },
       { rules: ["pod-firstparty", "pod-inbound", "pod-admin-introspect"], subjects: ["local-tcp"] },
     ],
   },

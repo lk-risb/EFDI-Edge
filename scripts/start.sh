@@ -167,9 +167,9 @@ declare -A SVC_DESC=(
     [supervisor]="Restarts a crashed service"
     [presence]="Liveliness presence tokens (fabric node visibility in panoscope)"
     [router-watchdog]="Restarts the local Zenoh router if it stops accepting clients (on unless ROUTER_WATCHDOG=0)"
-    [edge-udp-ingress]="UDP dump port: every datagram on one LAN port goes into Zenoh unchanged (raw/udp/ingress)"
+    [edge-udp-ingress]="Data ports: sensors on the network and programs on this machine, into Zenoh unchanged"
     [edge-control]="Signed commands from the gateway (status, restart a service) on ctl/cmd"
-    [edge-translate]="Optional: translate the raw ASTERIX of this router to SAPIENT, JSON and protobuf here (off unless EDGE_TRANSLATE=1)"
+    [edge-translate]="Translates to SAPIENT, JSON and protobuf here: AARTOS on this machine, every format when standalone, ASTERIX when EDGE_TRANSLATE=1"
 )
 
 # ── Ready check — 0=can start, 1=missing config ───────────────────────────
@@ -183,8 +183,8 @@ svc_ready() {
                -f "${EFDI_STEP_RENEW_KEY_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-key.pem}" ]]
             ;;
         presence|edge-udp-ingress) [[ -n "${PARTNER_NAMESPACE:-}" ]] ;;
-        edge-translate) [[ "${EDGE_TRANSLATE:-0}" == "1" && -n "${PARTNER_NAMESPACE:-}" ]] ;;
-        edge-control) [[ -n "${PARTNER_NAMESPACE:-}" && -r "${EDGE_CONTROL_ROOT:-${EFDI_CERT_DIR}/efdi-ca-root.pem}" ]] ;;
+        edge-translate) [[ ( "${EDGE_TRANSLATE:-$([[ "${EDGE_MODE:-}" != standalone ]] || echo 1)}" == "1" || "${EDGE_LOCAL_PORTS:-}" == *aartos:* ) && -n "${PARTNER_NAMESPACE:-}" ]] ;;
+        edge-control) [[ "${EDGE_MODE:-gateway}" != "standalone" && -n "${PARTNER_NAMESPACE:-}" && -r "${EDGE_CONTROL_ROOT:-${EFDI_CERT_DIR}/efdi-ca-root.pem}" ]] ;;
         router-watchdog) [[ "${ROUTER_WATCHDOG:-1}" != "0" ]] ;;
         *)        return 0 ;;
     esac
@@ -270,9 +270,9 @@ pid_has_args() {
 
 is_running() {
     local f="$PID_DIR/$1.pid" pid cmd live_pid
-    if [[ "$1" == "edge-translate" && -z "${2:-}" ]]; then      # one process per ASTERIX category: running when any of them is
+    if [[ "$1" == "edge-translate" && -z "${2:-}" ]]; then      # one process per format: running when any of them is
         local child_file
-        for child_file in "$PID_DIR"/edge-translate-cat*.pid; do
+        for child_file in "$PID_DIR"/edge-translate-*.pid; do
             [[ -e "$child_file" ]] || continue
             child_file="${child_file##*/}"
             is_running "${child_file%.pid}" && return 0
@@ -454,14 +454,21 @@ launch() {
         edge-translate)
             # Optional: the ASTERIX translators of the gateway, unchanged, read this router's own raw ASTERIX and publish each
             # object as SAPIENT, JSON and protobuf (the router stays send-only). Needs the protobuf compiler, installed on first use.
-            local category
-            "$PYTHON" -c 'import grpc_tools.protoc' 2>/dev/null ||
+            # Which formats: scripts/edge.py routes. In a stack a process each, for a small router with several cores; a router on its own
+            # reads them all, so it has one process.
+            local routes route
+            routes="$(EFDI_LOG_STAMP=0 "$PYTHON" "$SCRIPT_DIR/scripts/edge.py" routes)"     # no time in front: these are names
+            "$PYTHON" -c 'import grpc_tools.protoc, defusedxml' 2>/dev/null ||
                 "$PYTHON" -m pip install --quiet -r "$COMPOSE_DIR/requirements-translate.txt"
             EFDI_PROTOC_PYTHON="$PYTHON" "$SCRIPT_DIR/scripts/generate-protobuf.sh" >/dev/null
-            for category in $(printf '%s' "${EDGE_TRANSLATE_CATEGORIES:-34,48}" | tr ',' ' '); do
-                [[ "$category" =~ ^[0-9]+$ ]] || continue
-                _start "edge-translate-cat${category}" ../transformer/main.py "cat${category}@zenoh"
-            done
+            if [[ "${EDGE_MODE:-}" == standalone ]]; then
+                # shellcheck disable=SC2086  # one argument for each route
+                _start edge-translate-all ../transformer/main.py $routes
+            else
+                for route in $routes; do
+                    _start "edge-translate-${route%@*}" ../transformer/main.py "$route"
+                done
+            fi
             ;;
 
         cert-renewer)
@@ -669,7 +676,7 @@ printf "\n${BOLD}Starting selected services…${R}\n\n"
 
 for svc in "${SERVICES[@]}"; do
     [[ "${sel[$svc]}" == "1" ]] || continue
-    launch "$svc"
+    if svc_ready "$svc"; then launch "$svc"; else printf "  ${DIM}[skip]${R}  %-16s not set up\n" "$svc"; fi
 done
 
 save_launcher_state

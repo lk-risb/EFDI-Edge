@@ -1,6 +1,8 @@
 # 08 — Translation on the router
 
-By default the router sends raw data and the gateway decodes it. With `edge-translate` the router also translates ASTERIX, with the same code as the gateway (`transformer/`).
+In the stack the router sends raw data and the gateway decodes it. With `edge-translate` the router also translates ASTERIX, with the same code as the gateway (`transformer/`). The data of an AARTOS program on this machine is always translated here.
+
+A standalone router translates everything by itself: see [09](09-on-its-own.md). The rest of this page is about the stack.
 
 ## Turn it on
 
@@ -20,7 +22,7 @@ Start the services. The first start installs `compose/requirements-translate.txt
 | Raw frames | still sent, so the gateway can decode them again |
 | Direction | nothing comes down to the translator |
 
-On the gateway, name the router in the translated roots so tracks do not appear twice (`TRANSLATED_ROOTS`, `EDGE_TRANSLATES_ROOTS`).
+The gateway takes the tracks of every router on its Config page list **Edge routers**. When this router translates ASTERIX, also name it in the gateway's `EDGE_TRANSLATES_ROOTS`, or its radar tracks appear twice.
 
 ## Capacity
 

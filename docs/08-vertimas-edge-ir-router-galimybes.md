@@ -1,6 +1,8 @@
 # 08 — Vertimas router'yje
 
-Pagal nutylėjimą router'is siunčia raw duomenis, o dekoduoja gateway'as. Su `edge-translate` router'is verčia ir ASTERIX tuo pačiu kodu kaip gateway'as (`transformer/`).
+Stack'e router'is siunčia raw duomenis, o dekoduoja gateway'as. Su `edge-translate` router'is verčia ir ASTERIX tuo pačiu kodu kaip gateway'as (`transformer/`). Toje pačioje mašinoje veikiančios AARTOS programos duomenys visada verčiami čia.
+
+Savarankiškas router'is viską verčia pats: žr. [09](09-savarankiskas-router.md). Toliau šiame puslapyje kalbama apie stack'ą.
 
 ## Įjungimas
 
@@ -20,7 +22,7 @@ Paleiskite paslaugas. Pirmas paleidimas įdiegia `compose/requirements-translate
 | Raw kadrai | toliau siunčiami, kad gateway'as galėtų dekoduoti iš naujo |
 | Kryptis | žemyn į translator niekas neateina |
 
-Gateway'uje įrašykite router'į į išverstų root'ų sąrašus, kad track'ai nesidubliuotų (`TRANSLATED_ROOTS`, `EDGE_TRANSLATES_ROOTS`).
+Gateway'as ima visų savo Config puslapio sąrašo **Edge routers** router'ių track'us. Kai šis router'is verčia ASTERIX, įrašykite jį ir į gateway'o `EDGE_TRANSLATES_ROOTS`, kitaip jo radarų track'ai atsiras du kartus.
 
 ## Našumas
 

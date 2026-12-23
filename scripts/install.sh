@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # install.sh — EFDI-Edge router installer
-# Configures compose/.env, Python venv, enrolls this router with a parent
-# EFDI gateway, and starts the Zenoh router + local control plane.
+# Configures compose/.env and the Python venv, asks which ports to take data from, and starts the Zenoh router and its services.
+# The router works with a gateway (it then gets a certificate and is managed from there) or on its own.
 # Run as the deployment user (not root) on bare-metal Debian.
 #
 # Unattended (Ansible, scripts): EFDI_INSTALL_UNATTENDED=1 stops every prompt reading the terminal; each answers from the environment
 # variable named like the value it sets (see scripts/_ask.sh). The fixed questions have their own variables:
+#   EDGE_MODE=gateway|t2|standalone          (default gateway)
+#   UDP_INGRESS_PORT=50000,50010|none        (sensors on the network)
+#   EDGE_LOCAL_PORTS=udp:50020,aartos:54664  (programs on this machine; default none)
 #   EFDI_INSTALL_ACTION=reconfigure|cancel   (an installation already exists)
 #   EFDI_INSTALL_CONNECT=yes|no              (join NetBird now; the setup key comes from NETBIRD_SETUP_KEY)
 #   EFDI_INSTALL_YES=1                       (accept the final "Proceed?")
@@ -149,14 +152,14 @@ cat <<'BANNER'
 =================================================
 BANNER
 echo -e "${NC}"
-echo "  Zenoh router + remote control plane. No local WebUI — configured"
-echo "  and restarted by signed commands from a parent zenoh-gateway."
+echo "  Takes data from sensors and programs and puts it into Zenoh."
+echo "  Works with a gateway, or on its own."
 echo ""
 
 # Numbered, framed step banners (
 # "====\n[N/TOTAL] Title...\n====" style), overriding the plain underlined
 # section() defined above for the rest of this script.
-TOTAL_STEPS=10
+TOTAL_STEPS=11
 STEP=0
 SECTION_TITLE=""
 _SECTION_RULE="$(printf '=%.0s' $(seq 1 70))"
@@ -322,6 +325,32 @@ if (( DOCKER_JUST_INSTALLED )); then
 fi
 section_done
 
+# ── Part of the stack, or on its own ──────────────────────────────────────────
+section "Mode"
+echo "  1) Stack: the data goes to a gateway, which translates it and manages this router. Needs a certificate."
+echo "  2) Standalone: a Zenoh router and the translator on this machine. Needs no gateway or certificate; can send on to another router."
+_had_mode="$(env_value EDGE_MODE)"
+case "$_had_mode" in standalone) _mode_default=2 ;; *) _mode_default=1 ;; esac
+ask EDGE_MODE "1 or 2" "$_mode_default"
+case "$EDGE_MODE" in
+    1|stack)
+        echo "  1) Directly to the gateway, over the NetBird mesh"
+        echo "  2) Through a T2 (an intermediate router); this machine only has to reach the T2"
+        [ "$_had_mode" = t2 ] && _parent_default=2 || _parent_default=1
+        ask EDGE_PARENT "1 or 2" "$_parent_default"
+        case "$EDGE_PARENT" in
+            1|gateway) EDGE_MODE=gateway ;;
+            2|t2) EDGE_MODE=t2 ;;
+            *) warn "EDGE_PARENT '$EDGE_PARENT': answer 1 or 2 (gateway or t2)."; exit 2 ;;
+        esac ;;
+    gateway|t2) ;;
+    2|standalone) EDGE_MODE=standalone ;;
+    *) warn "EDGE_MODE '$EDGE_MODE': answer 1 or 2 (stack or standalone)."; exit 2 ;;
+esac
+[ "$EDGE_MODE" != t2 ] || warn "This router drops its data until the gateway's first command arrives through the T2: the T2 must pass commands on."
+ok "Mode: $EDGE_MODE"
+section_done
+
 # ── Networking (NetBird mesh) ──────────────────────────────────────────────────
 # This router reaches its parent zenoh-gateway over the same mesh VPN every
 # other EFDI pod uses.
@@ -329,7 +358,9 @@ section "Networking"
 _NB_IFACE="${EFDI_NETBIRD_IFACE:-wt0}"
 _NB_IP=$(ip addr show "$_NB_IFACE" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -1) || true
 
-if [ -n "$_NB_IP" ]; then
+if [ "$EDGE_MODE" != gateway ]; then
+    ok "No mesh network needed"
+elif [ -n "$_NB_IP" ]; then
     ok "NetBird connected ($_NB_IP)"
 elif [ "${EFDI_NETWORK_ISOLATED:-0}" = 1 ]; then
     ok "isolated pod network: NetBird runs on the host, the pod reaches it through the router"
@@ -388,11 +419,12 @@ section_done
 # parent's zenoh-admin WebUI (its /api/pki/enroll route), and receives back
 # signed certificates.
 # Remote control comes later, as signed commands over Zenoh (edge-control).
-section "Enrollment with the parent zenoh-gateway"
-echo "  This router needs a one-time enrollment token from whoever manages"
-echo "  the parent zenoh-gateway's WebUI."
-echo ""
-ask GATEWAY_WEBUI_URL "Parent zenoh-gateway WebUI base URL (e.g. https://zenoh-gateway.example)"
+section "Name, connection and data ports"
+if [ "$EDGE_MODE" = gateway ]; then
+    ask GATEWAY_WEBUI_URL "Gateway WebUI base URL (e.g. https://gateway.example.org)"
+else
+    GATEWAY_WEBUI_URL=""
+fi
 ask PARTNER_NAMESPACE "This router's namespace (short identifier ending in -edge, e.g. site-alpha-radar-edge)" "$([[ "${NETBIRD_PEER_NAME:-}" == *-edge ]] && echo "$NETBIRD_PEER_NAME")"
 # The name becomes the router's certificate name, and the gateway tells layers apart by its ending (-gateway, -inter, -edge): an edge
 # router is restricted to sending data up only when its name ends in -edge, so a router named otherwise is refused here.
@@ -405,7 +437,15 @@ done
 # The router resolves names through its host's DNS. In the Debian pod on a Teltonika that resolver does not know the NetBird mesh
 # names, so a name like tls/zenoh-gateway.example.org:7447 would never connect, silently. Ask again until the host resolves (or is an address).
 while true; do
-    ask ZENOH_FABRIC_ENDPOINT "Parent Zenoh fabric endpoint to dial (e.g. tls/zenoh-gateway.example:7447, or tls/<NetBird IP>:7447)"
+    if [ "$EDGE_MODE" = gateway ]; then
+        ask ZENOH_FABRIC_ENDPOINT "Zenoh address of the gateway (e.g. tls/gateway1.example.org:7447, or tls/<NetBird IP>:7447)" "$(env_value ZENOH_FABRIC_ENDPOINT)"
+    elif [ "$EDGE_MODE" = t2 ]; then
+        ask ZENOH_FABRIC_ENDPOINT "Zenoh address of the T2 (e.g. tls/t2.example.org:7447)" "$(env_value ZENOH_FABRIC_ENDPOINT)"
+    else
+        ask_opt ZENOH_FABRIC_ENDPOINT "Another Zenoh router to send the data to (e.g. tls/router.example.org:7447; needs a certificate)" "$(env_value ZENOH_FABRIC_ENDPOINT)"
+        [ -n "$ZENOH_FABRIC_ENDPOINT" ] || break
+        [[ "$ZENOH_FABRIC_ENDPOINT" == tls/* || "$ZENOH_FABRIC_ENDPOINT" == quic/* ]] || { warn "Data leaves this machine only encrypted: write tls/<address>:<port>."; ! _unattended || exit 2; continue; }
+    fi
     _EP_HOST="${ZENOH_FABRIC_ENDPOINT#*/}"; _EP_HOST="${_EP_HOST%:*}"
     if [[ "$_EP_HOST" =~ ^[0-9.]+$ ]] || getent hosts "$_EP_HOST" >/dev/null 2>&1 || [ -n "${EFDI_SKIP_DNS_CHECK:-}" ]; then break; fi
     warn "'$_EP_HOST' does not resolve on this host (a mesh name may be unknown to its DNS). Enter the parent's NetBird address instead, e.g. tls/100.x.y.z:7447."
@@ -413,19 +453,46 @@ while true; do
 done
 # The managed namespace this router enrols under is <prefix>/<router namespace>, so with prefix XX/UNIT and namespace
 # SITE-A-EDGE it is XX/UNIT/SITE-A-EDGE. The prefix used to be fixed to EFDI.
-ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/router namespace)" "${NAMESPACE_PREFIX:-EFDI}"
+ask NAMESPACE_PREFIX "Namespace prefix of the fabric (full namespace = prefix/router namespace)" "${NAMESPACE_PREFIX:-$(_p="$(env_value NAMESPACE_PREFIX)"; echo "${_p:-EFDI}")}"
 [[ "$NAMESPACE_PREFIX" =~ ^[A-Za-z0-9._/-]{1,512}$ ]] || err "Invalid namespace prefix (letters, digits, . _ / - only)."
 export NAMESPACE_PREFIX
 
-# The UDP dump port takes data from anyone who can reach it, and plain UDP cannot carry a password, so the network is the check:
+# Where the data comes from. scripts/data_ports.py checks every port (system ports, ports in use) and says why it refuses one.
+_had_ports="$(env_value UDP_INGRESS_PORT)"; _had_local="$(env_value EDGE_LOCAL_PORTS)"
+data_ports() { "$PYTHON" "$SCRIPT_DIR/scripts/data_ports.py" "$@"; }
+while true; do
+    while true; do
+        ask UDP_INGRESS_PORT "UDP port(s) the sensors on the network send to, comma-separated, 1024 or higher (none: no such sensors)" "${_had_ports:-50000}"
+        _checked="$(data_ports network "$UDP_INGRESS_PORT" --ours "$_had_ports,$_had_local")" && { UDP_INGRESS_PORT="$_checked"; break; }
+        ! _unattended || exit 2
+    done
+    _offered_local="$_had_local"
+    if ! _unattended; then
+        echo "  Data can also come from a program on this machine. Ports in use here now:"
+        data_ports show
+        _offered_local="$(data_ports find --ours "$_had_local")"      # an AARTOS that runs here is offered
+    fi
+    while true; do
+        ask_opt EDGE_LOCAL_PORTS "Port(s) on this machine to take data from, comma-separated (none: no such program)" "$_offered_local"
+        [ -n "$EDGE_LOCAL_PORTS" ] && [ "$EDGE_LOCAL_PORTS" != none ] || { EDGE_LOCAL_PORTS=""; break; }
+        _checked="$(data_ports local "$EDGE_LOCAL_PORTS" --ours "$_had_local" --other "$UDP_INGRESS_PORT")" && { EDGE_LOCAL_PORTS="$_checked"; break; }
+        ! _unattended || exit 2
+    done
+    [ "$UDP_INGRESS_PORT" = none ] && [ -z "$EDGE_LOCAL_PORTS" ] || break
+    warn "There is no port to take data from: give at least one."
+    ! _unattended || exit 2
+done
+# A network port takes data from anyone who can reach it, and plain UDP cannot carry a password, so the network is the check:
 # listen only on the router's LAN address and accept only the sensor network (a /29 holds the router and up to 5 sensors).
-_udp_bind_default="$(env_value UDP_INGRESS_BIND)"
-_udp_allow_default="$(env_value UDP_INGRESS_ALLOW_SOURCE)"
-ask UDP_INGRESS_BIND "Address the UDP dump port listens on (the router's LAN address)" "${_udp_bind_default:-$([ "${EFDI_NETWORK_ISOLATED:-0}" = 1 ] && echo 0.0.0.0 || lan_bind)}"
-ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send to it (CIDR; the router's LAN is offered)" "${_udp_allow_default:-$(lan_network)}"
-[[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address)."
-[[ "$UDP_INGRESS_ALLOW_SOURCE" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?(,[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?)*$ ]] \
-    || err "Invalid sensor network (an IPv4 address or CIDR, comma-separated)."
+if [ "$UDP_INGRESS_PORT" != none ]; then
+    _udp_bind_default="$(env_value UDP_INGRESS_BIND)"
+    _udp_allow_default="$(env_value UDP_INGRESS_ALLOW_SOURCE)"
+    ask UDP_INGRESS_BIND "This router's address on the sensor network" "${_udp_bind_default:-$([ "${EFDI_NETWORK_ISOLATED:-0}" = 1 ] && echo 0.0.0.0 || lan_bind)}"
+    ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send (CIDR; the router's LAN is offered)" "${_udp_allow_default:-$(lan_network)}"
+    [[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address)."
+    [[ "$UDP_INGRESS_ALLOW_SOURCE" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?(,[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?)*$ ]] \
+        || err "Invalid sensor network (an IPv4 address or CIDR, comma-separated)."
+fi
 mkdir -p "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki"
 # A router whose certificates were issued by hand (the parent has no router CA to enrol from) is installed from files placed in
 # ${POD_STATE_DIR}/certs/efdi/ before running this script: <namespace>-cert.pem (leaf, with the intermediate CA after it is fine),
@@ -433,13 +500,20 @@ mkdir -p "$BUNDLE_DIR/efdi" "${POD_STATE_DIR}/pki"
 backup_install_state
 _PRE="$BUNDLE_DIR/efdi"
 _CERT_MODE=""
-if ! { [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; }; then
+if [ -z "$ZENOH_FABRIC_ENDPOINT" ]; then
+    ok "The data stays on this machine: no certificate needed"
+elif ! { [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; }; then
     # Nothing placed by hand: the router can ask the step-ca for its certificate itself (it then renews it by itself, too), or enrol
     # with the parent gateway. For the step-ca, whoever holds the provisioner password makes a one-time token with
     # scripts/pki/new-token.sh and hands it over; the private key is made here and never leaves.
     echo "    1) ask the step-ca for the certificate now (needs a one-time token from scripts/pki/new-token.sh)"
-    echo "    2) enrol with the parent gateway (enrollment token from its WebUI)"
-    ask _CERT_MODE "How should this router get its certificate? (1 or 2)" "${EFDI_CERT_MODE:-1}"
+    if [ "$EDGE_MODE" = gateway ]; then
+        echo "    2) enrol with the gateway (enrollment token from its WebUI)"
+        ask _CERT_MODE "How should this router get its certificate? (1 or 2)" "${EFDI_CERT_MODE:-1}"
+    else
+        echo "    or stop here (Ctrl-C) and put <name>-cert.pem, <name>-key.pem and efdi-ca-root.pem into $_PRE"
+        _CERT_MODE=1
+    fi
     case "$_CERT_MODE" in 1|2) ;; *) err "Answer 1 or 2." ;; esac
     if [ "$_CERT_MODE" = 1 ]; then
         ask EFDI_STEP_CA_URL "step-ca URL" "${EFDI_STEP_CA_URL:-$(env_value EFDI_STEP_CA_URL)}"
@@ -451,7 +525,9 @@ if ! { [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAM
         EFDI_STEP_RENEW_ROOT_PATH="$_PRE/efdi-ca-root.pem"
     fi
 fi
-if [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; then
+if [ -z "$ZENOH_FABRIC_ENDPOINT" ]; then
+    :
+elif [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMESPACE}-key.pem" ] && [ -f "$_PRE/efdi-ca-root.pem" ]; then
     openssl verify -untrusted "$_PRE/${PARTNER_NAMESPACE}-cert.pem" -CAfile "$_PRE/efdi-ca-root.pem" "$_PRE/${PARTNER_NAMESPACE}-cert.pem" >/dev/null 2>&1 \
         || err "The certificate in $_PRE does not verify against efdi-ca-root.pem — put the intermediate CA in that file (or after the leaf) and re-run."
     [ "$(openssl x509 -in "$_PRE/${PARTNER_NAMESPACE}-cert.pem" -noout -pubkey | sha256sum)" = "$(openssl pkey -in "$_PRE/${PARTNER_NAMESPACE}-key.pem" -pubout | sha256sum)" ] \
@@ -482,11 +558,13 @@ section_done
 # reference container-internal paths.
 section "Rendering Zenoh router config"
 mkdir -p "${POD_STATE_DIR}/zenoh/tls" "${POD_STATE_DIR}/zenoh/rocksdb"
+if [ -n "$ZENOH_FABRIC_ENDPOINT" ]; then
 install -m 644 "$BUNDLE_DIR/efdi/${PARTNER_NAMESPACE}-cert.pem" "${POD_STATE_DIR}/zenoh/tls/router-cert.pem"
 install -m 600 "$BUNDLE_DIR/efdi/${PARTNER_NAMESPACE}-key.pem" "${POD_STATE_DIR}/zenoh/tls/router-key.pem"
 # The Docker router runs as uid/gid 10001 (efdi-zenoh-router image): group-readable for it, nobody else.
 chgrp 10001 "${POD_STATE_DIR}/zenoh/tls/router-key.pem" 2>/dev/null && chmod 640 "${POD_STATE_DIR}/zenoh/tls/router-key.pem"
 install -m 644 "$BUNDLE_DIR/efdi/efdi-ca-root.pem" "${POD_STATE_DIR}/zenoh/tls/ca-root.pem"
+fi
 
 DATA_TOPIC_ROOT="${NAMESPACE_PREFIX}/${PARTNER_NAMESPACE}"
 # The inbound namespace is authorized by the parent's signed delegation
@@ -508,16 +586,22 @@ if len(subscribe) == 1:
 fi
 if [ -n "$INBOUND_NAMESPACE" ]; then
     ok "Inbound namespace granted by delegation: ${INBOUND_NAMESPACE}"
+elif [ "$EDGE_MODE" != gateway ]; then
+    INBOUND_NAMESPACE="${DATA_TOPIC_ROOT}"
 else
     warn "Delegation grant has no single inbound 'subscribe' scope — defaulting INBOUND_NAMESPACE to this router's own data root (${DATA_TOPIC_ROOT}). Confirm with the parent fabric admin if bidirectional push is expected."
     INBOUND_NAMESPACE="${DATA_TOPIC_ROOT}"
 fi
-ZENOH_CONNECT_ENDPOINTS="[\"${ZENOH_FABRIC_ENDPOINT}\"]"
+ZENOH_CONNECT_ENDPOINTS="${ZENOH_FABRIC_ENDPOINT:+\"$ZENOH_FABRIC_ENDPOINT\"}"
+ZENOH_CONNECT_ENDPOINTS="[$ZENOH_CONNECT_ENDPOINTS]"
 ZENOH_PLUGINS_LOADING_ENABLED="true"
 export ZENOH_LISTEN_PORT="${ZENOH_LISTEN_PORT:-7447}"
 export ZENOH_LOCAL_TCP_PORT="${ZENOH_LOCAL_TCP_PORT:-7448}"
 export ZENOH_CONNECT_ENDPOINTS PARTNER_NAMESPACE INBOUND_NAMESPACE NAMESPACE_PREFIX DATA_TOPIC_ROOT
 export ZENOH_PLUGINS_LOADING_ENABLED
+STANDALONE_RULE=""
+[ "$EDGE_MODE" != standalone ] || STANDALONE_RULE=', "no-data-from-above"'
+export STANDALONE_RULE
 # Docker mounts the TLS directory at /etc/zenoh/tls; the native zenohd reads it where it is.
 _ZENOH_TLS_DIR="/etc/zenoh/tls"
 [ "$(zenoh_mode)" = native ] && _ZENOH_TLS_DIR="${POD_STATE_DIR}/zenoh/tls"
@@ -530,11 +614,13 @@ if [ -d "${POD_STATE_DIR}/zenoh/config.json5" ]; then
     rmdir "${POD_STATE_DIR}/zenoh/config.json5" 2>/dev/null || true
 fi
 envsubst < "$SCRIPT_DIR/examples/zenoh-router.json5.tmpl" > "${POD_STATE_DIR}/zenoh/config.json5"
+# Without a certificate there is nothing to listen with: only the port inside this machine stays.
+[ -n "$ZENOH_FABRIC_ENDPOINT" ] || sed -i 's#"tls/0\.0\.0\.0:[0-9]*", ##' "${POD_STATE_DIR}/zenoh/config.json5"
 # Optional edge-to-edge mesh (EDGE_MESH_PEERS / EDGE_MESH_KEYS in compose/.env; dormant when empty): scripts/mesh_config.py.
 python3 "$SCRIPT_DIR/scripts/mesh_config.py" "${POD_STATE_DIR}/zenoh/config.json5" \
     --peers "$(env_value EDGE_MESH_PEERS)" --keys "$(env_value EDGE_MESH_KEYS)" --state "${POD_STATE_DIR}/mesh.json" --upstream "$(env_value EDGE_MESH_UPSTREAM)" >/dev/null \
     || [ $? -eq 10 ] || warn "Edge mesh settings were not applied (see scripts/mesh_config.py)"
-ok "Zenoh config written: ${POD_STATE_DIR}/zenoh/config.json5 (mTLS, connects to ${ZENOH_FABRIC_ENDPOINT})"
+ok "Zenoh config written: ${POD_STATE_DIR}/zenoh/config.json5 (${ZENOH_FABRIC_ENDPOINT:+mTLS, connects to }${ZENOH_FABRIC_ENDPOINT:-this machine only})"
 # Small OS journal (little RAM, flash): scripts/install-journald-cap.sh, EFDI_JOURNAL_MAX / EFDI_JOURNAL_RUNTIME_MAX in compose/.env.
 "$SCRIPT_DIR/scripts/install-journald-cap.sh" || warn "journal cap not set (see scripts/install-journald-cap.sh)"
 # CRL check (EFDI_CRL_MIRRORS in compose/.env; off while it is empty): the first fetch now, then revocation_list while a CRL file exists
@@ -546,17 +632,17 @@ python3 "$SCRIPT_DIR/scripts/crl_config.py" "${POD_STATE_DIR}/zenoh/config.json5
     || [ $? -eq 10 ] || warn "revocation_list not set in the router config (see scripts/crl_config.py)"
 section_done
 
-UDP_INGRESS_PORT="$(env_value UDP_INGRESS_PORT)"
-UDP_INGRESS_PORT="${UDP_INGRESS_PORT:-50000}"
-
 # ── Summary ────────────────────────────────────────────────────────────────────
 echo ""
 echo -e "${BOLD}── Summary ──────────────────────────────────────────────────────────${NC}"
 echo "  PARTNER_NAMESPACE : $PARTNER_NAMESPACE"
 echo "  POD_STATE_DIR     : $POD_STATE_DIR"
 echo "  ZENOH_ENDPOINT    : $ZENOH_LOCAL_ENDPOINT"
-echo "  Fabric endpoint   : $ZENOH_FABRIC_ENDPOINT"
-echo "  Parent gateway    : $GATEWAY_WEBUI_URL"
+echo "  Mode              : $EDGE_MODE"
+echo "  Sends to          : ${ZENOH_FABRIC_ENDPOINT:-nowhere, the data stays on this machine}"
+[ -z "$GATEWAY_WEBUI_URL" ] || echo "  Gateway           : $GATEWAY_WEBUI_URL"
+echo "  Sensor ports (UDP): $UDP_INGRESS_PORT"
+echo "  Ports in here     : ${EDGE_LOCAL_PORTS:-none}"
 echo ""
 if [ "${EFDI_INSTALL_YES:-0}" = 1 ]; then _CONFIRM=Y; else read -rp "$(echo -e "  ${BOLD}Proceed?${NC} [Y/n]: ")" _CONFIRM; fi
 [[ "${_CONFIRM:-Y}" =~ ^[Yy] ]] || { echo "Aborted."; exit 0; }
@@ -569,10 +655,11 @@ printf '%s\n' "${NAMESPACE_PREFIX}" > "${POD_STATE_DIR}/data-topic-prefix"
 section "Writing compose/.env"
 
 EXTRA_LINES=""
+UDP_INGRESS_DISPATCH="$(env_value UDP_INGRESS_DISPATCH)"; UDP_INGRESS_DISPATCH="${UDP_INGRESS_DISPATCH:-asterix,cot,nvg,json}"
 # Settings of the HTTP control agent that routers had until 22 December 2026, two of them secrets: taken out of an old compose/.env. Same line in update.sh.
 RETIRED_KEYS="EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_TOKEN|EFDI_SHELL_CONTROL_HOST|EFDI_SHELL_CONTROL_PORT|ZENOH_ADMIN_SECRET_KEY"
 if [ -f "$ENV_FILE" ]; then
-    MANAGED_KEYS="POD_STATE_DIR|PARTNER_NAMESPACE|NAMESPACE_PREFIX|DATA_NAMESPACE_PREFIX|POD_ID"
+    MANAGED_KEYS="EDGE_MODE|EDGE_LOCAL_PORTS|POD_STATE_DIR|PARTNER_NAMESPACE|NAMESPACE_PREFIX|DATA_NAMESPACE_PREFIX|POD_ID"
     MANAGED_KEYS+="|BUNDLE_DIR|EFDI_CERT_DIR|GATEWAY_WEBUI_URL"
     MANAGED_KEYS+="|ZENOH_LOCAL_ENDPOINT|ZENOH_LISTEN_PORT|ZENOH_LOCAL_TCP_PORT|ZENOH_LOG|ZENOH_FABRIC_ENDPOINT"
     MANAGED_KEYS+="|$RETIRED_KEYS"
@@ -586,6 +673,7 @@ fi
     echo "# DO NOT commit to version control."
     echo ""
     echo "# ── Router identity ───────────────────────────────────────────────────"
+    echo "EDGE_MODE=${EDGE_MODE}"
     echo "POD_STATE_DIR=${POD_STATE_DIR}"
     echo "PARTNER_NAMESPACE=${PARTNER_NAMESPACE}"
     echo "NAMESPACE_PREFIX=${NAMESPACE_PREFIX}"
@@ -604,7 +692,7 @@ fi
     echo "ZENOH_LOCAL_TCP_PORT=7448"
     echo "ZENOH_LOG=info"
     echo ""
-    echo "# ── UDP dump port (edge-udp-ingress): every datagram goes into Zenoh unchanged ─"
+    echo "# ── Data ports (edge-udp-ingress): everything goes into Zenoh unchanged ─"
     # Certificates from the step-ca renew themselves: cert-renewer needs the CA's address and root (kept from an earlier install).
     EFDI_STEP_CA_URL="${EFDI_STEP_CA_URL:-$(env_value EFDI_STEP_CA_URL)}"
     EFDI_STEP_RENEW_ROOT_PATH="${EFDI_STEP_RENEW_ROOT_PATH:-$(env_value EFDI_STEP_RENEW_ROOT_PATH)}"
@@ -613,9 +701,10 @@ fi
         echo "EFDI_STEP_RENEW_ROOT_PATH=${EFDI_STEP_RENEW_ROOT_PATH:-$_PRE/efdi-ca-root.pem}"
     fi
     echo "UDP_INGRESS_PORT=${UDP_INGRESS_PORT}"
-    echo "UDP_INGRESS_BIND=${UDP_INGRESS_BIND}"
-    echo "UDP_INGRESS_ALLOW_SOURCE=${UDP_INGRESS_ALLOW_SOURCE}"
-    echo "UDP_INGRESS_DISPATCH=asterix,cot,nvg"
+    echo "UDP_INGRESS_BIND=${UDP_INGRESS_BIND:-}"
+    echo "UDP_INGRESS_ALLOW_SOURCE=${UDP_INGRESS_ALLOW_SOURCE:-}"
+    echo "UDP_INGRESS_DISPATCH=${UDP_INGRESS_DISPATCH}"
+    echo "EDGE_LOCAL_PORTS=${EDGE_LOCAL_PORTS}"
     echo ""
     if [ -n "$EXTRA_LINES" ]; then
         echo ""
@@ -691,6 +780,10 @@ echo "  Stop    : ./stop.sh"
 echo "  Logs    : tail -f ${POD_STATE_DIR}/logs/<service>.log"
 echo "  Config  : $ENV_FILE"
 echo ""
-echo "  This router has no local WebUI. Manage it with signed commands"
-echo "  from the parent zenoh-gateway."
+if [ "$EDGE_MODE" != standalone ]; then
+    echo "  This router has no local WebUI: manage it from the gateway."
+else
+    echo "  Read the data on this machine: any Zenoh client on $ZENOH_LOCAL_ENDPOINT, keys $DATA_TOPIC_ROOT/**"
+fi
+echo "  Change the ports or the mode: run this installer again."
 echo ""

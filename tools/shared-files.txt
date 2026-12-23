@@ -1,9 +1,9 @@
 # Files that must stay byte-identical in EFDI-Gateway, EFDI-Edge and EFDI-Allies (where the sibling has them). EFDI-Edge has the same paths;
 # EFDI-Allies keeps the C2 code under c2/: compose/{bridges,layers,protocols}/X -> c2/{bridges,layers,protocols}/X, tests/X -> c2/tests/X,
-# scripts/{run-c2.sh,tak-credentials.sh,_env.sh} and c2.env.example -> c2/. Change one of them => change all, in the same pass.
-# The transformer is not listed file by file: the whole transformer/ folder must be identical in all of them and in ../transformer
-# (the transformer repository, transformer/transformer). Checked by tests/test_shared_files.py and tools/check-shared.sh.
+# scripts/{run_c2.py,tak-credentials.sh} and c2.env.example -> c2/. Change one of them => change all, in the same pass.
+# transformer/ is not listed: it is a git submodule, and each repository links the version it was tested with.
 compose/bridges/vendors/asterix/asterix_bridge.py
+compose/bridges/vendors/aaronia/aartos_bridge.py
 compose/control/http_json.py
 compose/control/supervisor.py
 compose/protocols/vendors/random/edge_commands.py
@@ -30,10 +30,19 @@ compose/protocols/vendors/random/release_rules.py
 compose/protocols/vendors/random/feed_lease.py
 compose/protocols/vendors/random/latency_report.py
 compose/protocols/vendors/random/track_hook.py
+compose/protocols/vendors/random/output_gate.py
+compose/protocols/vendors/random/sapient_fallback.py
+tests/test_sapient_fallback.py
 tests/test_track_hook.py
-scripts/run-c2.sh
+scripts/run_c2.py
+tests/test_run_c2.py
 scripts/tak-credentials.sh
 c2.env.example
 scripts/_netbird.sh
 tests/test_netbird_join.py
 scripts/_env.sh
+scripts/install-crl-fetch.sh
+scripts/confine.sh
+scripts/pki/efdi-crl-fetch
+scripts/generate-protobuf.sh
+tests/test_generate_protobuf.py

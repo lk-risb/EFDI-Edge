@@ -1,6 +1,6 @@
 # 03 — Diegimas
 
-Šis puslapis skirtas Linux mašinai su `apt` arba `dnf` ir `bash`. Router'io OS'ui, pvz., Teltonika RutOS, žr. [05](05-edge-iranga.md). Visas checklist'as: [06](06-edge-router-paruosimas.md).
+Šis puslapis skirtas Linux mašinai su `apt` arba `dnf` ir `bash`. Router'io OS'ui, pvz., Teltonika RutOS, žr. [05](05-edge-iranga.md). Visas checklist'as: [06](06-edge-router-paruosimas.md). Router'is be gateway'o, taip pat Windows ir macOS: [09](09-savarankiskas-router.md).
 
 ## Prieš pradedant
 
@@ -25,11 +25,12 @@ Installer'is:
 
 1. Atnaujina OS'ą ir įjungia automatinius saugumo atnaujinimus (`EFDI_OS_AUTO_SECURITY=0` praleidžia). Jei prašo reboot, perkraukite ir paleiskite iš naujo.
 2. Įdiegia Python 3.10+, OpenSSL, Docker Engine ir Compose iš Docker repozitorijos. Po naujo Docker diegimo prisijunkite iš naujo ir paleiskite dar kartą.
-3. Jei reikia, prisijungia prie NetBird (`scripts/_netbird.sh`). Paprašo peer'io vardo ir setup key, tada patikrina rezultatą. Sustoja, jei mašina jau turi kitą NetBird tapatybę.
-4. Paprašo `POD_STATE_DIR` (numatyta `~/efdi-edge-state`).
-5. Paprašo gateway'o URL, router'io vardo, endpoint'o, namespace prefix'o (numatyta `EFDI`), UDP klausymo adreso ir sensorių tinklo.
-6. Gauna sertifikatą.
-7. Įrašo router'io config'ą, `compose/.env` ir valdymo token'ą, tada paleidžia paslaugas.
+3. Paklausia, ar router'is bus stack'o dalis, ar savarankiškas ([09](09-savarankiskas-router.md)). Stack'e jis jungiasi prie gateway'o tiesiai arba per T2. Savarankiškam nereikia NetBird, gateway'o URL ir sertifikato.
+4. Jei reikia, prisijungia prie NetBird (`scripts/_netbird.sh`). Paprašo peer'io vardo ir setup key, tada patikrina rezultatą. Sustoja, jei mašina jau turi kitą NetBird tapatybę.
+5. Paprašo `POD_STATE_DIR` (numatyta `~/efdi-edge-state`).
+6. Paprašo gateway'o URL, router'io vardo, endpoint'o, namespace prefix'o (numatyta `EFDI`), duomenų port'ų ([09](09-savarankiskas-router.md)), UDP klausymo adreso ir sensorių tinklo.
+7. Gauna sertifikatą.
+8. Įrašo router'io config'ą ir `compose/.env`, tada paleidžia paslaugas.
 
 Router'io image'as: `efdi-zenoh-router:1.10.2-pq-crl-acl` (`compose/zenoh-router/`, zenohd 1.10.2 su X25519MLKEM768 ir X25519 fallback'u). Jis veikia kaip 10001:10001.
 
@@ -59,7 +60,7 @@ EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> 
 
 ## Firewall'as
 
-Debian pagal nutylėjimą firewall'o neturi. `bootstrap.sh` jį nustato. Po `install.sh` leiskite tik: 22/tcp iš administratorių, 50000/udp iš sensorių, 7447/tcp iš kitų edge router'ių (mesh).
+Debian pagal nutylėjimą firewall'o neturi. `bootstrap.sh` jį nustato. Po `install.sh` leiskite tik: 22/tcp iš administratorių, pasirinktus UDP port'us (numatyta 50000) iš sensorių, 7447/tcp iš kitų edge router'ių (mesh).
 
 ## CRL tikrinimas
 
@@ -81,6 +82,8 @@ EFDI_CRL_MIRRORS="http://pki.example.org http://192.0.2.80"
 
 | Kintamasis | Reikšmė |
 |---|---|
+| `EDGE_MODE` | `gateway` (numatyta), `t2` arba `standalone` |
+| `UDP_INGRESS_PORT`, `EDGE_LOCAL_PORTS` | duomenų port'ai ([09](09-savarankiskas-router.md)) |
 | `EFDI_INSTALL_ACTION` | `reconfigure` arba `cancel`, kai jau įdiegta |
 | `EFDI_INSTALL_CONNECT` | `yes` arba `no` (jungtis prie NetBird) |
 | `EFDI_INSTALL_YES` | `1` priima paskutinį klausimą |
@@ -97,10 +100,10 @@ Taip švari Debian mašina tampa edge su vienu kodu. CA reikia JWK provisioner `
    ```bash
    scripts/pki/make-enroll-code.sh site-a-edge https://netbird.example.org EDGE https://ca.example.org:9000 <root-fingerprint> > code.txt
    ```
-   Paklausia provisioner slaptažodžio ir API token'o (arba skaito `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). Kode yra vienkartinis NetBird key ir step-ca token'as, galiojantys 24 h (`EFDI_ENROLL_TTL`).
+   Paklausia provisioner slaptažodžio ir API token'o (arba skaito `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). Kode yra vienkartinis NetBird key ir step-ca token'as, galiojantys 24 h (`EFDI_ENROLL_TTL`). `EFDI_ENROLL_ALLOW=tcp/22,udp/50000,udp/50010` nurodo port'us, kuriuos atveria firewall'as; UDP port'uose router'is laukia duomenų.
 2. Įrenginyje: `sudo scripts/bootstrap.sh code.txt` (`--check` tik parodo planą).
 
-Jis nustato nftables firewall'ą (įeinantis deny; 22/tcp ir 50000/udp iš privačių tinklų ir NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` prideda vieną SSH diapazoną), prisijungia prie NetBird, deda sertifikatą į `/etc/efdi/identity` ir pasitikrina. `EFDI_BOOTSTRAP_INSTALL=1` paleidžia ir `install.sh`.
+Jis nustato nftables firewall'ą (įeinantis deny; 22/tcp ir sensorių port'ai, numatyta 50000/udp, iš privačių tinklų ir NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` prideda vieną SSH diapazoną), prisijungia prie NetBird, deda sertifikatą į `/etc/efdi/identity` ir pasitikrina. `EFDI_BOOTSTRAP_INSTALL=1` paleidžia ir `install.sh`.
 
 ## Priklausomybės
 

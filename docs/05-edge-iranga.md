@@ -89,22 +89,23 @@ Nukopijuokite `pod-run.sh` ir `pod-rebuild.sh` į router'į ir paleiskite `sh po
 Pagal nutylėjimą pod'as dalijasi router'io tinklu. Apribojimas:
 
 ```sh
-EFDI_POD_ISOLATED=1 EFDI_POD_UDP_BIND=<LAN adresas> sh pod-run.sh
+EFDI_POD_ISOLATED=1 EFDI_POD_UDP_BIND=<LAN adresas> EFDI_POD_UDP_PORT=50000,50010 sh pod-run.sh
 sh isolate-pod.sh --gateway-ip <gateway IP> [--quic] [--webui-port N] [--ca <ip>] [--forgejo <ip>] [--dns <ip>]
 ```
 
 Antra komanda tik parodo firewall'o taisykles; `--execute` jas pritaiko, `--remove --execute` pašalina. Visas išeinantis pod'o srautas, išskyrus šias paskirtis, atmetamas. Taisyklės neišlieka po firewall'o perkrovimo, todėl pritaikykite jas boot'o metu.
 
-## UDP dump port'as
+## Duomenų port'ai
 
 `edge-udp-ingress` kiekvieną datagramą nepakeistą publikuoja RawEnvelope (baitai, siuntėjas, laikas, eilės numeris) eilėje `<prefix>/<vardas>/raw/udp/ingress`. Dekoduoja gateway'as.
 
 | Nustatymas `compose/.env` | Numatyta | Reikšmė |
 |---|---|---|
-| `UDP_INGRESS_PORT` | 50000 | port'as |
+| `UDP_INGRESS_PORT` | 50000 | port'ai sensoriams tinkle, per kablelį; `none`: tokio port'o nėra |
+| `EDGE_LOCAL_PORTS` | nėra | port'ai programoms toje pačioje mašinoje ([09](09-savarankiskas-router.md)) |
 | `UDP_INGRESS_BIND` | LAN adresas (paklausia installer'is) | klausymo adresas; port'as nematomas iš WAN ir mesh |
 | `UDP_INGRESS_ALLOW_SOURCE` | LAN tinklas (paklausia) | leidžiami siuntėjai, per kablelį. Tuščias: paslauga nestartuoja, nebent `UDP_INGRESS_ALLOW_ANY=1` |
-| `UDP_INGRESS_DISPATCH` | installer'is įrašo `asterix,cot,nvg` | protokolai, publikuojami ir į savo eilę |
+| `UDP_INGRESS_DISPATCH` | installer'is įrašo `asterix,cot,nvg,json` | protokolai, publikuojami ir į savo eilę |
 | `ASTERIX_CATEGORIES` | visos | kategorijos į `raw/asterix/cat<N>` |
 | `UDP_INGRESS_MULTICAST_GROUP`, `UDP_INGRESS_MULTICAST_INTERFACE` | išjungta | multicast |
 
