@@ -144,7 +144,8 @@ def dispatch_json(datagram: bytes, _categories) -> tuple[str, list[tuple[str, by
 DISPATCHERS = {"asterix": dispatch_asterix, "cot": _xml_labeller("event"), "nvg": _xml_labeller("nvg"), "json": dispatch_json}
 
 
-# Where this machine's translator looks for what is only labelled here. For a router on its own: in a stack the gateway reads raw/udp/ingress.
+# Where this machine's translator looks for what is only labelled here. On its own: all of these. In a stack with EDGE_TRANSLATE=1: CoT only, because
+# the gateway reads raw/udp/ingress but makes no tracks from CoT.
 TRANSLATOR_READS = {"cot": "raw/cot", "nvg": "raw/nvg", "json": "raw/ingest"}
 
 
@@ -321,7 +322,10 @@ class Relay:
     def __init__(self, session, root: str, dispatchers, categories, verbose: bool):
         self.session, self.root, self.dispatchers, self.categories, self.verbose = session, root, dispatchers, categories, verbose
         self.gate = EnrollGate()
-        self.translated_here = os.environ.get("EDGE_MODE") == "standalone" and os.environ.get("EDGE_TRANSLATE") != "0"
+        if os.environ.get("EDGE_MODE") == "standalone":
+            self.translated_here = TRANSLATOR_READS if os.environ.get("EDGE_TRANSLATE") != "0" else {}
+        else:
+            self.translated_here = {"cot": TRANSLATOR_READS["cot"]} if os.environ.get("EDGE_TRANSLATE") == "1" else {}
         self.router_zid = _router_zid(session)
         self._lock = threading.Lock()
         self._sequence = 0
@@ -367,8 +371,8 @@ class Relay:
             self._count(protocol, source_ip, len(datagram))
             envelope = envelope_for(datagram, source_ip, source_port, self._sequence, protocol, profile, time.time())
             self._put("raw/udp/ingress", envelope.SerializeToString(), zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
-            if self.translated_here and protocol in TRANSLATOR_READS:
-                routed = [("{}/{}-{}".format(TRANSLATOR_READS[protocol], os.environ.get("PARTNER_NAMESPACE", "edge"), port), datagram)]
+            if protocol in self.translated_here:
+                routed = [("{}/{}-{}".format(self.translated_here[protocol], os.environ.get("PARTNER_NAMESPACE", "edge"), port), datagram)]
             for suffix, payload in routed:
                 self._put(suffix, payload, zenoh.Encoding.APPLICATION_OCTET_STREAM)
 

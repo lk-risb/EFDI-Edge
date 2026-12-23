@@ -169,7 +169,7 @@ declare -A SVC_DESC=(
     [router-watchdog]="Restarts the local Zenoh router if it stops accepting clients (on unless ROUTER_WATCHDOG=0)"
     [edge-udp-ingress]="Data ports: sensors on the network and programs on this machine, into Zenoh unchanged"
     [edge-control]="Signed commands from the gateway (status, restart a service) on ctl/cmd"
-    [edge-translate]="Translates to SAPIENT, JSON and protobuf here: AARTOS on this machine, every format when standalone, ASTERIX when EDGE_TRANSLATE=1"
+    [edge-translate]="Translates to SAPIENT, JSON and protobuf here: AARTOS on this machine, every format when standalone, ASTERIX and CoT when EDGE_TRANSLATE=1"
 )
 
 # ── Ready check — 0=can start, 1=missing config ───────────────────────────

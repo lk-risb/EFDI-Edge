@@ -1,20 +1,44 @@
 - name: NetBird is connected
+  check_mode: false
   ansible.builtin.command: ip -4 -o addr show wt0
   changed_when: false
+  when: efdi_join_file is not defined and netbird_wt0.rc | default(0) == 0
 
 - name: Clock is synchronised
+  check_mode: false
   ansible.builtin.command: chronyc tracking
   register: chrony_tracking
   changed_when: false
   failed_when: "'Leap status     : Normal' not in chrony_tracking.stdout"
 
-- name: EFDI containers are up
-  ansible.builtin.command: docker ps --format '{{ "{{.Names}} {{.Status}}" }}'
-  become: true
-  register: containers
+- name: Ask for the router behind a T2
+  check_mode: false
+  ansible.builtin.command: systemctl is-active efdi-edge
+  register: efdi_edge_active
   changed_when: false
-  failed_when: containers.stdout_lines | length == 0
+  failed_when: false
+  when: efdi_join_file is defined
 
-- name: Result
-  ansible.builtin.debug:
-    msg: "{{ inventory_hostname }} ready: {{ containers.stdout_lines }}"
+- name: The router behind a T2 runs
+  ansible.builtin.assert:
+    that: efdi_edge_active.stdout == 'active'
+    quiet: true
+    fail_msg: >-
+      efdi-edge does not run on {{ inventory_hostname }}. See journalctl -u efdi-edge there. After an install that stopped half way, run the play again
+      with -e efdi_reinstall=true.
+  when: efdi_join_file is defined
+
+- name: Containers
+  when: efdi_join_file is not defined
+  block:
+    - name: EFDI containers are up
+      check_mode: false
+      ansible.builtin.command: docker ps --format '{{ "{{.Names}} {{.Status}}" }}'
+      become: true
+      register: containers
+      changed_when: false
+      failed_when: containers.stdout_lines | length == 0
+
+    - name: Result
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} ready: {{ containers.stdout_lines }}"

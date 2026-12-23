@@ -209,7 +209,10 @@ def apply_settings(settings: dict, path: str | None = None) -> dict:
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
-    return {"ok": True, "applied": clean, "restart": sorted({CONFIGURABLE[k][3] for k in clean if k in CONFIGURABLE}),
+    restart = {CONFIGURABLE[k][3] for k in clean if k in CONFIGURABLE}
+    if "EDGE_TRANSLATE" in clean:
+        restart.add("edge-udp-ingress")      # it gives CoT to the translator only when started with the setting
+    return {"ok": True, "applied": clean, "restart": sorted(restart),
             "note": "written to .env; restart the services that read it (the listed ones are known; for other keys restart the service that uses them)"}
 
 

@@ -1,0 +1,29 @@
+- name: The checkout folder (top-level, named after the role; it belongs to the login user)
+  ansible.builtin.file:
+    path: "{{ efdi_repo_dir }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    mode: "0755"
+  become: true
+- name: Check out EFDI-Edge (the token goes in a header through the environment, never into the remote URL or the process list)
+  ansible.builtin.git:
+    repo: "{{ efdi_repo_url }}"
+    dest: "{{ efdi_repo_dir }}"
+    version: "{{ efdi_repo_version }}"
+    update: true
+    recursive: false
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+    # The token goes only when one is given, over https, never to github.com (the public copy needs none).
+    GIT_CONFIG_COUNT: "{{ (vault_forgejo_token | default('') | length > 0 and efdi_repo_url.startswith('https://') and (efdi_repo_url | urlsplit('hostname')) != 'github.com') | ternary('1', '0') }}"
+    GIT_CONFIG_KEY_0: "http.https://{{ efdi_repo_url | urlsplit('netloc') }}/.extraheader"      # only to this server: the submodule comes from GitHub
+    GIT_CONFIG_VALUE_0: "Authorization: Basic {{ (vault_forgejo_user | default('') ~ ':' ~ vault_forgejo_token | default('')) | b64encode }}"
+  no_log: true
+
+- name: The program in transformer/ (a git submodule; also moves a host over that still has the plain folder)
+  ansible.builtin.command:
+    argv: [bash, -c, ". scripts/_release.sh; before=$(git submodule status); release_modules || exit 1; [ \"$before\" = \"$(git submodule status)\" ] || echo moved"]
+    chdir: "{{ efdi_repo_dir }}"
+  register: efdi_modules
+  changed_when: "'moved' in efdi_modules.stdout"
+

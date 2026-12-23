@@ -48,7 +48,7 @@ The join file holds the name of the router, the address of the T2, the certifica
 |---|---|
 | `status` | what runs, the settings below, version, clock |
 | `logs` | the log of one part |
-| `config` | changes `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`. Restart the part to use the new value |
+| `config` | changes `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`. Restart the part to use the new value. `EDGE_TRANSLATE` needs the translator and the data ports restarted |
 | `restart` | restarts the router, the data ports or the translator |
 | `update` | moves to a release tag that is signed, or back to the version before. When the new version does not start, the router goes back |
 
@@ -78,7 +78,7 @@ To name a program that does not run yet, write `aartos:54664`.
 The router recognises ASTERIX, CoT, NVG and JSON by their content, on any port. Finished tracks are on `<prefix>/<name>/…/tracks/v1`.
 
 - Standalone: all of these and AARTOS. `EDGE_TRANSLATE_CATEGORIES` limits the ASTERIX categories, `EDGE_TRANSLATE=0` turns it off.
-- Stack: only AARTOS, the gateway translates the rest. For ASTERIX see [08](08-translation-and-router-features.md).
+- Stack: only AARTOS, the gateway translates the rest. With `EDGE_TRANSLATE=1` also ASTERIX and CoT: see [08](08-translation-and-router-features.md).
 
 What it does not recognise stays on `<prefix>/<name>/raw/udp/ingress`, unchanged.
 

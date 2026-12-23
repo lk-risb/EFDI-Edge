@@ -25,13 +25,24 @@
     update_cache: true
 
 - name: Is this machine already on the mesh?
+  check_mode: false
   ansible.builtin.command: ip -4 -o addr show wt0
   register: netbird_wt0
   changed_when: false
   failed_when: false
 
+# Without a setup key a machine that is not on the mesh stays off it: the operator joins it later, everything else works over the LAN.
+- name: Can this run join the mesh?
+  ansible.builtin.set_fact:
+    netbird_joining: "{{ netbird_wt0.rc != 0 and vault_netbird_setup_key | default('') | length > 0 }}"
+
+- name: NetBird is not joined
+  ansible.builtin.debug:
+    msg: "NetBird: not joined (no setup key given). Join later on the machine with netbird up --management-url {{ netbird_management_url }} and a setup key file."
+  when: netbird_wt0.rc != 0 and not netbird_joining
+
 - name: Join the mesh (the setup key goes in a private file, never on a command line or in a log)
-  when: netbird_wt0.rc != 0
+  when: netbird_joining
   block:
     - name: Private file for the setup key
       become: true
@@ -61,6 +72,7 @@
           - --setup-key-file
           - "{{ netbird_keyfile.path }}"
       no_log: true
+      changed_when: true
   always:
     - name: Remove the setup key file
       become: true
@@ -69,27 +81,32 @@
         state: absent
       when: netbird_keyfile.path is defined
 
-- name: Wait for a NetBird address
-  ansible.builtin.command: ip -4 -o addr show wt0
-  register: netbird_ip
-  retries: 12
-  delay: 5
-  until: netbird_ip.rc == 0
-  changed_when: false
+- name: Check the peer
+  when: netbird_wt0.rc == 0 or netbird_joining
+  block:
+    - name: Wait for a NetBird address
+      check_mode: false
+      ansible.builtin.command: ip -4 -o addr show wt0
+      register: netbird_ip
+      retries: 12
+      delay: 5
+      until: netbird_ip.rc == 0
+      changed_when: false
 
-# A machine that already had a NetBird identity (a cloned RutOS backup, reused hardware) has a wt0 address, so the join above is skipped and the
-# setup key is never spent: it keeps its old name and groups with no error. Check who we really are.
-- name: Read NetBird status
-  become: true
-  ansible.builtin.command: netbird status
-  register: netbird_status
-  changed_when: false
+    # A machine that already had a NetBird identity (a cloned RutOS backup, reused hardware) has a wt0 address, so the join above is skipped and the
+    # setup key is never spent: it keeps its old name and groups with no error. Check who we really are.
+    - name: Read NetBird status
+      check_mode: false
+      become: true
+      ansible.builtin.command: netbird status
+      register: netbird_status
+      changed_when: false
 
-- name: This machine is the peer we meant to enrol
-  ansible.builtin.assert:
-    that:
-      - netbird_status.stdout is regex('(?im)^\s*Management:\s*Connected')
-      - netbird_status.stdout is regex('(?im)^\s*FQDN:\s*' ~ (inventory_hostname | lower | regex_escape) ~ '[.\s]')
-    fail_msg: >-
-      NetBird is up but not as {{ inventory_hostname }} (or management is not connected). If this hardware was used before it kept its old identity:
-      run 'sudo netbird down', remove /etc/netbird/config.json, and re-run this play. Status was: {{ netbird_status.stdout_lines | select('match', '(?i)^\s*(FQDN|Management)') | list }}
+    - name: This machine is the peer we meant to enrol
+      ansible.builtin.assert:
+        that:
+          - netbird_status.stdout is regex('(?im)^\s*Management:\s*Connected')
+          - netbird_status.stdout is regex('(?im)^\s*FQDN:\s*' ~ (inventory_hostname | lower | regex_escape) ~ '[.\s]')
+        fail_msg: >-
+          NetBird is up but not as {{ inventory_hostname }} (or management is not connected). If this hardware was used before it kept its old identity:
+          run 'sudo netbird down', remove /etc/netbird/config.json, and re-run this play. Status was: {{ netbird_status.stdout_lines | select('match', '(?i)^\s*(FQDN|Management)') | list }}

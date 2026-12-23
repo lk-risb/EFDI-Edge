@@ -48,7 +48,7 @@ Join faile yra router'io vardas, T2 adresas, sertifikavimo institucijos (CA), ra
 |---|---|
 | `status` | kas veikia, toliau išvardyti nustatymai, versija, laikrodis |
 | `logs` | vienos dalies log'as |
-| `config` | keičia `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`. Kad nauja reikšmė galiotų, perkraukite tą dalį |
+| `config` | keičia `EDGE_TRANSLATE`, `EDGE_TRANSLATE_CATEGORIES`, `EDGE_BUFFER_SAMPLES`. Kad nauja reikšmė galiotų, perkraukite tą dalį. Po `EDGE_TRANSLATE` perkraukite vertėją ir duomenų port'us |
 | `restart` | perkrauna router'į, duomenų port'us arba vertėją |
 | `update` | pereina į pasirašytą release tag'ą arba grįžta į ankstesnę versiją. Jei nauja versija nestartuoja, router'is grįžta atgal |
 
@@ -78,7 +78,7 @@ Jei programa dar neveikia, įrašykite `aartos:54664`.
 ASTERIX, CoT, NVG ir JSON router'is atpažįsta iš turinio, bet kuriame port'e. Paruošti track'ai yra `<prefix>/<vardas>/…/tracks/v1`.
 
 - Savarankiškas: visi šie ir AARTOS. `EDGE_TRANSLATE_CATEGORIES` apriboja ASTERIX kategorijas, `EDGE_TRANSLATE=0` vertimą išjungia.
-- Stack: tik AARTOS, visa kita verčia gateway'as. Apie ASTERIX žr. [08](08-vertimas-edge-ir-router-galimybes.md).
+- Stack: tik AARTOS, visa kita verčia gateway'as. Su `EDGE_TRANSLATE=1` dar ASTERIX ir CoT: žr. [08](08-vertimas-edge-ir-router-galimybes.md).
 
 Ko neatpažįsta, lieka nepakeista: `<prefix>/<vardas>/raw/udp/ingress`.
 

@@ -21,6 +21,7 @@ services:
     build: ./zenoh-router
     image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq-crl-acl}
     container_name: efdi-edge-zenoh-router
+    init: true          # as process 1 zenohd ignores the stop signal, and each restart takes 10 s longer
     # uid 10001 with gid 10001: the router's files are group 10001 (scripts/update.sh, request-cert.sh).
     user: "10001:10001"
     network_mode: host

@@ -11,6 +11,7 @@ import os
 import ssl
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,12 +22,25 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 
+WAIT_S = 60      # a CA restarts when an edge router is added or removed
+
+
+class _Unreached(OSError):
+    """No connection: nothing was sent, so asking again cannot use a one-time token twice."""
+
+
 def _call(url: str, path: str, context: ssl.SSLContext, body: dict | None = None) -> dict:
     where = urlsplit(url)
     if where.scheme != "https":
         raise ValueError("the CA address must start with https://")
     connection = http.client.HTTPSConnection(where.hostname, where.port or 443, timeout=15, context=context)
     try:
+        try:
+            connection.connect()
+        except ssl.SSLError:                         # a certificate that does not fit stays wrong
+            raise
+        except OSError as exc:
+            raise _Unreached(str(exc)) from None
         connection.request("POST" if body is not None else "GET", path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
         response = connection.getresponse()
         text = response.read(1 << 20)
@@ -37,6 +51,19 @@ def _call(url: str, path: str, context: ssl.SSLContext, body: dict | None = None
     if response.status not in (200, 201):
         raise ValueError("the CA refused the request (HTTP {}): the token may be used, expired or made for another name".format(response.status))
     return json.loads(text)
+
+
+def _call_when_there(url: str, path: str, context: ssl.SSLContext, body: dict | None = None) -> dict:
+    """_call, waiting up to WAIT_S for a CA that cannot be reached. A CA that answered, or got the request, is not asked again."""
+    end = time.monotonic() + WAIT_S
+    while True:
+        try:
+            return _call(url, path, context, body)
+        except _Unreached as exc:
+            if time.monotonic() + 2 > end:
+                raise
+            print("CA {} is not there yet ({}), trying again".format(url, exc), flush=True)
+            time.sleep(2)
 
 
 def _chain(answer: dict, key) -> str:
@@ -99,7 +126,7 @@ def request(url: str, fingerprint: str, token: str, name: str, folder: Path) -> 
     blind = ssl.create_default_context()
     blind.check_hostname, blind.verify_mode = False, ssl.CERT_NONE       # nothing is trusted yet: the root counts only when it has the fingerprint
     try:
-        root = _call(url, "/root/" + fingerprint, blind)["ca"]
+        root = _call_when_there(url, "/root/" + fingerprint, blind)["ca"]
         if x509.load_pem_x509_certificate(root.encode()).fingerprint(hashes.SHA256()).hex() != fingerprint:
             raise ValueError
     except (ValueError, KeyError):
@@ -107,7 +134,7 @@ def request(url: str, fingerprint: str, token: str, name: str, folder: Path) -> 
     key = ec.generate_private_key(ec.SECP256R1())
     wanted = (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
               .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), False).sign(key, hashes.SHA256()))
-    answer = _call(url, "/1.0/sign", ssl.create_default_context(cadata=root), {"csr": wanted.public_bytes(serialization.Encoding.PEM).decode(), "ott": token})
+    answer = _call_when_there(url, "/1.0/sign", ssl.create_default_context(cadata=root), {"csr": wanted.public_bytes(serialization.Encoding.PEM).decode(), "ott": token})
     chain = _chain(answer, key.public_key())
     folder.mkdir(parents=True, exist_ok=True)
     _write(folder / "efdi-ca-root.pem", root)

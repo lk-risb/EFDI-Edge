@@ -1,6 +1,6 @@
 # 08 — Translation on the router
 
-In the stack the router sends raw data and the gateway decodes it. With `edge-translate` the router also translates ASTERIX, with the same code as the gateway (`transformer/`). The data of an AARTOS program on this machine is always translated here.
+In the stack the router sends raw data and the gateway decodes it. With `edge-translate` the router also translates ASTERIX and CoT, with the same code as the gateway (`transformer/`). The data of an AARTOS program on this machine is always translated here.
 
 A standalone router translates everything by itself: see [09](09-on-its-own.md). The rest of this page is about the stack.
 
@@ -10,19 +10,21 @@ In `compose/.env`:
 
 ```
 EDGE_TRANSLATE=1
-EDGE_TRANSLATE_CATEGORIES=34,48     # default
+EDGE_TRANSLATE_CATEGORIES=34,48     # default, ASTERIX only
 ```
 
 Start the services. The first start installs `compose/requirements-translate.txt` (protobuf compiler) and builds the bindings. Stop: `scripts/stop.sh edge-translate`.
 
 | Item | Behaviour |
 |---|---|
-| Input | this router's `raw/asterix/cat<N>`, from `edge-udp-ingress` |
+| Input | this router's `raw/asterix/cat<N>` and `raw/cot`, from `edge-udp-ingress` |
 | Output | SAPIENT, JSON and protobuf under the router's own namespace |
 | Raw frames | still sent, so the gateway can decode them again |
 | Direction | nothing comes down to the translator |
 
 The gateway takes the tracks of every router on its Config page list **Edge routers**. When this router translates ASTERIX, also name it in the gateway's `EDGE_TRANSLATES_ROOTS`, or its radar tracks appear twice.
+
+CoT: the gateway makes no tracks from raw CoT. With translation on, the router sends each CoT target also as a track, so the gateway's approval and release rules apply to it, and SitaWare gets it. NVG and JSON stay with the gateway. After a `config` command, restart both `edge-translate` and `edge-udp-ingress`.
 
 ## Capacity
 

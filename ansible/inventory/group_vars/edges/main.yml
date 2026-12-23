@@ -26,3 +26,4 @@ base_packages:
   - chrony
   - python3
   - python3-venv
+  - python3-debian            # for the apt source tasks

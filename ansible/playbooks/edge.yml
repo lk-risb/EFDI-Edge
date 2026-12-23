@@ -1,4 +1,5 @@
-# Stand up (or re-run on) edge routers: system, NetBird, Docker, certificate, EFDI-Edge. Idempotent: running it again changes nothing that is already right.
+# Install edge routers on Linux: system, NetBird, Docker, certificate, EFDI-Edge; a host with efdi_join_file joins its T2 instead. An installed router is
+# left as it is. Windows and macOS: scripts/edge.py by hand.
 #   ansible-playbook playbooks/edge.yml --ask-vault-pass            all routers, efdi_batch at a time
 #   ansible-playbook playbooks/edge.yml --limit SITE-A-01-edge   one router
 #   ansible-playbook playbooks/edge.yml --check --diff               what it would change
@@ -7,9 +8,25 @@
   serial: "{{ efdi_batch | default(10) }}"      # set with -e efdi_batch=N (the play keyword cannot read inventory variables)
   any_errors_fatal: false
   max_fail_percentage: 20          # a batch that fails more than this stops the rollout
+  pre_tasks:
+    - name: Is a router installed here?
+      ansible.builtin.stat:
+        path: "{{ efdi_repo_dir }}/compose/.env"
+      register: efdi_in_place
+
+    - name: Check mode on a new machine
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} is reachable and has no router. Check mode cannot go further: the packages are not there yet.
+      when: [ansible_check_mode, not efdi_in_place.stat.exists]
+
+    - name: Check mode ends here on a new machine
+      ansible.builtin.meta: end_host
+      when: [ansible_check_mode, not efdi_in_place.stat.exists]
+
   roles:
     - edge_base
-    - netbird
-    - docker
+    - {role: netbird, when: efdi_join_file is not defined}
+    - {role: docker, when: efdi_join_file is not defined}
     - efdi_edge
     - edge_verify

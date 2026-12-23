@@ -44,7 +44,7 @@ def test_on_its_own_every_format_it_recognises_is_translated():
 
 def test_in_a_stack_the_gateway_translates_unless_told_otherwise():
     assert routes() == routes(EDGE_MODE="t2") == []
-    assert routes(EDGE_MODE="gateway", EDGE_TRANSLATE="1", EDGE_LOCAL_PORTS="aartos:1") == ["cat34@zenoh", "cat48@zenoh", "aartos"]
+    assert routes(EDGE_MODE="gateway", EDGE_TRANSLATE="1", EDGE_LOCAL_PORTS="aartos:1") == ["cat34@zenoh", "cat48@zenoh", "cot@zenoh", "aartos"]
 
 
 def test_the_menu_starts_only_what_is_set_up():
@@ -78,3 +78,10 @@ def test_the_translator_gets_every_package_it_needs():
     assert names(ROOT / "transformer/requirements.txt") <= names(ROOT / "compose/requirements.txt") | names(ROOT / "compose/requirements-translate.txt")
     check = next(line for line in (ROOT / "scripts/start.sh").read_text().splitlines() if "import grpc_tools.protoc" in line)
     assert "defusedxml" in check                    # a router installed before this got only the first package
+
+
+def test_the_router_stops_at_once():
+    """zenohd ignores the stop signal as process 1: Docker then waits 10 s and kills it, an outage at every restart. With init it is not process 1."""
+    compose = Path(__file__).resolve().parents[1] / "compose" / "docker-compose.yml"
+    router = compose.read_text().split("\n  zenoh-router:\n")[1].split("\n    volumes:")[0]
+    assert "\n    init: true " in router

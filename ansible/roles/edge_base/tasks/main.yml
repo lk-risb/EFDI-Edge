@@ -1,8 +1,8 @@
-- name: Refresh package lists and upgrade the system
+- name: Refresh package lists (a full upgrade only with -e edge_os_full_upgrade=true)
   become: true
   ansible.builtin.apt:
     update_cache: true
-    upgrade: full
+    upgrade: "{{ 'full' if edge_os_full_upgrade | default(false) | bool else 'no' }}"
     cache_valid_time: 3600
 
 - name: Base packages

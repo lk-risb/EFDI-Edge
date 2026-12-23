@@ -1,0 +1,53 @@
+# Behind a T2: no NetBird and no Docker. scripts/edge.py takes the certificate from the CA of the T2 with the join file's one-time token, and takes the
+# token out of the file; it asks only for the data ports (docs/09-on-its-own.md).
+- name: Check out EFDI-Edge
+  ansible.builtin.include_tasks: checkout.yml
+
+- name: State directory (private)
+  ansible.builtin.file:
+    path: "{{ efdi_state_dir }}"
+    state: directory
+    mode: "0700"
+
+# edge.py takes the token out of the file once it has the certificate: then the file on the router stays as it is.
+- name: Has the router its certificate already?
+  ansible.builtin.stat:
+    path: "{{ efdi_state_dir }}/certs/efdi/{{ inventory_hostname }}-cert.pem"
+  register: efdi_join_cert
+
+- name: The join file of the T2 (it holds a one-time token)
+  ansible.builtin.copy:
+    src: "{{ efdi_join_file }}"
+    dest: "{{ efdi_state_dir }}/join.json"
+    mode: "0600"
+  no_log: true
+  when: not efdi_join_cert.stat.exists
+
+- name: Install with the join file
+  ansible.builtin.command:
+    argv: [python3, scripts/edge.py, install, --join, "{{ efdi_state_dir }}/join.json"]
+    chdir: "{{ efdi_repo_dir }}"
+  changed_when: true
+  environment:
+    EFDI_INSTALL_UNATTENDED: "1"
+    POD_STATE_DIR: "{{ efdi_state_dir }}"
+    UDP_INGRESS_PORT: "{{ efdi_udp_ports | default('50000') }}"
+    EDGE_LOCAL_PORTS: "{{ efdi_local_ports | default('') }}"
+    UDP_INGRESS_BIND: "{{ efdi_udp_bind | default('') }}"
+    UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source | default('') }}"
+
+- name: Start with the machine (the unit edge.py wrote)
+  become: true
+  ansible.builtin.copy:
+    src: "{{ efdi_state_dir }}/efdi-edge.service"
+    dest: /etc/systemd/system/efdi-edge.service
+    remote_src: true
+    mode: "0644"
+
+- name: The router runs
+  become: true
+  ansible.builtin.systemd_service:
+    name: efdi-edge
+    state: started
+    enabled: true
+    daemon_reload: true

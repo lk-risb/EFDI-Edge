@@ -22,7 +22,7 @@ sensors --UDP--> [ edge router: zenohd + services ] --mTLS 7447--> gateway or an
 | `zenoh` | Zenoh router. mTLS to the gateway, plain TCP on loopback (7448) for local services |
 | `edge-udp-ingress` | Publishes everything from the data ports you choose: sensors on the network, programs on this machine |
 | `edge-control` | Runs signed commands. On Debian it also pulls the gateway's settings and releases |
-| `edge-translate` | Translation on the router. Standalone: every format. Stack: AARTOS, and ASTERIX if you turn it on ([08](docs/08-translation-and-router-features.md)) |
+| `edge-translate` | Translation on the router. Standalone: every format. Stack: AARTOS, and ASTERIX and CoT if you turn it on ([08](docs/08-translation-and-router-features.md)) |
 | `presence` | Declares liveliness tokens for the running services |
 | `supervisor` | Restarts a crashed service |
 | `router-watchdog` | Restarts a router that stops accepting sessions |

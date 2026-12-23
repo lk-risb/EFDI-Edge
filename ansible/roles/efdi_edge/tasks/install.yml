@@ -1,0 +1,48 @@
+# Code, then the certificate (so the installer finds it already in place), then the installer in unattended mode.
+- name: Check out EFDI-Edge
+  ansible.builtin.include_tasks: checkout.yml
+
+- name: Certificate directory (private)
+  ansible.builtin.file:
+    path: "{{ efdi_cert_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Certificate, issued by the step-ca with this router's one-time token (the private key is made here and never leaves)
+  ansible.builtin.command:
+    argv:
+      - "{{ efdi_repo_dir }}/scripts/pki/request-cert.sh"
+      - "{{ efdi_step_ca_url }}"
+      - "{{ efdi_step_ca_fingerprint }}"
+      - "{{ inventory_hostname }}"
+      - "{{ efdi_cert_dir }}"
+    creates: "{{ efdi_cert_dir }}/{{ inventory_hostname }}-cert.pem"
+  environment:
+    EFDI_STEP_TOKEN: "{{ (vault_step_tokens | default({})).get(inventory_hostname, '') }}"
+  no_log: true
+
+- name: Install EFDI-Edge (unattended)
+  ansible.builtin.command:
+    argv: ["{{ efdi_repo_dir }}/scripts/install.sh"]
+    chdir: "{{ efdi_repo_dir }}"
+  environment:
+    EFDI_INSTALL_UNATTENDED: "1"
+    EFDI_INSTALL_YES: "1"
+    EFDI_INSTALL_ACTION: reconfigure
+    EFDI_INSTALL_CONNECT: "no"                      # NetBird is already up (role netbird)
+    POD_STATE_DIR: "{{ efdi_state_dir }}"
+    GATEWAY_WEBUI_URL: "{{ efdi_gateway_webui_url }}"
+    PARTNER_NAMESPACE: "{{ inventory_hostname }}"
+    NAMESPACE_PREFIX: "{{ efdi_namespace_prefix }}"
+    ZENOH_FABRIC_ENDPOINT: "{{ efdi_fabric_endpoint }}"
+    UDP_INGRESS_PORT: "{{ efdi_udp_ports | default('50000') }}"
+    EDGE_LOCAL_PORTS: "{{ efdi_local_ports | default('') }}"
+    UDP_INGRESS_BIND: "{{ efdi_udp_bind }}"
+    UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source }}"
+    EFDI_STEP_CA_URL: "{{ efdi_step_ca_url }}"      # so cert-renewer renews the certificate by itself
+
+- name: Tell update.sh where the gateway is (it fetches the Forgejo read credential from there; nothing secret is stored on the router)
+  ansible.builtin.lineinfile:
+    path: "{{ efdi_repo_dir }}/compose/.env"
+    regexp: "^GATEWAY_WEBUI_URL="
+    line: "GATEWAY_WEBUI_URL={{ efdi_gateway_webui_url }}"

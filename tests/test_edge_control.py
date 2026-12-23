@@ -91,6 +91,13 @@ def test_config_changes_only_allowed_keys_and_keeps_a_backup(tmp_path):
     assert ec.read_env(str(env)) == {"EDGE_BUFFER_SAMPLES": "500", "EDGE_TRANSLATE": "1", "EDGE_TRANSLATE_CATEGORIES": "34,48"}
 
 
+def test_switching_translation_names_the_data_ports_too(tmp_path):
+    """The data ports give CoT to the translator only when they were started with EDGE_TRANSLATE=1."""
+    env = tmp_path / ".env"
+    env.write_text("")
+    assert ec.apply_settings({"EDGE_TRANSLATE": "1"}, str(env))["restart"] == ["edge-translate", "edge-udp-ingress"]
+
+
 def test_config_accepts_any_plain_setting_but_refuses_bad_values_and_the_control_keys(tmp_path):
     env = tmp_path / ".env"
     env.write_text("EDGE_TRANSLATE=0\n")

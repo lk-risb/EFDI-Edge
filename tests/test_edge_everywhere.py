@@ -219,6 +219,15 @@ def test_with_a_certificate_it_sends_its_own_data_and_only_that_to_another_route
         other.close()
 
 
+def test_a_part_that_ends_by_itself_does_not_crash(tmp_path):
+    """Its input is still open then. A thread inside sys.stdin's buffer aborts the interpreter: a core dump of 30 MB for each stop."""
+    program = tmp_path / "program.py"
+    program.write_text("import time\ntime.sleep(0.5)\nraise SystemExit(3)\n")
+    child = subprocess.Popen([sys.executable, str(EDGE), "part", "a-part", str(program)], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    code = child.wait(timeout=60)
+    assert code == 3, child.stderr.read().decode()
+
+
 def test_a_part_that_dies_is_started_again(running, tmp_path):
     inside = free_port()
     process, port = running(EDGE_LOCAL_PORTS=f"udp:{inside}")
@@ -322,3 +331,136 @@ def test_a_wrong_answer_of_the_ca_keeps_the_old_certificate_and_the_router(tmp_p
         step_ca.renew = renew
         listener.close()
     assert Path(file("a-edge-cert.pem")).read_bytes() == before
+
+
+# ── A CA that is away for a moment (it restarts when an edge is added or removed): the request waits for it, within a limit ──
+
+class LateCa:
+    """A stand-in step-ca on a port that opens after `late` seconds. `sign`: "issue", "refuse" or "drop" (read the request and hang up)."""
+
+    def __init__(self, folder, late=0.0, sign="issue", server_of=None):
+        from test_edge_managed import files, fingerprint, make
+        self.root = make("ca")
+        self.fingerprint, self.sign, self.asked = fingerprint(self.root), sign, []
+        files(folder, "server", make("server", server_of or self.root))
+        self.files = (folder / "server-cert.pem", folder / "server-key.pem")
+        self.port = free_port(socket.SOCK_STREAM)
+        self.url = f"https://127.0.0.1:{self.port}"
+        self.server = None
+        self.timer = threading.Timer(late, self._open)
+        self.timer.start()
+
+    def _open(self):
+        import ssl
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from socketserver import TCPServer
+        ca = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                from test_edge_managed import pem
+                ca.asked.append("root")
+                self.answer(200, {"ca": pem(ca.root[0])})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                ca.asked.append("sign")
+                if ca.sign == "drop":
+                    self.close_connection = True
+                elif ca.sign == "refuse":
+                    self.answer(401, {})
+                else:
+                    self.answer(201, {"certChain": [ca.issue(body["csr"])]})
+
+            def log_message(self, *args):
+                pass
+
+        class Server(HTTPServer):
+            server_bind = TCPServer.server_bind      # without a DNS question for its own name
+
+            def handle_error(self, request, address):
+                pass
+        server = Server(("127.0.0.1", self.port), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*self.files)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        self.server = server
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def issue(self, request):
+        import datetime
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        csr = x509.load_pem_x509_csr(request.encode())
+        start = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
+        cert = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(self.root[0].subject).public_key(csr.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(start).not_valid_after(start + datetime.timedelta(days=1))
+                .sign(self.root[1], hashes.SHA256()))
+        return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+    def close(self):
+        self.timer.cancel()
+        self.timer.join()
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+
+
+@pytest.fixture
+def step(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import step_ca
+    return step_ca
+
+
+@pytest.fixture
+def late_ca(tmp_path):
+    made = []
+
+    def make_ca(**kwargs):
+        made.append(LateCa(tmp_path / "server", **kwargs))
+        return made[-1]
+    yield make_ca
+    for one in made:
+        one.close()
+
+
+def test_a_ca_that_is_away_for_some_seconds_is_waited_for(step, late_ca, tmp_path):
+    ca = late_ca(late=3)
+    step.request(ca.url, ca.fingerprint, "token", "a-edge", tmp_path / "certs")
+    assert ca.asked == ["root", "sign"]
+    step.check(tmp_path / "certs" / "efdi-ca-root.pem", tmp_path / "certs" / "a-edge-cert.pem", tmp_path / "certs" / "a-edge-key.pem", "a-edge")
+
+
+def test_the_wait_for_the_ca_has_a_limit(step, tmp_path, monkeypatch):
+    monkeypatch.setattr(step, "WAIT_S", 3, raising=False)
+    started = time.monotonic()
+    with pytest.raises(OSError):
+        step.request(f"https://127.0.0.1:{free_port(socket.SOCK_STREAM)}", "0" * 64, "token", "a-edge", tmp_path)
+    assert 1.5 < time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("sign,error", [("refuse", ValueError), ("drop", OSError)])
+def test_the_token_is_not_sent_twice_once_the_ca_has_it(step, late_ca, tmp_path, sign, error):
+    ca = late_ca(sign=sign)
+    time.sleep(0.5)
+    with pytest.raises(error):
+        step.request(ca.url, ca.fingerprint, "token", "a-edge", tmp_path / "certs")
+    assert ca.asked == ["root", "sign"]
+
+
+def test_a_certificate_error_is_not_waited_out(step, late_ca, tmp_path):
+    from test_edge_managed import make
+    ca = late_ca(server_of=make("another-ca"))
+    time.sleep(0.5)
+    started = time.monotonic()
+    with pytest.raises(OSError, match="CERTIFICATE_VERIFY_FAILED"):
+        step.request(ca.url, ca.fingerprint, "token", "a-edge", tmp_path / "certs")
+    assert ca.asked == ["root"] and time.monotonic() - started < 5

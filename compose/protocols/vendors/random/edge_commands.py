@@ -22,7 +22,7 @@ TIMEOUT_MIN_S, TIMEOUT_MAX_S, TIMEOUT_DEFAULT_S = 1, 900, 60
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 SERVICE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")      # the form only: which services exist is the router's list
 TAG_RE = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
-WIPE_RE = re.compile(r"^WIPE [A-Za-z0-9._-]{1,64}$")
+WIPE_RE = re.compile(r"^WIPE [A-Za-z0-9._-]{1,255}$")       # a hostname: up to 255 characters
 
 
 def _whole(value) -> bool:

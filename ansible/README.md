@@ -1,6 +1,8 @@
 # Ansible: install edge routers
 
-Debian machines with SSH and `sudo`. Try one first.
+Debian machines with SSH and `sudo`. Try one first. Windows and macOS routers are installed with `scripts/edge.py` by hand.
+
+Ansible installs. Signed releases update: a run changes no code on a router that is installed.
 
 ## Once
 
@@ -33,5 +35,9 @@ cp inventory/group_vars/edges/vault.example.yml inventory/group_vars/edges/vault
 
 - It upgrades the system, joins NetBird, installs Docker and EFDI-Edge, gets the certificate (the key stays on the router) and checks the result.
 - Keep `group_vars` beside the inventory file.
-- A second run changes nothing that is correct. `-e efdi_reinstall=true` runs the installer again.
+- A second run changes no code on an installed router. `-e efdi_reinstall=true` runs the installer again. Use it too after an install that stopped half way.
+- `--check`: on an installed router it shows what a run would change. On a new machine it only shows that the machine is reachable.
+- A full system upgrade happens only with `-e edge_os_full_upgrade=true`.
+- Behind a T2: give the host `efdi_join_file: <path on your machine>` (the join file of the T2), `efdi_udp_bind` and `efdi_udp_allow_source`. No NetBird, Docker or step-ca token is used. Run the play soon after `inter edge add`: the token in the file expires.
+- Your own inventory script can replace `inventory/hosts.yml`: `ansible-playbook -i <your script> playbooks/edge.yml --limit NAME-edge`.
 - A cloned machine keeps its old NetBird identity and fails the join check. Run `sudo netbird down`, remove `/etc/netbird/config.json`, run the play again.

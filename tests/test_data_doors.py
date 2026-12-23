@@ -122,9 +122,12 @@ COT = b'<event version="2.0" uid="u1" type="a-f-G" time="2026-01-01T00:00:00Z" s
 NVG = b'<nvg xmlns="https://tide.act.nato.int/schemas/2012/10/nvg" version="2.0.0"/>'
 
 
-@pytest.mark.parametrize("mode,settings,copies", [("standalone", {}, 1), ("standalone", {"EDGE_TRANSLATE": "0"}, 0), ("gateway", {}, 0), ("t2", {}, 0)])
-def test_on_its_own_recognised_data_also_goes_where_the_translator_reads_it(start, monkeypatch, mode, settings, copies):
-    """In a stack the gateway reads raw/udp/ingress: a second copy would only fill the link."""
+@pytest.mark.parametrize("mode,settings,copies", [
+    ("standalone", {}, (1, 1, 1)), ("standalone", {"EDGE_TRANSLATE": "1"}, (1, 1, 1)), ("standalone", {"EDGE_TRANSLATE": "0"}, (0, 0, 0)),
+    ("gateway", {}, (0, 0, 0)), ("t2", {}, (0, 0, 0)), ("gateway", {"EDGE_TRANSLATE": "1"}, (1, 0, 0)), ("t2", {"EDGE_TRANSLATE": "1"}, (1, 0, 0))])
+def test_recognised_data_also_goes_where_this_routers_translator_reads_it(start, monkeypatch, mode, settings, copies):
+    """On its own everything recognised. In a stack the gateway reads raw/udp/ingress; it makes no tracks from CoT, so a router that translates makes
+    its own from CoT and from nothing else here (NVG and JSON stay with the gateway)."""
     monkeypatch.setattr(bridge, "REQUIRE_ENROLLED", False)
     monkeypatch.delenv("EDGE_TRANSLATE", raising=False)
     port = free_port()
@@ -133,7 +136,7 @@ def test_on_its_own_recognised_data_also_goes_where_the_translator_reads_it(star
     for data in (COT, NVG, b'{"id": 1}', b"unknown"):
         send(port, data)
     assert wait_for(lambda: len(session.keys("/raw/udp/ingress")) == 4)
-    assert [session.keys(f"/raw/{kind}/a-edge-{port}") for kind in ("cot", "nvg", "ingest")] == [[data] * copies for data in (COT, NVG, b'{"id": 1}')]
+    assert [session.keys(f"/raw/{kind}/a-edge-{port}") for kind in ("cot", "nvg", "ingest")] == [[data] * n for data, n in zip((COT, NVG, b'{"id": 1}'), copies)]
 
 
 def test_a_network_port_without_a_sensor_network_is_still_refused(monkeypatch):

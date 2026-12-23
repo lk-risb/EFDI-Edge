@@ -1,79 +1,10 @@
-# Code, then the certificate (so the installer finds it already in place), then the installer in unattended mode.
-- name: The checkout folder (top-level, named after the role; it belongs to the login user)
-  ansible.builtin.file:
-    path: "{{ efdi_repo_dir }}"
-    state: directory
-    owner: "{{ ansible_user }}"
-    mode: "0755"
-  become: true
-- name: Check out EFDI-Edge (the token goes in a header through the environment, never into the remote URL or the process list)
-  ansible.builtin.git:
-    repo: "{{ efdi_repo_url }}"
-    dest: "{{ efdi_repo_dir }}"
-    version: "{{ efdi_repo_version }}"
-    update: true
-    recursive: false
-  environment:
-    GIT_TERMINAL_PROMPT: "0"
-    GIT_CONFIG_COUNT: "1"
-    GIT_CONFIG_KEY_0: "http.https://{{ efdi_repo_url | urlsplit('netloc') }}/.extraheader"      # only to this server: the submodule comes from GitHub
-    GIT_CONFIG_VALUE_0: "Authorization: Basic {{ (vault_forgejo_user ~ ':' ~ vault_forgejo_token) | b64encode }}"
-  no_log: true
-
-- name: The program in transformer/ (a git submodule; also moves a host over that still has the plain folder)
-  ansible.builtin.command:
-    argv: [bash, -c, ". scripts/_release.sh; before=$(git submodule status); release_modules || exit 1; [ \"$before\" = \"$(git submodule status)\" ] || echo moved"]
-    chdir: "{{ efdi_repo_dir }}"
-  register: efdi_modules
-  changed_when: "'moved' in efdi_modules.stdout"
-
-- name: Certificate directory (private)
-  ansible.builtin.file:
-    path: "{{ efdi_cert_dir }}"
-    state: directory
-    mode: "0700"
-
-- name: Certificate, issued by the step-ca with this router's one-time token (the private key is made here and never leaves)
-  ansible.builtin.command:
-    argv:
-      - "{{ efdi_repo_dir }}/scripts/pki/request-cert.sh"
-      - "{{ efdi_step_ca_url }}"
-      - "{{ efdi_step_ca_fingerprint }}"
-      - "{{ inventory_hostname }}"
-      - "{{ efdi_cert_dir }}"
-    creates: "{{ efdi_cert_dir }}/{{ inventory_hostname }}-cert.pem"
-  environment:
-    EFDI_STEP_TOKEN: "{{ vault_step_tokens[inventory_hostname] }}"
-  no_log: true
-
+# An installed router is left as it is: no new code (updates are signed releases) and no installer. -e efdi_reinstall=true installs again.
+# A host with efdi_join_file (the join file of its T2, on this workstation) is installed by scripts/edge.py instead.
 - name: Is EFDI-Edge already installed here?
   ansible.builtin.stat:
     path: "{{ efdi_repo_dir }}/compose/.env"
   register: efdi_env_file
 
-- name: Install EFDI-Edge (unattended; skipped when already installed, set efdi_reinstall=true to run it again)
-  ansible.builtin.command:
-    argv: ["{{ efdi_repo_dir }}/scripts/install.sh"]
-    chdir: "{{ efdi_repo_dir }}"
+- name: Install
+  ansible.builtin.include_tasks: "{{ (efdi_join_file is defined) | ternary('join.yml', 'install.yml') }}"
   when: (not efdi_env_file.stat.exists) or (efdi_reinstall | default(false) | bool)
-  environment:
-    EFDI_INSTALL_UNATTENDED: "1"
-    EFDI_INSTALL_YES: "1"
-    EFDI_INSTALL_ACTION: reconfigure
-    EFDI_INSTALL_CONNECT: "no"                      # NetBird is already up (role netbird)
-    POD_STATE_DIR: "{{ efdi_state_dir }}"
-    GATEWAY_WEBUI_URL: "{{ efdi_gateway_webui_url }}"
-    PARTNER_NAMESPACE: "{{ inventory_hostname }}"
-    NAMESPACE_PREFIX: "{{ efdi_namespace_prefix }}"
-    ZENOH_FABRIC_ENDPOINT: "{{ efdi_fabric_endpoint }}"
-    UDP_INGRESS_PORT: "{{ efdi_udp_ports | default('50000') }}"
-    EDGE_LOCAL_PORTS: "{{ efdi_local_ports | default('') }}"
-    UDP_INGRESS_BIND: "{{ efdi_udp_bind }}"
-    UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source }}"
-    EFDI_STEP_CA_URL: "{{ efdi_step_ca_url }}"      # so cert-renewer renews the certificate by itself
-
-- name: Tell update.sh where the gateway is (it fetches the Forgejo read credential from there; nothing secret is stored on the router)
-  ansible.builtin.lineinfile:
-    path: "{{ efdi_repo_dir }}/compose/.env"
-    regexp: "^GATEWAY_WEBUI_URL="
-    line: "GATEWAY_WEBUI_URL={{ efdi_gateway_webui_url }}"

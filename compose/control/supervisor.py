@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""supervisor.py — restart bridges, protocols and layers that died on their own.
+"""supervisor.py — restart the services that died on their own.
 
 Watches the host-managed services and brings back the ones that crashed. It
 deliberately does NOT re-run anything that was stopped on purpose, so it can be
@@ -16,15 +16,16 @@ stop indistinguishable from "never started" and distinguishable from a crash.
 Restarting on "stopped" would mean a `./stop.sh all` immediately came back up.
 Use --start-stopped only for a boot-time sweep, where that is the intent.
 
-Only bridges, protocols and layers are supervised. Infrastructure (the Zenoh
-router and the control agent itself) is excluded: restarting the agent from
-underneath the web UI would drop the connection the request arrived on.
+The Zenoh router (its container restarts by itself), the control agent and this
+program are excluded: restarting the agent from underneath the web UI would drop
+the connection the request arrived on.
 
 Run:
     venv/bin/python3 compose/control/supervisor.py                  # crash recovery, every 15s
     venv/bin/python3 compose/control/supervisor.py --once           # single pass, for cron
     venv/bin/python3 compose/control/supervisor.py --start-stopped   # also start selected-but-down
     venv/bin/python3 compose/control/supervisor.py --dry-run -v      # report, change nothing
+    venv/bin/python3 compose/control/supervisor.py --check           # name what should run and does not; exit 1 when there is any
 """
 import argparse
 import os
@@ -49,17 +50,24 @@ BACKOFF_MAX_S = 600.0
 
 _WAIT_S = 8.0                               # how long a started service may take to show up
 
-SUPERVISED_KINDS = frozenset({"bridge", "protocol", "layer"})
+NOT_SUPERVISED = frozenset({"zenoh", "admin-control", "supervisor"})
 
 
 def supervisable() -> list[str]:
-    """Service names this tool is willing to restart, in catalog order."""
-    names = []
-    for name in ac.SERVICE_NAMES:
-        kind = ac._service_kind(name, ac.SERVICE_SOURCES.get(name, ""))
-        if kind in SUPERVISED_KINDS:
-            names.append(name)
-    return sorted(names)
+    """Service names this tool is willing to restart."""
+    return sorted(set(ac.SERVICE_NAMES) - NOT_SUPERVISED)
+
+
+def missing() -> list[str]:
+    """What should run and does not: died, runs without one of its parts, or is selected and never started. A service that is not set up is no fault."""
+    selected = set(ac._selected())
+    found = []
+    for name in sorted(set(ac.SERVICE_NAMES) - {"zenoh"}):
+        status = ac._service_status(name)
+        if status["status"] in ("crashed", "degraded") or (status["status"] == "stopped" and name in selected):
+            parts = ", ".join((status.get("details") or {}).get("down", []))
+            found.append(f"{name}: {status['status']}" + (f" ({parts})" if parts else ""))
+    return found
 
 
 def _backoff(failures: int) -> float:
@@ -246,7 +254,7 @@ def sweep(state: dict, start_stopped: bool, dry_run: bool, verbose: bool) -> Non
                 name, entry["failures"], delay, reason))
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="Restart crashed EFDI bridges, protocols and layers")
     parser.add_argument("--interval", type=float, default=15.0,
@@ -258,8 +266,15 @@ def main() -> None:
                              "boot-time sweep, NOT safe to leave on alongside stop.sh")
     parser.add_argument("--dry-run", action="store_true",
                         help="report what would be restarted, change nothing")
+    parser.add_argument("--check", action="store_true",
+                        help="name the services that should run and do not, start nothing")
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
+    if args.check:
+        down = missing()
+        for line in down:
+            print(line)
+        return 1 if down else 0
 
     watched = supervisable()
     log("supervising {} services every {:.0f}s (crash-only={})".format(
@@ -274,12 +289,12 @@ def main() -> None:
         except Exception as exc:  # a bad sweep must not kill the supervisor
             log("sweep error: {!r}".format(exc))
         if args.once:
-            return
+            return 0
         time.sleep(args.interval)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except KeyboardInterrupt:
         pass

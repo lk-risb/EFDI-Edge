@@ -11,7 +11,7 @@ GOOD = [
     ("config", {"set": {"EDGE_TRANSLATE": "1"}}), ("config", {"set": {"K" + str(i): 1 for i in range(10)}}), ("config", {"set": {"K" * 64: "x" * 200}}),
     ("update", {"to": "v1.2.0"}), ("update", {"rollback": True}), ("update", {"to": "v1", "rollback": False}),
     ("exec", {"argv": ["ls", "-l"]}), ("exec", {"shell": "echo $((1+1))\n", "timeout_s": 900}), ("exec", {"argv": ["ls"], "timeout_s": 1.5}), ("exec", {"shell": "x" * 4000}),
-    ("self_destruct", {"confirm": "WIPE site-a"}),
+    ("self_destruct", {"confirm": "WIPE site-a"}), ("self_destruct", {"confirm": "WIPE " + "a" * 255}),      # a Mac names itself with more than 64
 ]
 
 BAD = [
@@ -27,7 +27,7 @@ BAD = [
     *[("update", {"to": t}) for t in (None, 5, "", "-x", "a b", "x;rm", "v1\n", "a" * 65)],
     ("os_update", {"to": "v1"}),
     ("self_destruct", {}), ("self_destruct", {"confirm": "WIPE site-a", "also": 1}),
-    *[("self_destruct", {"confirm": c}) for c in (None, "WIPE", "wipe site-a", "WIPE site-a\n", "WIPE a;b", "WIPE " + "a" * 65)],
+    *[("self_destruct", {"confirm": c}) for c in (None, "WIPE", "wipe site-a", "WIPE site-a\n", "WIPE a;b", "WIPE " + "a" * 256)],
     ("exec", {}), ("exec", {"argv": ["ls"], "shell": "ls"}), ("exec", {"argv": "ls"}), ("exec", {"argv": []}), ("exec", {"argv": [""]}), ("exec", {"argv": [1]}), ("exec", {"argv": ["a\0b"]}),
     ("exec", {"shell": ""}), ("exec", {"shell": "  "}), ("exec", {"shell": 5}), ("exec", {"shell": "a\0b"}), ("exec", {"shell": "x" * 4001}),
     *[("exec", {"argv": ["ls"], "timeout_s": t}) for t in (0, 0.5, 901, "60", True, None, float("nan"), float("inf"))],

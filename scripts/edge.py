@@ -388,16 +388,22 @@ def routes(found) -> list[str]:
         if not categories:
             asterix = json.loads((PROGRAM / "protocols" / "vendors" / "asterix" / "cat.route.json").read_text(encoding="utf-8"))
             categories = [route["name"].removeprefix("cat") for route in asterix["routes"]]
-        names = [f"cat{c}@zenoh" for c in categories] + (["cot@zenoh", "nvg@zenoh", "generic_json@zenoh"] if alone else [])
+        names = [f"cat{c}@zenoh" for c in categories] + ["cot@zenoh"] + (["nvg@zenoh", "generic_json@zenoh"] if alone else [])
     return names + (["aartos"] if "aartos:" in found.get("EDGE_LOCAL_PORTS", "") else [])
 
 
 # ── run ──────────────────────────────────────────────────────────────────────
 
+def wait_until_parent_is_gone() -> None:
+    """The input of this process closes then. Not sys.stdin: a thread inside its buffer crashes the interpreter when this process ends by itself."""
+    while os.read(0, 1024):
+        pass
+
+
 def part(name: str, program: str, arguments: list[str]) -> None:
     """One part of the router, in a process of its own. It ends when the one that started it is gone: its input closes then, on every system."""
     def parent_gone():
-        sys.stdin.buffer.read()
+        wait_until_parent_is_gone()
         os._exit(0)
     threading.Thread(target=parent_gone, daemon=True).start()
     if name == "router":
@@ -535,8 +541,7 @@ def serve() -> None:
     stop_signals(stopping)
 
     def parent_gone():
-        while os.read(0, 1024):      # not sys.stdin: a thread inside its buffer crashes the interpreter when this process ends by itself
-            pass
+        wait_until_parent_is_gone()
         stopping.set()
     threading.Thread(target=parent_gone, daemon=True).start()
     logs = state / "logs"
