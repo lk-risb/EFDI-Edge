@@ -15,12 +15,12 @@ BASES = ("compose",)          # folders that commands in the docs run from
 # Paths the docs name that are not in the checkout, one reason each.
 RUNTIME_PATHS = [
     "compose/.env",                    # settings file made by the installer or the operator, git-ignored
+    "compose/venv",                    # Python packages, installed by the installers, git-ignored
     "compose/generated",               # protobuf bindings, built by the launcher or the first test run
 ]
 # ALL_CAPS names in the docs that no code here reads, one reason each.
 NOT_SETTINGS = {
     "CAP_SYS_TIME",                    # Linux capability, not a setting
-    "TRANSLATED_ROOTS",                # a setting of EFDI-Gateway
     "EDGE_TRANSLATES_ROOTS",           # a setting of EFDI-Gateway
 }
 COMPOSED = {}          # prefix -> file that builds names as prefix + quoted suffix

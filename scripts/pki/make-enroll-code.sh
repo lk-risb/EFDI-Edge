@@ -18,6 +18,8 @@ set -euo pipefail
 NAME="$1"; NB_URL="${2%/}"; NB_GROUP="$3"; CA_URL="${4%/}"
 FP="$(echo "$5" | tr -d ':' | tr 'A-F' 'a-f')"; PROV="${6:-edge-enroll}"
 TTL="${EFDI_ENROLL_TTL:-24h}"
+ALLOW="${EFDI_ENROLL_ALLOW:-tcp/22,udp/50000}"      # inbound ports the device's firewall opens: SSH and the sensor ports
+[[ "$ALLOW" =~ ^(tcp|udp)/[0-9]{1,5}(,(tcp|udp)/[0-9]{1,5})*$ ]] || { echo "EFDI_ENROLL_ALLOW must look like tcp/22,udp/50000" >&2; exit 2; }
 [[ "$NAME" =~ ^[a-z0-9][a-z0-9-]{0,60}-edge$ ]] || { echo "the name must be lower case and end in -edge" >&2; exit 2; }
 [[ "$NB_URL" == https://* && "$CA_URL" == https://* ]] || { echo "both URLs must use https" >&2; exit 2; }
 [[ "$FP" =~ ^[0-9a-f]{64}$ ]] || { echo "the root fingerprint must be 64 hex digits" >&2; exit 2; }
@@ -56,10 +58,10 @@ NB_KEY="$(curl -fsS -H @"$WORK/auth.hdr" -H 'Content-Type: application/json' -d 
 # 3. pack (stdout only)
 python3 -I -c '
 import base64, json, sys, time
-name, nb_url, nb_key, ca_url, fp, token, secs = sys.argv[1:8]
+name, nb_url, nb_key, ca_url, fp, token, secs, allow = sys.argv[1:9]
 code = {"v": 1, "name": name, "expires": int(time.time()) + int(secs),
         "netbird": {"url": nb_url, "key": nb_key}, "ca": {"url": ca_url, "fingerprint": fp, "token": token},
-        "allow": ["tcp/22", "udp/50000"]}
+        "allow": allow.split(",")}
 print(base64.urlsafe_b64encode(json.dumps(code, separators=(",", ":")).encode()).decode().rstrip("="))' \
-    "$NAME" "$NB_URL" "$NB_KEY" "$CA_URL" "$FP" "$TOKEN" "$SECS"
+    "$NAME" "$NB_URL" "$NB_KEY" "$CA_URL" "$FP" "$TOKEN" "$SECS" "$ALLOW"
 echo "code for $NAME made: valid ${TTL}, one use" >&2

@@ -98,7 +98,7 @@ def test_config_accepts_any_plain_setting_but_refuses_bad_values_and_the_control
     assert ok["ok"] and ok["applied"] == {"ZENOH_LOG": "debug", "MY_NEW_SETTING": "a b c"}
     assert "ZENOH_LOG=debug" in env.read_text().splitlines()
     before = env.read_text()
-    for bad in ({"EDGE_TRANSLATE": "2"}, {"EDGE_BUFFER_SAMPLES": "-1"}, {"EDGE_BUFFER_SAMPLES": "1e9"}, {"EDGE_TRANSLATE_CATEGORIES": "34,999"}, {"EDGE_CONTROL_SIGNERS": "evil"}, {"EDGE_CONTROL_ROOT": "/tmp/x"},
+    for bad in ({"EDGE_TRANSLATE": "2"}, {"EDGE_BUFFER_SAMPLES": "-1"}, {"EDGE_BUFFER_SAMPLES": "1e9"}, {"EDGE_TRANSLATE_CATEGORIES": "34,999"}, {"EDGE_CONTROL_SIGNERS": "evil"}, {"EDGE_MODE": "standalone"}, {"EDGE_CONTROL_ROOT": "/tmp/x"},
                 {"lower": "x"}, {"OK_KEY": "line1\nINJECTED=1"}, {"OK_KEY": "x" * 501}, {"ZENOH_LOG": "debug", "EDGE_CONTROL_SIGNERS": "x"}, {}, None):
         assert not ec.apply_settings(bad, str(env))["ok"], bad
     assert env.read_text() == before                      # a refused command writes nothing

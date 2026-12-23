@@ -21,7 +21,7 @@ SERVICE_SOURCES = {
     "router-watchdog": "control/router_watchdog.py",
     "edge-udp-ingress": "bridges/edge_udp_ingress_bridge.py",
     "edge-control": "control/edge_control.py",
-    "edge-translate": "transformer/main.py cat",          # one process for each ASTERIX category, each with its own PID file
+    "edge-translate": "transformer/main.py ",             # one process for each format, each with its own PID file
 }
 SERVICE_NAMES = list(SERVICE_SOURCES)
 
@@ -48,7 +48,7 @@ def _blocked() -> set[str]:
 
 def _service_status(name: str) -> dict:
     """`crashed` = started and gone (stop.sh takes the PID file away), `stopped` = not started or stopped on purpose."""
-    files = sorted(PID_DIR.glob(f"{name}-cat*.pid" if name == "edge-translate" else f"{name}.pid"))
+    files = sorted(PID_DIR.glob(f"{name}-*.pid" if name == "edge-translate" else f"{name}.pid"))
     running = bool(files) and all(_alive(file, SERVICE_SOURCES[name]) for file in files)
     status = "running" if running else "stopped" if not files else "needs-config" if name in _blocked() else "crashed"
     return {"name": name, "running": running, "status": status}

@@ -31,6 +31,14 @@ state="$(readlink -f "${POD_STATE_DIR:-$root/compose/state}")"
 where="$PWD"
 
 writable() { mount --bind "$1" "$1"; mount -o remount,bind,rw "$1"; }
+read_only() {                             # another program may replace or remove the file at this moment
+    local tries=20
+    while [ $((tries--)) -gt 0 ]; do
+        [ -e "$1" ] || return 0
+        if mount --bind "$1" "$1" 2>/dev/null && mount -o remount,bind,ro "$1" 2>/dev/null; then return 0; fi
+    done
+    echo "confine.sh: $1 cannot be made read-only" >&2; return 1
+}
 hidden()   { [ ! -d "$1" ] || mount -t tmpfs -o size=1m,mode=755 none "$1"; }
 
 resolver="$(readlink -f /etc/resolv.conf || true)"
@@ -78,7 +86,7 @@ if [ -d "$state" ]; then
             pki) [ "$service" = ntfy-alerts ] || { hidden "$entry"; continue; } ;;                    # it reads the signer's end date
             zenoh) [ "$service" != sitaware-nvg-bridge ] || continue ;;                               # it keeps its list of drawn items there
         esac
-        mount --bind "$entry" "$entry"; mount -o remount,bind,ro "$entry"
+        read_only "$entry"
     done
     hidden "$state/zenoh/tls"                 # its key signs the commands to the edge routers
     [ ! -d "$state/integrations/radar" ] || writable "$state/integrations/radar"                      # the radar positions a translator learns

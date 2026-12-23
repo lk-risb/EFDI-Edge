@@ -89,22 +89,23 @@ Copy `pod-run.sh` and `pod-rebuild.sh` to the router, then run `sh pod-rebuild.s
 By default the pod shares the router's network. To limit it:
 
 ```sh
-EFDI_POD_ISOLATED=1 EFDI_POD_UDP_BIND=<LAN address> sh pod-run.sh
+EFDI_POD_ISOLATED=1 EFDI_POD_UDP_BIND=<LAN address> EFDI_POD_UDP_PORT=50000,50010 sh pod-run.sh
 sh isolate-pod.sh --gateway-ip <gateway IP> [--quic] [--webui-port N] [--ca <ip>] [--forgejo <ip>] [--dns <ip>]
 ```
 
 The second command prints firewall rules; add `--execute` to apply them, `--remove --execute` to remove them. All outgoing traffic of the pod is dropped except those destinations. The rules do not survive a firewall restart, so apply them again at boot.
 
-## UDP dump port
+## Data ports
 
 `edge-udp-ingress` publishes every datagram unchanged, in a RawEnvelope (bytes, sender, time, sequence), on `<prefix>/<name>/raw/udp/ingress`. The gateway decodes.
 
 | Setting in `compose/.env` | Default | Meaning |
 |---|---|---|
-| `UDP_INGRESS_PORT` | 50000 | port |
+| `UDP_INGRESS_PORT` | 50000 | ports for sensors on the network, comma-separated; `none`: no such port |
+| `EDGE_LOCAL_PORTS` | none | ports for programs on the same machine ([09](09-on-its-own.md)) |
 | `UDP_INGRESS_BIND` | the LAN address (asked by installer) | listen address; keeps the port off WAN and mesh |
 | `UDP_INGRESS_ALLOW_SOURCE` | the LAN network (asked) | allowed senders, comma-separated. Empty: the service does not start, unless `UDP_INGRESS_ALLOW_ANY=1` |
-| `UDP_INGRESS_DISPATCH` | installer writes `asterix,cot,nvg` | protocols also published on their own topic |
+| `UDP_INGRESS_DISPATCH` | installer writes `asterix,cot,nvg,json` | protocols also published on their own topic |
 | `ASTERIX_CATEGORIES` | all | categories for `raw/asterix/cat<N>` |
 | `UDP_INGRESS_MULTICAST_GROUP`, `UDP_INGRESS_MULTICAST_INTERFACE` | off | multicast |
 

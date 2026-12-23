@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UDP dump port: every datagram that arrives on one LAN port goes into Zenoh unchanged, whatever it is.
+"""Data ports: every datagram that arrives on them goes into Zenoh unchanged, whatever it is.
 
 This is the edge router's whole data path. Nothing here decodes a payload; the zenoh-gateway does that.
 
@@ -14,22 +14,33 @@ recognises, still unchanged, on a topic the gateway already consumes:
 
 cot / nvg  label a CoT <event> or an NVG <nvg> document as such in the envelope's protocol field (the datagram itself is not parsed)
 
-A new protocol is one more entry in DISPATCHERS. The topic root is <namespace prefix>/<this router's namespace>, for example
+A new protocol is one more entry in DISPATCHERS. Where data comes from (one process, so the gateway gets one report):
+
+  UDP_INGRESS_PORT   ports for sensors on the network, comma-separated ("none": no such port); UDP_INGRESS_BIND, UDP_INGRESS_ALLOW_SOURCE
+  EDGE_LOCAL_PORTS   ports inside this machine, for a program that runs on it: udp:PORT listens on 127.0.0.1, aartos:PORT reads the
+                     HTTP Server block of an AARTOS program there and publishes its samples on <topic root>/raw/aartos/<router>-<port>
+
+The topic root is <namespace prefix>/<this router's namespace>, for example
 XX/UNIT/SITE-A-EDGE. Same raw topics as bridges/vendors/random/udp_ingress_bridge.py in the parent EFDI repo, so the gateway
 treats this router's data like any pod's.
 """
 
 import argparse
+import http.client
 import ipaddress
 import json
 import os
 import re
+import selectors
 import socket
 import struct
+import sys
+import threading
 import time
 
 import zenoh
 
+from bridges.vendors.aaronia.aartos_bridge import poll_sample, stream_samples
 from namespace_prefix import topic_root
 from protocols.gateway import open_session
 from protocols.raw_envelope import FULL_NAME, RawEnvelope
@@ -47,6 +58,7 @@ BUFFER_MAX_DATAGRAM = int(os.environ.get("EDGE_BUFFER_MAX_DATAGRAM", "4096") or 
 # EDGE_REQUIRE_ENROLLED (default on): sensor data stays on this box until the gateway has said hello. A certificate alone is not enough to send: the
 # gateway must have listed this router (it then generates the ACL and starts its signed status polling), and the first command edge-control accepts from it
 # writes edge-control.counter. Until that file holds a counter, datagrams are dropped and counted, not published. 0 turns the gate off.
+# A router installed on its own (EDGE_MODE=standalone) has no gateway to wait for.
 REQUIRE_ENROLLED = os.environ.get("EDGE_REQUIRE_ENROLLED", "1") != "0"
 STATE_DIR = os.environ.get("POD_STATE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "control", "state"))
 ENROLLED_FILE = os.path.join(STATE_DIR, "edge-control.counter")        # the same file edge_control.py writes on every accepted command
@@ -55,7 +67,9 @@ ENROLLED_FILE = os.path.join(STATE_DIR, "edge-control.counter")        # the sam
 class EnrollGate:
     """Open once the gateway's first signed command has been accepted. Checks the file at most once a second; stays open for good after that."""
 
-    def __init__(self, required: bool = REQUIRE_ENROLLED, path: str = ENROLLED_FILE):
+    def __init__(self, required: bool | None = None, path: str = ENROLLED_FILE):
+        if required is None:
+            required = REQUIRE_ENROLLED and os.environ.get("EDGE_MODE") != "standalone"
         self.required, self.path, self.dropped, self._open, self._checked = required, path, 0, not required, 0.0
 
     def is_open(self, now: float | None = None) -> bool:
@@ -130,6 +144,10 @@ def dispatch_json(datagram: bytes, _categories) -> tuple[str, list[tuple[str, by
 DISPATCHERS = {"asterix": dispatch_asterix, "cot": _xml_labeller("event"), "nvg": _xml_labeller("nvg"), "json": dispatch_json}
 
 
+# Where this machine's translator looks for what is only labelled here. For a router on its own: in a stack the gateway reads raw/udp/ingress.
+TRANSLATOR_READS = {"cot": "raw/cot", "nvg": "raw/nvg", "json": "raw/ingest"}
+
+
 def parse_dispatchers(value: str) -> tuple[str, ...]:
     names = tuple(item.strip().lower() for item in value.split(",") if item.strip())
     unknown = [name for name in names if name not in DISPATCHERS]
@@ -184,10 +202,40 @@ def source_allowed(source_ip: str, networks: tuple[ipaddress.IPv4Network, ...]) 
     return any(address in network for network in networks)
 
 
-def open_udp_socket(bind: str, port: int, multicast_group: str, multicast_interface: str):
+def parse_ports(value: str) -> tuple[int, ...]:
+    """"50000,50010" -> (50000, 50010); "none" -> ()."""
+    if value.strip().lower() == "none":
+        return ()
+    ports = tuple(int(item) if item.strip().isdecimal() else 0 for item in value.split(","))
+    if not all(1 <= port <= 65_535 for port in ports):
+        raise ValueError("invalid port list {!r}: numbers from 1 to 65535, comma-separated, or none".format(value))
+    return ports
+
+
+def parse_local_ports(value: str) -> tuple[tuple[str, int], ...]:
+    """"udp:50010,aartos:54664" -> (("udp", 50010), ("aartos", 54664))."""
+    found = []
+    for item in filter(None, (item.strip() for item in value.split(","))):
+        kind, _, port = item.partition(":")
+        if kind not in ("udp", "aartos"):
+            raise ValueError("invalid inside port {!r}: write udp:PORT or aartos:PORT".format(item))
+        found.append((kind, *parse_ports(port)))
+        if len(found[-1]) != 2:
+            raise ValueError("invalid inside port {!r}".format(item))
+    return tuple(found)
+
+
+def open_udp_socket(bind: str, port: int, multicast_group: str = "", multicast_interface: str = ""):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((bind, port))
+    if sys.platform == "win32":
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)      # without it Windows lets a second program take the port over
+    elif multicast_group:                            # only for a shared group: with it, a second program on a port silently takes the data of the first
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((bind, port))
+    except OSError:
+        sock.close()
+        raise
     if multicast_group:
         group = ipaddress.ip_address(multicast_group)
         interface = ipaddress.ip_address(multicast_interface)
@@ -217,6 +265,8 @@ def envelope_for(datagram: bytes, source_ip: str, source_port: int, sequence: in
     return envelope
 
 
+PULL_QUIET_S = float(os.environ.get("EDGE_PULL_QUIET_S") or 30)                                     # an AARTOS stream silent for so long is opened again, or replaced by asking for samples
+LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"),)
 STREAMS_REPORT_S = 10                                 # seconds between stream reports (also sent while the port is quiet)
 STREAMS_MAX = 32                                      # distinct (label, source) pairs kept, so a spoofed-source flood cannot grow this
 
@@ -265,14 +315,126 @@ def _router_zid(session):
         return None
 
 
-def run(args) -> None:
-    categories = parse_categories(args.categories)
-    dispatchers = parse_dispatchers(args.dispatch)
-    allowed_sources = parse_source_networks(args.allow_source)
-    sock = open_udp_socket(args.bind, args.port, args.multicast_group, args.multicast_interface)
+class Relay:
+    """Publishes what comes in, through whichever port: the gate, the counters and the publishers. The AARTOS readers run in threads of their own, so it locks."""
+
+    def __init__(self, session, root: str, dispatchers, categories, verbose: bool):
+        self.session, self.root, self.dispatchers, self.categories, self.verbose = session, root, dispatchers, categories, verbose
+        self.gate = EnrollGate()
+        self.translated_here = os.environ.get("EDGE_MODE") == "standalone" and os.environ.get("EDGE_TRANSLATE") != "0"
+        self.router_zid = _router_zid(session)
+        self._lock = threading.Lock()
+        self._sequence = 0
+        self._streams = {}                           # (label, source ip) -> [messages, bytes]; published as JSON for the gateway's map
+        self._publishers = {}                        # topic suffix -> publisher, created when first needed
+        self._stats = session.declare_publisher("{}/_meta/streams".format(root), congestion_control=zenoh.CongestionControl.DROP)
+
+    def _put(self, suffix: str, payload: bytes, encoding) -> None:
+        if suffix not in self._publishers:           # DROP: a slow uplink must never block the receive loop
+            self._publishers[suffix] = declare_publisher(self.session, "{}/{}".format(self.root, suffix), zenoh.CongestionControl.DROP)
+        self._publishers[suffix].put(payload, encoding=encoding)
+
+    def _admit(self) -> bool:
+        if self.gate.is_open():
+            return True
+        self.gate.dropped += 1
+        if self.gate.dropped == 1 or self.gate.dropped % 1000 == 0:
+            print("not enrolled yet: dropped {} message(s) (EDGE_REQUIRE_ENROLLED)".format(self.gate.dropped), flush=True)
+        return False
+
+    def _count(self, label: str, source: str, size: int) -> None:
+        if len(self._streams) < STREAMS_MAX or (label, source) in self._streams:
+            counts = self._streams.setdefault((label, source), [0, 0])
+            counts[0] += 1
+            counts[1] += size
+
+    def datagram(self, datagram: bytes, source_ip: str, source_port: int, port: int) -> None:
+        with self._lock:
+            if not self._admit():
+                return
+            self._sequence += 1
+            protocol, profile, routed = "unknown", "", []
+            for name in self.dispatchers:
+                try:
+                    profile, routed = DISPATCHERS[name](datagram, self.categories)
+                except ValueError:
+                    continue
+                protocol = name
+                break
+            if self.verbose:
+                print("UDP {} bytes from {}:{} protocol={}{}".format(
+                    len(datagram), source_ip, source_port, protocol, " " + profile if profile else ""), flush=True)
+            self._count(protocol, source_ip, len(datagram))
+            envelope = envelope_for(datagram, source_ip, source_port, self._sequence, protocol, profile, time.time())
+            self._put("raw/udp/ingress", envelope.SerializeToString(), zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
+            if self.translated_here and protocol in TRANSLATOR_READS:
+                routed = [("{}/{}-{}".format(TRANSLATOR_READS[protocol], os.environ.get("PARTNER_NAMESPACE", "edge"), port), datagram)]
+            for suffix, payload in routed:
+                self._put(suffix, payload, zenoh.Encoding.APPLICATION_OCTET_STREAM)
+
+    def sample(self, suffix: str, label: str, payload: bytes) -> None:
+        """A message read from a program on this machine, unchanged."""
+        with self._lock:
+            if self._admit():
+                self._count(label, "127.0.0.1", len(payload))
+                self._put(suffix, payload, zenoh.Encoding.APPLICATION_OCTET_STREAM)
+
+    def report(self, ports) -> None:
+        with self._lock:
+            report = {"router_zid": self.router_zid, "port": ports[0] if ports else None, "ports": sorted(ports), "at": time.time(),
+                      "waiting_for_gateway": not self.gate.is_open(), "dropped_unenrolled": self.gate.dropped,
+                      "streams": [{"label": label, "source": source, "datagrams": counts[0], "bytes": counts[1]}
+                                  for (label, source), counts in sorted(self._streams.items())[:STREAMS_MAX]]}
+            self._stats.put(json.dumps(report, separators=(",", ":")).encode(), encoding=zenoh.Encoding.APPLICATION_JSON)
+
+    def close(self) -> None:
+        with self._lock:
+            for publisher in self._publishers.values():
+                publisher.undeclare()
+            self.session.close()
+
+
+def read_aartos(relay: Relay, port: int, stop: threading.Event) -> None:
+    """Read an AARTOS HTTP Server block on this machine for ever. Its /stream is used while it speaks; some systems open it and never send, those are asked for
+    /sample instead."""
+    suffix = "raw/aartos/{}-{}".format(os.environ.get("PARTNER_NAMESPACE", "edge"), port)      # the decoder names the drones after it: unique among routers
+    streaming = True
+    while not stop.is_set():
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=PULL_QUIET_S)
+        heard = False
+        try:
+            if streaming:
+                for sample in stream_samples(connection, "/stream"):
+                    heard = True
+                    relay.sample(suffix, "aartos", sample)
+                    if stop.is_set():
+                        return
+            else:
+                while not stop.is_set():
+                    sample = poll_sample(connection)
+                    if sample is not None:
+                        relay.sample(suffix, "aartos", sample)
+                    stop.wait(0.3)
+        except TimeoutError:                                 # silence is no error: open it again at once
+            if not heard:
+                streaming = False
+                print("AARTOS {}: the stream is silent, asking for samples instead".format(port), flush=True)
+            continue
+        except (OSError, http.client.HTTPException) as exc:
+            print("AARTOS {}: {}; trying again in 10s".format(port, exc or type(exc).__name__), flush=True)
+        finally:
+            connection.close()
+        stop.wait(10)
+
+
+def run(args, stop: threading.Event | None = None) -> None:
+    stop = stop or threading.Event()
     root = topic_root()
     if not root:
         raise SystemExit("topic root is empty: set PARTNER_NAMESPACE (and the namespace prefix) first")
+    allowed_sources = parse_source_networks(args.allow_source)
+    # (address to listen on, port, who may send)
+    closed = [(args.bind, port, allowed_sources) for port in args.port] + [("127.0.0.1", port, LOOPBACK) for kind, port in args.local_ports if kind == "udp"]
     while True:
         try:
             session = open_session()
@@ -280,99 +442,58 @@ def run(args) -> None:
         except Exception as exc:
             print("UDP ingress Zenoh connect failed: {} — retry in 10s".format(exc), flush=True)
             time.sleep(10)
-    drop = zenoh.CongestionControl.DROP              # a slow uplink must never block the receive loop
-    raw_publisher = declare_publisher(session, "{}/raw/udp/ingress".format(root), drop)
-    publishers = {}                                  # topic suffix -> publisher, created when first needed
-
-    def publisher_for(suffix: str):
-        if suffix not in publishers:
-            publishers[suffix] = declare_publisher(session, "{}/{}".format(root, suffix), drop)
-        return publishers[suffix]
-
+    relay = Relay(session, root, parse_dispatchers(args.dispatch), parse_categories(args.categories), args.verbose)
+    pulled = [port for kind, port in args.local_ports if kind == "aartos"]
     if BUFFER_SAMPLES:
         print("buffering the last {} samples per topic for a gateway that was cut off".format(BUFFER_SAMPLES), flush=True)
-    print("UDP dump port {}:{} -> {}/raw/udp/ingress; dispatchers: {}{}".format(
-        args.bind, args.port, root, ",".join(dispatchers) or "none (plain dump)",
-        "; ASTERIX categories: " + ("all" if categories is None else ",".join(str(c) for c in sorted(categories)))
-        if "asterix" in dispatchers else ""), flush=True)
-    if args.multicast_group:
-        print("multicast group={} interface={}".format(args.multicast_group, args.multicast_interface), flush=True)
-    if allowed_sources:
-        print("allowed sources={}".format(",".join(str(n) for n in allowed_sources)), flush=True)
-    streams = {}                                     # (label, source ip) -> [datagrams, bytes]; published as JSON for the gateway's map
-    router_zid = _router_zid(session)
-    stats_publisher = session.declare_publisher("{}/_meta/streams".format(root), congestion_control=drop)
+    if relay.gate.required:
+        print("waiting for the gateway: data is dropped until the first signed command is accepted ({})".format(ENROLLED_FILE), flush=True)
+    print("dispatchers: {}; ASTERIX categories: {}".format(args.dispatch or "none (plain dump)", args.categories), flush=True)
+    for port in pulled:
+        print("AARTOS on this machine, port {} -> {}/raw/aartos".format(port, root), flush=True)
+        threading.Thread(target=read_aartos, args=(relay, port, stop), daemon=True).start()
+    ready = selectors.DefaultSelector()
     last_report = 0.0
-    gate = EnrollGate()
-    if gate.required:
-        print("waiting for the gateway: datagrams are dropped until the first signed command is accepted ({})".format(ENROLLED_FILE), flush=True)
-
-    def report_streams():
-        nonlocal last_report
-        last_report = time.time()
-        report = {"router_zid": router_zid, "port": args.port, "at": last_report,
-                  "waiting_for_gateway": not gate.is_open(), "dropped_unenrolled": gate.dropped,
-                  "streams": [{"label": label, "source": source, "datagrams": counts[0], "bytes": counts[1]}
-                              for (label, source), counts in sorted(streams.items())[:STREAMS_MAX]]}
-        stats_publisher.put(json.dumps(report, separators=(",", ":")).encode(), encoding=zenoh.Encoding.APPLICATION_JSON)
-
-    sock.settimeout(STREAMS_REPORT_S)                # a quiet port still reports, so the gateway sees the rate fall to zero
     try:
-        sequence = 0
-        while True:
-            try:
-                datagram, address = sock.recvfrom(MAX_DATAGRAM)
-            except socket.timeout:
-                report_streams()
+        while not stop.is_set():
+            if time.time() - last_report >= STREAMS_REPORT_S:      # also while the ports are quiet, so the gateway sees the rate fall to zero
+                last_report = time.time()
+                for door in list(closed):                          # a port held by another program, or an address that is not up yet, is tried again
+                    bind, port, sources = door
+                    try:
+                        multicast = (args.multicast_group, args.multicast_interface) if sources is not LOOPBACK else ()
+                        ready.register(open_udp_socket(bind, port, *multicast), selectors.EVENT_READ, sources)
+                    except OSError as exc:
+                        print("UDP port {}:{} not open: {}".format(bind, port, exc), flush=True)
+                        continue
+                    closed.remove(door)
+                    print("UDP port {}:{} -> {}/raw/udp/ingress; allowed senders: {}".format(
+                        bind, port, root, ",".join(map(str, sources)) or "any"), flush=True)
+                relay.report([key.fileobj.getsockname()[1] for key in ready.get_map().values()] + pulled)
+            if not ready.get_map():                                # only AARTOS here: Windows refuses to wait for no port at all
+                stop.wait(min(STREAMS_REPORT_S, 1))
                 continue
-            source_ip = address[0]
-            if not source_allowed(source_ip, allowed_sources):
-                if args.verbose:
+            for key, _ in ready.select(timeout=min(STREAMS_REPORT_S, 1)):
+                datagram, (source_ip, source_port) = key.fileobj.recvfrom(MAX_DATAGRAM)
+                if source_allowed(source_ip, key.data):
+                    relay.datagram(datagram, source_ip, source_port, key.fileobj.getsockname()[1])
+                elif args.verbose:
                     print("UDP rejected source", source_ip, flush=True)
-                continue
-            if not gate.is_open():
-                gate.dropped += 1
-                if gate.dropped == 1 or gate.dropped % 1000 == 0:
-                    print("not enrolled yet: dropped {} datagram(s) (EDGE_REQUIRE_ENROLLED)".format(gate.dropped), flush=True)
-                continue
-            sequence += 1
-            protocol, profile, routed = "unknown", "", []
-            for name in dispatchers:
-                try:
-                    profile, routed = DISPATCHERS[name](datagram, categories)
-                except ValueError:
-                    continue
-                protocol = name
-                break
-            if args.verbose:
-                print("UDP {} bytes from {}:{} protocol={}{}".format(
-                    len(datagram), source_ip, address[1], protocol, " " + profile if profile else ""), flush=True)
-            if len(streams) < STREAMS_MAX or (protocol, source_ip) in streams:
-                counts = streams.setdefault((protocol, source_ip), [0, 0])
-                counts[0] += 1
-                counts[1] += len(datagram)
-            if time.time() - last_report >= STREAMS_REPORT_S:
-                report_streams()
-            envelope = envelope_for(datagram, source_ip, address[1], sequence, protocol, profile, time.time())
-            body = envelope.SerializeToString()
-            raw_publisher.put(body, encoding=zenoh.Encoding.APPLICATION_PROTOBUF.with_schema(FULL_NAME))
-            for suffix, payload in routed:
-                publisher_for(suffix).put(payload, encoding=zenoh.Encoding.APPLICATION_OCTET_STREAM)
     except KeyboardInterrupt:
         pass
     finally:
-        sock.close()
-        raw_publisher.undeclare()
-        for publisher in publishers.values():
-            publisher.undeclare()
-        session.close()
+        stop.set()
+        for key in list(ready.get_map().values()):
+            key.fileobj.close()
+        relay.close()
 
 
-def main() -> None:
+def arguments(argv=None):
     env = os.environ.get
-    parser = argparse.ArgumentParser(description="UDP dump port: relay every datagram into Zenoh, unchanged")
+    parser = argparse.ArgumentParser(description="Data ports: relay everything that arrives into Zenoh, unchanged")
     parser.add_argument("--bind", default=env("UDP_INGRESS_BIND", "0.0.0.0"), help="local address to listen on; the router's LAN address keeps it off the WAN side")
-    parser.add_argument("--port", type=int, default=int(env("UDP_INGRESS_PORT", "50000") or "50000"))
+    parser.add_argument("--port", default=env("UDP_INGRESS_PORT", "") or "50000", help="UDP ports for sensors on the network, comma-separated, or none")
+    parser.add_argument("--local-ports", default=env("EDGE_LOCAL_PORTS", ""), help="ports inside this machine: udp:PORT or aartos:PORT, comma-separated")
     parser.add_argument("--dispatch", default=env("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"),
                         help="protocols to also route to their own raw topic, comma-separated ({}); empty = plain dump".format(", ".join(sorted(DISPATCHERS))))
     parser.add_argument("--categories", default=env("ASTERIX_CATEGORIES", "all"), help="ASTERIX categories to publish, comma-separated, or 'all' (dispatcher asterix)")
@@ -381,20 +502,25 @@ def main() -> None:
     parser.add_argument("--allow-source", action="append", default=[env("UDP_INGRESS_ALLOW_SOURCE", "")],
                         help="allowed IPv4 address/CIDR; repeat or comma-separate")
     parser.add_argument("--verbose", "-v", action="store_true")
-    args = parser.parse_args()
-    if not 1 <= args.port <= 65_535:
-        parser.error("--port must be between 1 and 65535")
+    args = parser.parse_args(argv)
     try:
+        args.port, args.local_ports = parse_ports(args.port), parse_local_ports(args.local_ports)
+        if not args.port and not args.local_ports:
+            raise ValueError("no port to take data from: set UDP_INGRESS_PORT or EDGE_LOCAL_PORTS")
         parse_categories(args.categories)
         parse_dispatchers(args.dispatch)
-        if not parse_source_networks(args.allow_source) and os.environ.get("UDP_INGRESS_ALLOW_ANY") != "1":
+        if args.port and not parse_source_networks(args.allow_source) and os.environ.get("UDP_INGRESS_ALLOW_ANY") != "1":
             raise ValueError(
                 "UDP_INGRESS_ALLOW_SOURCE is empty: the dump port would take data from anyone who can reach it. "
                 "Set it to the sensor network (an address or CIDR, comma-separated), or set UDP_INGRESS_ALLOW_ANY=1 to accept every sender."
             )
     except ValueError as exc:
         parser.error(str(exc))
-    run(args)
+    return args
+
+
+def main() -> None:
+    run(arguments())
 
 
 if __name__ == "__main__":

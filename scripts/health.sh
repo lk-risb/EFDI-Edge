@@ -91,8 +91,13 @@ fi
 info "Router state files"
 POD_STATE_DIR="$(grep '^POD_STATE_DIR=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '[:space:]')"
 _STATE_MISSING=0
-for f in "${POD_STATE_DIR}/zenoh/config.json5" "${POD_STATE_DIR}/zenoh/tls/router-cert.pem" \
-         "${POD_STATE_DIR}/zenoh/tls/router-key.pem" "${POD_STATE_DIR}/zenoh/tls/ca-root.pem"; do
+_setting() { sed -n "s/^$1=//p" "$ENV_FILE" | head -1; }
+EDGE_MODE="$(_setting EDGE_MODE)"
+_router_files=("${POD_STATE_DIR}/zenoh/config.json5")
+# a router on its own that sends nowhere has no certificate
+[ "$EDGE_MODE" = standalone ] && [ -z "$(_setting ZENOH_FABRIC_ENDPOINT)" ] \
+    || _router_files+=("${POD_STATE_DIR}/zenoh/tls/router-cert.pem" "${POD_STATE_DIR}/zenoh/tls/router-key.pem" "${POD_STATE_DIR}/zenoh/tls/ca-root.pem")
+for f in "${_router_files[@]}"; do
     if [ -d "$f" ]; then
         warn "$f is a directory, not a file (Docker's stray bind-mount placeholder) — removing empty directory"
         rmdir "$f" 2>/dev/null || warn "  could not remove — not empty, needs manual attention"
@@ -116,7 +121,9 @@ fi
 
 info "Control-plane processes"
 PID_DIR="${POD_STATE_DIR}/.pids"
-for svc in presence supervisor router-watchdog edge-udp-ingress edge-control; do
+_services=(presence supervisor router-watchdog edge-udp-ingress)
+[ "$EDGE_MODE" = standalone ] || _services+=(edge-control)
+for svc in "${_services[@]}"; do
     pid_file="$PID_DIR/$svc.pid"
     if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
         ok "$svc running (pid $(cat "$pid_file"))"
@@ -155,7 +162,9 @@ fi
 fi
 
 info "NetBird mesh"
-if command -v netbird >/dev/null 2>&1; then
+if [ "$EDGE_MODE" = standalone ] || [ "$EDGE_MODE" = t2 ]; then
+    dim "not needed: this router does not use the mesh"
+elif command -v netbird >/dev/null 2>&1; then
     if netbird status 2>/dev/null | grep -qi "connected"; then
         ok "NetBird connected"
     else

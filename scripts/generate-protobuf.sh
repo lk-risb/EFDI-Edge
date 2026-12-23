@@ -78,6 +78,12 @@ fi
     --python_out="$TMP_OUTPUT" \
     "${contract_names[@]}" "${vendor_names[@]}"
 
+# Nothing new: keep the tree. A running service (scripts/confine.sh) holds the folder it was started with and loses its modules when that is deleted.
+if [[ -L "$OUTPUT" ]] && diff -rq -x __pycache__ "$OUTPUT/" "$TMP_OUTPUT/" >/dev/null 2>&1; then
+    echo "Python protobuf bindings in $OUTPUT are up to date"
+    exit 0
+fi
+
 # Swap the freshly-built tree in with one atomic rename. rename(2) cannot
 # replace a non-empty real directory with a symlink directly, so a plain
 # directory left over from before this script used symlinks (or a first-ever

@@ -1,6 +1,6 @@
 # 03 — Install
 
-This page is for a Linux machine with `apt` or `dnf` and `bash`. For a router OS such as Teltonika RutOS, see [05](05-edge-hardware.md). The full checklist is [06](06-standing-up-an-edge-router.md).
+This page is for a Linux machine with `apt` or `dnf` and `bash`. For a router OS such as Teltonika RutOS, see [05](05-edge-hardware.md). The full checklist is [06](06-standing-up-an-edge-router.md). For a router without a gateway, and for Windows or macOS, see [09](09-on-its-own.md).
 
 ## Before you start
 
@@ -25,11 +25,12 @@ The installer:
 
 1. Updates the OS, then turns on unattended security upgrades (`EFDI_OS_AUTO_SECURITY=0` skips this). If it asks for a reboot, reboot and run it again.
 2. Installs Python 3.10+, OpenSSL, Docker Engine and Compose from Docker's repository. After a new Docker install, log in again and re-run.
-3. Joins NetBird if needed (`scripts/_netbird.sh`). It asks for the peer name and the setup key, and checks the result. It stops if the machine already has another NetBird identity.
-4. Asks for `POD_STATE_DIR` (default `~/efdi-edge-state`).
-5. Asks for the gateway URL, router name, endpoint, namespace prefix (default `EFDI`), UDP listen address and sensor network.
-6. Gets the certificate.
-7. Writes the router config, `compose/.env` and the control token, then starts the services.
+3. Asks whether the router is part of the stack or standalone ([09](09-on-its-own.md)). In the stack it goes to the gateway directly or through a T2. Standalone needs no NetBird, gateway URL or certificate.
+4. Joins NetBird if needed (`scripts/_netbird.sh`). It asks for the peer name and the setup key, and checks the result. It stops if the machine already has another NetBird identity.
+5. Asks for `POD_STATE_DIR` (default `~/efdi-edge-state`).
+6. Asks for the gateway URL, router name, endpoint, namespace prefix (default `EFDI`), the data ports ([09](09-on-its-own.md)), UDP listen address and sensor network.
+7. Gets the certificate.
+8. Writes the router config and `compose/.env`, then starts the services.
 
 The router image is `efdi-zenoh-router:1.10.2-pq-crl-acl` (`compose/zenoh-router/`, zenohd 1.10.2 with X25519MLKEM768 and X25519 fallback). It runs as 10001:10001.
 
@@ -59,7 +60,7 @@ EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> 
 
 ## Firewall
 
-Debian has no firewall by default. `bootstrap.sh` sets one. After `install.sh`, allow only: 22/tcp from administrators, 50000/udp from sensors, 7447/tcp from other edge routers (mesh).
+Debian has no firewall by default. `bootstrap.sh` sets one. After `install.sh`, allow only: 22/tcp from administrators, the UDP ports you chose (default 50000) from sensors, 7447/tcp from other edge routers (mesh).
 
 ## CRL check
 
@@ -81,6 +82,8 @@ EFDI_CRL_MIRRORS="http://pki.example.org http://192.0.2.80"
 
 | Variable | Value |
 |---|---|
+| `EDGE_MODE` | `gateway` (default), `t2` or `standalone` |
+| `UDP_INGRESS_PORT`, `EDGE_LOCAL_PORTS` | the data ports ([09](09-on-its-own.md)) |
 | `EFDI_INSTALL_ACTION` | `reconfigure` or `cancel` for an existing install |
 | `EFDI_INSTALL_CONNECT` | `yes` or `no` (join NetBird) |
 | `EFDI_INSTALL_YES` | `1` accepts the final question |
@@ -97,10 +100,10 @@ This makes a fresh Debian machine an edge with one code. You need a JWK provisio
    ```bash
    scripts/pki/make-enroll-code.sh site-a-edge https://netbird.example.org EDGE https://ca.example.org:9000 <root-fingerprint> > code.txt
    ```
-   It asks for the provisioner password and the API token (or reads `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). The code holds a single-use NetBird key and step-ca token, valid 24 h (`EFDI_ENROLL_TTL`).
+   It asks for the provisioner password and the API token (or reads `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). The code holds a single-use NetBird key and step-ca token, valid 24 h (`EFDI_ENROLL_TTL`). `EFDI_ENROLL_ALLOW=tcp/22,udp/50000,udp/50010` names the ports the firewall opens; the router listens on the UDP ones.
 2. On the device: `sudo scripts/bootstrap.sh code.txt` (`--check` shows the plan only).
 
-It sets an nftables firewall (inbound deny; 22/tcp and 50000/udp from private ranges and NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` adds one SSH range), joins NetBird, puts the certificate in `/etc/efdi/identity`, and checks itself. `EFDI_BOOTSTRAP_INSTALL=1` also runs `install.sh`.
+It sets an nftables firewall (inbound deny; 22/tcp and the sensor ports, default 50000/udp, from private ranges and NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` adds one SSH range), joins NetBird, puts the certificate in `/etc/efdi/identity`, and checks itself. `EFDI_BOOTSTRAP_INSTALL=1` also runs `install.sh`.
 
 ## Dependencies
 

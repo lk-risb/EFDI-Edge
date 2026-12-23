@@ -66,6 +66,8 @@
     PARTNER_NAMESPACE: "{{ inventory_hostname }}"
     NAMESPACE_PREFIX: "{{ efdi_namespace_prefix }}"
     ZENOH_FABRIC_ENDPOINT: "{{ efdi_fabric_endpoint }}"
+    UDP_INGRESS_PORT: "{{ efdi_udp_ports | default('50000') }}"
+    EDGE_LOCAL_PORTS: "{{ efdi_local_ports | default('') }}"
     UDP_INGRESS_BIND: "{{ efdi_udp_bind }}"
     UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source }}"
     EFDI_STEP_CA_URL: "{{ efdi_step_ca_url }}"      # so cert-renewer renews the certificate by itself

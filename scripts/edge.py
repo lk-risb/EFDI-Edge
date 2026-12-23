@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""An edge router on Windows, macOS or any Linux: no Docker, no shell. Python 3.11 or newer and git.
+
+  python scripts/edge.py install      the packages, then the questions, then what to do for the start with the machine
+  python scripts/edge.py configure    only the questions again (ports, name, where the data goes)
+  <Python of compose/venv> scripts/edge.py run      run it here; Ctrl-C stops it (install prints the whole command)
+  python scripts/edge.py routes       what the translator reads with the settings in the environment (for scripts/start.sh)
+
+It takes data from sensors on the network (UDP) and from programs on this machine, translates it, and keeps it on a Zenoh router that only this machine
+reaches. With the address of another Zenoh router and a certificate it sends everything on. On Debian, scripts/install.sh does the same and more: there a
+gateway can manage the router.
+Answers without questions: EFDI_INSTALL_UNATTENDED=1 and variables with the names of the settings (compose/.env.example).
+"""
+import getpass
+import importlib.util
+import json
+import os
+import plistlib
+import re
+import runpy
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+COMPOSE, PROGRAM = ROOT / "compose", ROOT / "transformer"
+SETTINGS = Path(os.environ.get("EDGE_ENV_FILE") or COMPOSE / ".env")
+VENV = COMPOSE / "venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+UNATTENDED = os.environ.get("EFDI_INSTALL_UNATTENDED") == "1"
+RESTART_S, RENEW_CHECK_S, LOG_MAX = 3, 900, 20_000_000
+
+
+def stop(reason: str) -> None:
+    print(reason, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def settings() -> dict[str, str]:
+    """KEY=VALUE lines. A value is data: nothing in it is run or replaced. One pair of quotes around it is removed."""
+    found = {}
+    for line in SETTINGS.read_text(encoding="utf-8-sig").splitlines() if SETTINGS.is_file() else ():
+        key, equals, value = line.partition("=")
+        if equals and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            quoted = re.fullmatch(r"([\"'])(.*)\1", value)
+            found[key] = quoted[2] if quoted else value
+    return found
+
+
+# ── install ──────────────────────────────────────────────────────────────────
+
+def packages() -> None:
+    def do(*command):
+        subprocess.run([str(part) for part in command], cwd=ROOT, check=True)
+    if not (PROGRAM / "main.py").is_file():
+        do("git", "submodule", "update", "--init")
+    if not VENV.is_file():
+        do(sys.executable, "-m", "venv", COMPOSE / "venv")
+    do(VENV, "-m", "pip", "install", "-q", "--require-hashes", "-r", COMPOSE / "requirements.lock")
+    do(VENV, "-m", "pip", "install", "-q", "-r", PROGRAM / "requirements.txt", "-r", COMPOSE / "requirements-translate.txt")
+    vendor, output = PROGRAM / "protocols" / "vendors" / "sapient", COMPOSE / "generated"
+    output.mkdir(exist_ok=True)
+    own = [f.relative_to(top).as_posix() for top, folder in ((PROGRAM, "protocols"), (COMPOSE, "schemas"))
+           for f in sorted((top / folder).rglob("*.proto")) if "sapient_msg" not in f.parts]
+    do(VENV, "-m", "grpc_tools.protoc", "-I", PROGRAM, "-I", COMPOSE, "-I", vendor, f"--python_out={output}", *own,
+       *(f.relative_to(vendor).as_posix() for f in sorted((vendor / "sapient_msg").rglob("*.proto"))))
+
+
+def ask(name: str, question: str, default: str = "", needed: bool = True) -> str:
+    if UNATTENDED:
+        answer = os.environ.get(name, default).strip()
+        if needed and not answer:
+            stop(f"{name} is not set: {question}")
+        return answer
+    while True:
+        answer = input(f"  {question}{f' [{default}]' if default else ''}: ").strip() or default
+        if answer or not needed:
+            return answer
+
+
+def ask_ports(kind: str, name: str, question: str, default: str, ours: str, other: str = "", needed: bool = True) -> str:
+    """scripts/data_ports.py checks every port and says why it refuses one."""
+    while True:
+        answer = ask(name, question, default, needed)
+        if not answer or (kind == "local" and answer.lower() == "none"):
+            return ""
+        done = subprocess.run([sys.executable, str(ROOT / "scripts" / "data_ports.py"), kind, answer, "--ours", ours, "--other", other], stdout=subprocess.PIPE, text=True)
+        if done.returncode == 0:
+            return done.stdout.strip()
+        if UNATTENDED:
+            raise SystemExit(2)
+
+
+def ask_mode(before: str) -> str:
+    """The same two questions as scripts/install.sh."""
+    if not UNATTENDED:
+        print("  1) Stack: the data goes to a gateway, which translates it. Needs a certificate.\n"
+              "  2) Standalone: a Zenoh router and the translator on this machine. Needs no gateway or certificate; can send on to another router.")
+    mode = ask("EDGE_MODE", "1 or 2", "2" if before == "standalone" else before if UNATTENDED else "1")
+    if mode in ("1", "stack"):
+        if not UNATTENDED:
+            print("  1) Directly to the gateway\n  2) Through a T2 (an intermediate router)")
+        mode = {"1": "gateway", "2": "t2"}.get(parent := ask("EDGE_PARENT", "1 or 2", "2" if before == "t2" else "1"), parent)
+    mode = "standalone" if mode == "2" else mode
+    if mode not in ("gateway", "t2", "standalone"):
+        stop("Which kind of router: answer 1 or 2 (EDGE_MODE=gateway, t2 or standalone).")
+    return mode
+
+
+def aartos_here(before: str) -> str:
+    if UNATTENDED:
+        return before
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "data_ports.py"), "find", "--ours", before], stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def own_address() -> str:
+    """The address of this machine on its network; nothing is sent for it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("10.255.255.255", 9))
+            return probe.getsockname()[0]
+        except OSError:
+            return ""
+
+
+def certificate(name: str, folder: Path, url: str) -> None:
+    """The one that is there, or a new one from the CA."""
+    tool = ROOT / "scripts" / "step_ca.py"
+    files = [str(folder / "efdi-ca-root.pem"), str(folder / f"{name}-cert.pem"), str(folder / f"{name}-key.pem")]
+    python = str(VENV) if VENV.is_file() else sys.executable
+    if all(Path(file).is_file() for file in files):
+        code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import step_ca\n"
+                "try: step_ca.check(*map(Path, sys.argv[2:5]), sys.argv[5])\nexcept ValueError as exc: sys.exit(str(exc))")
+        if subprocess.run([python, "-c", code, str(tool.parent), *files, name]).returncode:
+            stop(f"The certificate in {folder} cannot be used.")
+        return
+    if not url:
+        stop(f"Sending on needs a certificate: put {name}-cert.pem, {name}-key.pem and efdi-ca-root.pem into {folder}, or give the address of the CA (EFDI_STEP_CA_URL).")
+    fingerprint = ask("EFDI_STEP_CA_FINGERPRINT", "SHA-256 of the CA root (64 characters)")
+    if subprocess.run([python, str(tool), url, fingerprint, name, str(folder)]).returncode:
+        raise SystemExit(2)
+
+
+def configure() -> None:
+    old = settings()
+
+    def had(key, default=""):
+        return old.get(key) or default
+    mode = ask_mode(had("EDGE_MODE", "standalone"))
+    name = ask("PARTNER_NAMESPACE", "Name of this router (small letters, ends in -edge)", had("PARTNER_NAMESPACE"))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name):
+        stop("The name must end in -edge and hold only letters, digits, . _ -")
+    prefix = ask("NAMESPACE_PREFIX", "First part of the topics (for example xx/org)", had("NAMESPACE_PREFIX", "EFDI")).strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", prefix):
+        stop("The first part of the topics may hold only letters, digits, . _ - and /")
+    ours = had("UDP_INGRESS_PORT") + "," + had("EDGE_LOCAL_PORTS")
+    network = ask_ports("network", "UDP_INGRESS_PORT", "UDP port(s) the sensors on the network send to, comma-separated, 1024 or higher (none: no such sensors)",
+                        had("UDP_INGRESS_PORT", "50000"), ours)
+    if not UNATTENDED:
+        print("  Data can also come from a program on this machine. An AARTOS that runs here is offered.")
+    inside = ask_ports("local", "EDGE_LOCAL_PORTS", "Port(s) on this machine to take data from, comma-separated (none: no such program)", aartos_here(had("EDGE_LOCAL_PORTS")),
+                       had("EDGE_LOCAL_PORTS"), network, needed=False)
+    if network == "none" and not inside:
+        stop("There is no port to take data from: give at least one.")
+    bind = allow = ""
+    if network != "none":
+        bind = ask("UDP_INGRESS_BIND", "This machine's address on the sensor network", had("UDP_INGRESS_BIND", own_address()))
+        allow = ask("UDP_INGRESS_ALLOW_SOURCE", "Sensor network allowed to send (for example 10.0.0.0/29)", had("UDP_INGRESS_ALLOW_SOURCE"))
+    onward = ask("ZENOH_FABRIC_ENDPOINT", {"gateway": "Zenoh address of the gateway (for example tls/gateway1.example.org:7447)", "t2": "Zenoh address of the T2 (for example tls/t2.example.org:7447)",
+                 "standalone": "Another Zenoh router to send the data to (for example tls/router.example.org:7447; empty: keep it here)"}[mode], had("ZENOH_FABRIC_ENDPOINT"), needed=mode != "standalone")
+    state = Path(os.environ.get("POD_STATE_DIR") or had("POD_STATE_DIR", str(COMPOSE / "state"))).resolve()
+    folder = Path(os.environ.get("EFDI_CERT_DIR") or had("EFDI_CERT_DIR", str(state / "certs" / "efdi"))).resolve()
+    ca = ""
+    if onward:
+        if not re.fullmatch(r"(tls|quic)/[^\s\"\\]+:[0-9]{1,5}", onward):
+            stop("Data leaves this machine only encrypted: write tls/<address>:<port>.")
+        ca = os.environ.get("EFDI_STEP_CA_URL") or had("EFDI_STEP_CA_URL")
+        if not UNATTENDED:
+            ca = ask("EFDI_STEP_CA_URL", "Address of the certificate authority (https://...; empty: the files are in place)", ca, needed=False)
+        certificate(name, folder, ca)
+    port = os.environ.get("ZENOH_LOCAL_TCP_PORT") or had("ZENOH_LOCAL_TCP_PORT", "7448")
+    root = f"{prefix}/{name}"
+    chosen = {"EDGE_MODE": mode, "PARTNER_NAMESPACE": name, "NAMESPACE_PREFIX": prefix, "DATA_NAMESPACE_PREFIX": prefix, "POD_STATE_DIR": str(state),
+              "EFDI_CERT_DIR": str(folder), "ZENOH_FABRIC_ENDPOINT": onward, "ZENOH_LOCAL_TCP_PORT": port, "ZENOH_LOCAL_ENDPOINT": f"tcp/127.0.0.1:{port}",
+              "EFDI_STEP_CA_URL": ca, "UDP_INGRESS_PORT": network, "UDP_INGRESS_BIND": bind, "UDP_INGRESS_ALLOW_SOURCE": allow, "EDGE_LOCAL_PORTS": inside,
+              "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_REQUIRE_ENROLLED": "0"}      # no command is taken here: do not wait for one
+    if mode == "standalone":
+        del chosen["EDGE_REQUIRE_ENROLLED"]
+    cert, key, authority = ((folder / file).as_posix() for file in (f"{name}-cert.pem", f"{name}-key.pem", "efdi-ca-root.pem"))
+    values = {"ZENOH_CONNECT_ENDPOINTS": json.dumps([onward] if onward else []), "ZENOH_LOCAL_TCP_PORT": port, "DATA_TOPIC_ROOT": root, "INBOUND_NAMESPACE": root,
+              "PARTNER_NAMESPACE": name, "NAMESPACE_PREFIX": prefix, "ZENOH_PLUGINS_LOADING_ENABLED": "false", "LISTEN_CERT_PEM": cert, "LISTEN_KEY_PEM": key,
+              "CONNECT_CERT_PEM": cert, "CONNECT_KEY_PEM": key, "CA_ROOTS_PEM": authority, "STANDALONE_RULE": ', "no-data-from-above"'}
+    router = (ROOT / "examples" / "zenoh-router.json5.tmpl").read_text(encoding="utf-8").replace('"tls/0.0.0.0:${ZENOH_LISTEN_PORT}", ', "")      # nobody dials in
+    router = re.sub(r"\$\{([A-Z_]+)\}", lambda m: values.get(m[1], ""), router)
+    (state / "zenoh").mkdir(parents=True, exist_ok=True)
+    (state / "zenoh" / "config.json5").write_text(router, encoding="utf-8")
+    kept = [f"{key}={value}" for key, value in old.items() if key not in chosen and key != "EDGE_REQUIRE_ENROLLED"]
+    fresh = SETTINGS.with_name(SETTINGS.name + ".new")
+    fresh.write_text("\n".join(["# Written by scripts/edge.py; the settings are explained in .env.example", *(f"{k}={v}" for k, v in chosen.items()), *kept]) + "\n", encoding="utf-8")
+    os.replace(fresh, SETTINGS)
+    print(f"Written: {SETTINGS}\nThe data is at tcp/127.0.0.1:{port}, topics {root}/**" + (f", and goes on to {onward}" if onward else ""))
+    if mode != "standalone":
+        print("The gateway cannot manage a router of this kind yet: change its settings and update it here.")
+    if network != "none" and sys.platform == "win32":
+        print("Windows blocks the sensors until an administrator allows them:\n"
+              f'  netsh advfirewall firewall add rule name="EFDI-Edge" dir=in action=allow protocol=UDP localport={network} remoteip={allow}')
+
+
+def at_start(state: Path) -> str:
+    """The file that starts the router with the machine, and the command that installs it: an administrator runs that, not this program."""
+    this, user = Path(__file__).resolve(), getpass.getuser()
+    if sys.platform == "win32":
+        file = state / "start-with-windows.ps1"
+        file.write_text(f"""$action = New-ScheduledTaskAction -Execute '{VENV}' -Argument '"{this}" run' -WorkingDirectory '{ROOT}'
+$user = New-ScheduledTaskPrincipal -UserId '{user}' -LogonType S4U
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName EFDI-Edge -Action $action -Principal $user -Settings $settings -Trigger (New-ScheduledTaskTrigger -AtStartup) -Force
+Start-ScheduledTask -TaskName EFDI-Edge
+""", encoding="utf-8-sig")
+        return f'Start with Windows (PowerShell as administrator):\n  powershell -ExecutionPolicy Bypass -File "{file}"'
+    if sys.platform == "darwin":
+        file = state / "org.efdi.edge.plist"
+        file.write_bytes(plistlib.dumps({"Label": "org.efdi.edge", "UserName": user, "ProgramArguments": [str(VENV), str(this), "run"], "WorkingDirectory": str(ROOT),
+                                         "RunAtLoad": True, "KeepAlive": True}))
+        return f"Start with macOS:\n  sudo cp '{file}' /Library/LaunchDaemons/ && sudo launchctl bootstrap system /Library/LaunchDaemons/{file.name}"
+    file = state / "efdi-edge.service"
+    file.write_text(f"""[Unit]
+Description=EFDI edge router
+After=network-online.target
+Wants=network-online.target
+[Service]
+User={user}
+WorkingDirectory={ROOT}
+ExecStart="{VENV}" "{this}" run
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+""", encoding="utf-8")
+    return f"Start with the machine:\n  sudo cp '{file}' /etc/systemd/system/ && sudo systemctl enable --now efdi-edge"
+
+
+def routes(found) -> list[str]:
+    """What the translator reads (scripts/start.sh asks this too). In a stack the gateway translates; on its own nobody else would. The samples of an AARTOS on
+    this machine have no other reader anywhere."""
+    alone, names = found.get("EDGE_MODE") == "standalone", []
+    if (found.get("EDGE_TRANSLATE") or ("1" if alone else "0")) == "1":
+        categories = [c.strip() for c in (found.get("EDGE_TRANSLATE_CATEGORIES") or ("" if alone else "34,48")).split(",") if c.strip().isdigit()]
+        if not categories:
+            asterix = json.loads((PROGRAM / "protocols" / "vendors" / "asterix" / "cat.route.json").read_text(encoding="utf-8"))
+            categories = [route["name"].removeprefix("cat") for route in asterix["routes"]]
+        names = [f"cat{c}@zenoh" for c in categories] + (["cot@zenoh", "nvg@zenoh", "generic_json@zenoh"] if alone else [])
+    return names + (["aartos"] if "aartos:" in found.get("EDGE_LOCAL_PORTS", "") else [])
+
+
+# ── run ──────────────────────────────────────────────────────────────────────
+
+def part(name: str, program: str, arguments: list[str]) -> None:
+    """One part of the router, in a process of its own. It ends when the one that started it is gone: its input closes then, on every system."""
+    def parent_gone():
+        sys.stdin.buffer.read()
+        os._exit(0)
+    threading.Thread(target=parent_gone, daemon=True).start()
+    if name == "router":
+        import zenoh
+        zenoh.init_log_from_env_or("info")
+        router = zenoh.open(zenoh.Config.from_file(program))
+        print(f"router {router.info.zid()} is up", flush=True)
+        threading.Event().wait()
+    sys.path[1:1] = [str(p) for p in (PROGRAM, PROGRAM / "control", COMPOSE, COMPOSE / "control", COMPOSE / "generated", COMPOSE / "generated" / "protocols")]
+    sys.path[0] = str(Path(program).parent)
+    sys.argv = [program, *arguments]
+    runpy.run_path(program, run_name="__main__")
+
+
+def run() -> None:
+    found = settings()
+    if found.get("EDGE_MODE") != "standalone" and found.get("EDGE_REQUIRE_ENROLLED") != "0":      # none, or one of scripts/install.sh
+        stop(f"{SETTINGS} holds no router of this kind: run `python scripts/edge.py install` first.")
+    if not importlib.util.find_spec("zenoh"):
+        stop(f"This Python has no packages for the router. Run: {VENV} {Path(__file__).resolve()} run")
+    state = Path(found["POD_STATE_DIR"])
+    logs = state / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    environment = {**os.environ, **found, "EFDI_STATS_DIR": str(state / "stats"), "PYTHONUNBUFFERED": "1"}
+    translate = routes(found)
+    parts = {"router": [str(state / "zenoh" / "config.json5")], "data-ports": [str(COMPOSE / "bridges" / "edge_udp_ingress_bridge.py")]}
+    if translate:
+        parts["translate"] = [str(PROGRAM / "main.py"), *translate]
+    processes: dict[str, subprocess.Popen] = {}
+    stopping = threading.Event()
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: stopping.set())
+
+    def start(name: str) -> None:
+        log = logs / f"{name}.log"
+        if log.is_file() and log.stat().st_size > LOG_MAX:
+            os.replace(log, log.with_suffix(".old.log"))
+        with open(log, "ab") as output:
+            processes[name] = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "part", name, *parts[name]], env=environment, stdin=subprocess.PIPE,
+                                               stdout=output, stderr=subprocess.STDOUT)
+        (state / "parts.json").write_text(json.dumps({n: p.pid for n, p in processes.items()}))
+
+    def end(name: str) -> None:
+        processes[name].terminate()
+        try:
+            processes[name].wait(10)
+        except subprocess.TimeoutExpired:
+            processes[name].kill()
+
+    renew_at = 0.0
+    for name in parts:
+        start(name)
+    print(f"running: {', '.join(parts)}; logs in {logs}; Ctrl-C stops it", flush=True)
+    while not stopping.wait(RESTART_S):
+        for name, process in list(processes.items()):
+            if process.poll() is not None:
+                print(f"{name} ended ({process.returncode}), starting it again; see {logs / (name + '.log')}", flush=True)
+                start(name)
+        if found.get("EFDI_STEP_CA_URL") and found.get("ZENOH_FABRIC_ENDPOINT") and time.monotonic() >= renew_at:
+            renew_at = time.monotonic() + RENEW_CHECK_S
+            if renewed(found):
+                end("router")                        # the loop starts it again, with the new certificate
+    for name in reversed(list(processes)):
+        end(name)
+
+
+def renewed(found: dict[str, str]) -> bool:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import step_ca
+    folder, name = Path(found["EFDI_CERT_DIR"]), found["PARTNER_NAMESPACE"]
+    urls = [found["EFDI_STEP_CA_URL"], *found.get("EFDI_STEP_CA_URLS", "").split()]
+    try:
+        return step_ca.renew(urls, folder / "efdi-ca-root.pem", folder / f"{name}-cert.pem", folder / f"{name}-key.pem")
+    except (OSError, ValueError) as exc:
+        print(f"the certificate was not renewed, trying again in {RENEW_CHECK_S // 60} minutes: {exc}", flush=True)
+        return False
+
+
+def main() -> None:
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "part":
+        part(sys.argv[2], sys.argv[3], sys.argv[4:])
+    elif command == "install":
+        packages()
+        configure()
+        print(f"\nTry it now:\n  {VENV} {Path(__file__).resolve()} run\n{at_start(Path(settings()['POD_STATE_DIR']))}")
+    elif command == "configure":
+        configure()
+    elif command == "run":
+        run()
+    elif command == "routes":
+        print(*routes(os.environ))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

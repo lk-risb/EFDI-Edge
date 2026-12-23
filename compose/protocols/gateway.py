@@ -45,6 +45,7 @@ def make_config(endpoint: str | None = None, *, local: bool = True) -> "zenoh.Co
     config.insert_json5("mode", '"client"')
     ep = endpoint or ENDPOINT
     config.insert_json5("connect/endpoints", json.dumps([ep]))
+    config.insert_json5("scouting/multicast/enabled", "false")      # the router is known: no search, no multicast port
     if local:
         apply_zenoh_auth(config)
         if ep.startswith("tls"):
