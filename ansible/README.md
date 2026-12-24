@@ -40,6 +40,6 @@ cp inventory/group_vars/edges/vault.example.yml inventory/group_vars/edges/vault
 - A second run changes no code on an installed router. `-e efdi_reinstall=true` runs the installer again. Use it too after an install that stopped half way.
 - `--check`: on an installed router it shows what a run would change. On a new machine it only shows that the machine is reachable.
 - A full system upgrade happens only with `-e edge_os_full_upgrade=true`.
-- Behind a T2: give the host `efdi_join_file: <path on your machine>` (the join file of the T2), `efdi_udp_bind` and `efdi_udp_allow_source`. No NetBird, Docker or step-ca token is used. Run the play soon after `inter edge add`: the token in the file expires.
+- Behind a T2: give the host `efdi_join_file: <path on your machine>` (the join file of the T2), `efdi_udp_bind` and `efdi_udp_allow_source`. No NetBird, Docker or step-ca token is used. Run the play soon after the T2's `add-edge.sh`: the token in the file expires.
 - Your own inventory script can replace `inventory/hosts.yml`: `ansible-playbook -i <your script> playbooks/edge.yml --limit NAME-edge`.
 - A cloned machine keeps its old NetBird identity and fails the join check. Run `sudo netbird down`, remove `/etc/netbird/config.json`, run the play again.

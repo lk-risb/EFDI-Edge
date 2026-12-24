@@ -256,8 +256,8 @@ def test_a_join_file_answers_everything_but_the_data_ports(tmp_path, pki):
     assert (found["EDGE_MODE"], found["PARTNER_NAMESPACE"], found["NAMESPACE_PREFIX"]) == ("t2", NAME, "xx/org/inter1")
     assert (found["ZENOH_FABRIC_ENDPOINT"], found["EFDI_STEP_CA_URL"], found["EDGE_LOCAL_PORTS"]) == ("tls/127.0.0.1:7447", "https://127.0.0.1:9", f"udp:{inside}")
     signers = json.loads((state / "command-signers.json").read_text())["signers"]
-    assert [(s.get("names"), s.get("gateway")) for s in signers] == [(["inter1"], None), (None, True)]
-    assert [(state / s["ca"]).read_text() for s in signers] == [pem(pki["t2"][0]), pem(pki["efdi"][0])]
+    assert [(s.get("names"), s.get("gateway")) for s in signers] == [(None, True)]
+    assert [(state / s["ca"]).read_text() for s in signers] == [pem(pki["efdi"][0])]
     assert "ssh-ed25519" in (state / "allowed_signers").read_text()
     assert "cannot manage" not in text
 
@@ -328,31 +328,26 @@ def t2_router(request, tmp_path, pki, started):
     above = started.above(pki["t2"], request.param)
     state, _ = joined(tmp_path, pki, above)
     started(state)
-    assert above.ready(pki, "inter1"), logs(state)
+    assert wait_for(lambda: above.send(pki, "inter1", wait=2), 45), logs(state)      # refused, so it opens nothing
     return above, state
 
 
-def test_each_signer_is_answered_and_the_router_says_what_is_alive(t2_router, pki):
+def test_a_gateway_is_answered_and_the_router_says_what_is_alive(t2_router, pki):
     above, state = t2_router
-    for signer in ("inter1", "gateway4"):
-        answer = above.send(pki, signer)
-        assert answer and answer["ok"] and set(answer["running"]) == ALL_SERVICES and "version" in answer, (answer, logs(state))
+    answer = above.send(pki, "gateway4")
+    assert answer and answer["ok"] and set(answer["running"]) == ALL_SERVICES and "version" in answer, (answer, logs(state))
     assert wait_for(lambda: above.tokens() >= {"edge-control", "edge-udp-ingress", "zenoh"}, 20), above.tokens()
 
 
-def test_a_signer_name_from_the_other_ca_is_refused(t2_router, pki):
+def test_only_a_gateway_of_efdi_commands_a_router_behind_a_t2(t2_router, pki):
     above, _ = t2_router
-    for signer in ("gateway4-of-t2", "inter1-of-efdi", "inter2"):
+    for signer in ("inter1", "gateway4-of-t2", "inter1-of-efdi", "inter2"):
         answer = above.send(pki, signer)
         assert answer and "refused" in answer, (signer, answer)
 
 
-def test_a_replay_is_refused_and_each_signer_counts_alone(t2_router, pki):
+def test_a_replay_is_refused(t2_router, pki):
     above, _ = t2_router
-    first = above.envelope(pki, "inter1", "status", counter=above.counter + 1_000_000)
-    assert above.raw(first)["ok"]
-    assert "already used" in above.raw(first)["refused"]
-    assert above.send(pki, "gateway4")["ok"]                          # a lower number than the T2's: the gateway has its own
     command = above.envelope(pki, "gateway4", "status")
     assert above.raw(command)["ok"] and "already used" in above.raw(command)["refused"]
 
@@ -360,17 +355,17 @@ def test_a_replay_is_refused_and_each_signer_counts_alone(t2_router, pki):
 def test_only_the_commands_of_this_router_are_done(t2_router, pki):
     above, state = t2_router
     for action, args in (("exec", {"argv": ["whoami"]}), ("os_update", {}), ("restart_pod", {}), ("self_destruct", {"confirm": "WIPE " + socket.gethostname()})):
-        answer = above.send(pki, "inter1", action, args)
+        answer = above.send(pki, "gateway4", action, args)
         assert answer and answer["ok"] is False and "does not" in answer["error"], (action, answer)
     before = (state / "edge.env").read_text()
     for key in ("PYTHONPATH", "EFDI_CERT_DIR", "POD_STATE_DIR", "ZENOH_FABRIC_ENDPOINT", "EDGE_MODE"):
-        answer = above.send(pki, "inter1", "config", {"set": {key: "1"}})
+        answer = above.send(pki, "gateway4", "config", {"set": {key: "1"}})
         assert answer and answer["ok"] is False, (key, answer)
     assert (state / "edge.env").read_text() == before
-    assert above.send(pki, "inter1", "config", {"set": {"EDGE_BUFFER_SAMPLES": "7"}})["ok"]
-    assert above.send(pki, "inter1", "status")["config"]["EDGE_BUFFER_SAMPLES"] == "7"
-    assert above.send(pki, "inter1", "logs", {"service": "edge-control"})["ok"]
-    assert above.send(pki, "inter1", "logs", {"service": "zenoh"})["ok"]
+    assert above.send(pki, "gateway4", "config", {"set": {"EDGE_BUFFER_SAMPLES": "7"}})["ok"]
+    assert above.send(pki, "gateway4", "status")["config"]["EDGE_BUFFER_SAMPLES"] == "7"
+    assert above.send(pki, "gateway4", "logs", {"service": "edge-control"})["ok"]
+    assert above.send(pki, "gateway4", "logs", {"service": "zenoh"})["ok"]
 
 
 def test_a_restart_is_answered_first_and_commands_work_afterwards(t2_router, pki):
@@ -378,11 +373,11 @@ def test_a_restart_is_answered_first_and_commands_work_afterwards(t2_router, pki
     for service in ("zenoh", "edge-udp-ingress"):
         part = {"zenoh": "router", "edge-udp-ingress": "data-ports"}[service]
         before = json.loads((state / "parts.json").read_text())[part]
-        answer = above.send(pki, "inter1", "restart", {"service": service})
+        answer = above.send(pki, "gateway4", "restart", {"service": service})
         assert answer and answer["ok"] and answer["service"] == service, (answer, logs(state))
         assert wait_for(lambda: json.loads((state / "parts.json").read_text() or "{}").get(part, before) != before, 20), logs(state)
         assert above.ready(pki, "gateway4"), logs(state)
-    assert above.send(pki, "inter1", "restart", {"service": "edge-control"})["ok"] is False
+    assert above.send(pki, "gateway4", "restart", {"service": "edge-control"})["ok"] is False
 
 
 def upward(tmp_path, pki, above, mode):
@@ -430,8 +425,8 @@ def test_data_from_a_port_keeps_reaching_a_router_above_that_asks_for_more_than_
         assert raw() - before >= 9, (before, raw(), logs(state))
 
 
-def test_no_sensor_data_leaves_before_the_gateway_approves_whatever_the_t2_commands(t2_router, pki):
-    """The gateway commands only the routers a person approved; the T2 commands every router that joined it."""
+def test_no_sensor_data_leaves_before_the_gateway_approves(t2_router, pki):
+    """The gateway commands only the routers a person approved."""
     above, state = t2_router
     env = dict(line.split("=", 1) for line in (state / "edge.env").read_text().splitlines() if "=" in line and not line.startswith("#"))
     port = int(env["EDGE_LOCAL_PORTS"].rsplit(":", 1)[1])
@@ -444,7 +439,7 @@ def test_no_sensor_data_leaves_before_the_gateway_approves_whatever_the_t2_comma
             for number in range(count):
                 out.sendto(json.dumps({"id": str(number)}).encode(), ("127.0.0.1", port))
                 time.sleep(0.3)
-    assert above.send(pki, "inter1")["ok"] and wait_for(lambda: f"{TOP}/_meta/streams" in above.seen, 20), logs(state)
+    assert "refused" in above.send(pki, "inter1") and wait_for(lambda: f"{TOP}/_meta/streams" in above.seen, 20), logs(state)
     send(8)
     assert raw() == [] and "dropped" in logs(state), (raw(), logs(state))
     assert above.send(pki, "gateway4")["ok"]
@@ -456,7 +451,7 @@ def test_no_sensor_data_leaves_before_the_gateway_approves_whatever_the_t2_comma
     assert held["ok"] and held["was_open"] is True, held
     time.sleep(1.5)
     before = len(raw())
-    assert above.send(pki, "inter1")["ok"]
+    assert "refused" in above.send(pki, "inter1")
     send(6)
     assert len(raw()) == before, logs(state)
     assert above.send(pki, "gateway4", "hold")["was_open"] is False
@@ -570,15 +565,15 @@ def test_an_update_goes_to_a_signed_tag_only_and_back_when_it_does_not_start(tmp
     edge = clone / "scripts" / "edge.py"
     state, _ = joined(tmp_path, pki, above, edge=edge, allowed_signers=allowed)
     started(state, edge=edge, EDGE_UPDATE_WAIT_S="30")
-    assert above.ready(pki, "inter1"), logs(state)
+    assert above.ready(pki, "gateway4"), logs(state)
     first = git(clone, "rev-parse", "HEAD")
     for tag, reason in (("v-unsigned", "signed"), ("v-none", "no tag")):
-        answer = above.send(pki, "inter1", "update", {"to": tag}, wait=30)
+        answer = above.send(pki, "gateway4", "update", {"to": tag}, wait=30)
         assert answer and answer["ok"] is False and reason in answer["error"], (answer, logs(state))
     assert git(clone, "rev-parse", "HEAD") == first
     # A change made by hand on the router is never thrown away: the update is refused and says why.
     (clone / "README.md").write_text("changed by hand")
-    answer = above.send(pki, "inter1", "update", {"to": "v2"}, wait=30)
+    answer = above.send(pki, "gateway4", "update", {"to": "v2"}, wait=30)
     assert answer and answer["ok"] is False and "local changes" in answer["error"], (answer, logs(state))
     assert git(clone, "rev-parse", "HEAD") == first and (clone / "README.md").read_text() == "changed by hand"
     git(clone, "checkout", "--", "README.md")
@@ -588,7 +583,7 @@ def test_an_update_goes_to_a_signed_tag_only_and_back_when_it_does_not_start(tmp
         last = (answer or {}).get("last_update") or {}
         return last if last.get("state") == "done" and last.get("to") == tag else None
 
-    answer = above.send(pki, "inter1", "update", {"to": "v2"}, wait=30)
+    answer = above.send(pki, "gateway4", "update", {"to": "v2"}, wait=30)
     assert answer and answer["ok"] and answer["started"], (answer, logs(state))
     assert wait_for(lambda: outcome("v2"), 90), logs(state)
     assert outcome("v2")["rc"] == 0 and (clone / "RELEASE").read_text() == "v2"
@@ -598,16 +593,16 @@ def test_an_update_goes_to_a_signed_tag_only_and_back_when_it_does_not_start(tmp
     assert answer and answer["ok"], (answer, logs(state))
     assert wait_for(lambda: outcome("v-broken"), 120), logs(state)
     assert outcome("v-broken")["rc"] != 0 and git(clone, "rev-parse", "HEAD") == second
-    assert above.ready(pki, "inter1"), logs(state)
+    assert above.ready(pki, "gateway4"), logs(state)
 
-    answer = above.send(pki, "inter1", "update", {"to": "v-unsigned"}, wait=30)
+    answer = above.send(pki, "gateway4", "update", {"to": "v-unsigned"}, wait=30)
     assert answer["ok"] is False
-    answer = above.send(pki, "inter1", "update", {"rollback": True}, wait=30)
+    answer = above.send(pki, "gateway4", "update", {"rollback": True}, wait=30)
     assert answer and answer["ok"] and answer["started"], (answer, logs(state))
     assert wait_for(lambda: outcome("rollback"), 90), logs(state)
     assert outcome("rollback")["rc"] == 0 and git(clone, "rev-parse", "HEAD") == first
     # and forward again from there
-    answer = above.send(pki, "inter1", "update", {"to": "v2"}, wait=30)
+    answer = above.send(pki, "gateway4", "update", {"to": "v2"}, wait=30)
     assert answer and answer["ok"], (answer, logs(state))
     assert wait_for(lambda: git(clone, "rev-parse", "HEAD") == second and outcome("v2"), 90), logs(state)
 
@@ -654,10 +649,9 @@ def test_the_token_makes_the_certificate_and_commands_work_after_its_renewal(tmp
         certs = tmp_path / "above certs"
         certs.mkdir()
         inside = step("cd /tmp && step ca certificate upstream u.crt u.key --san upstream --san 127.0.0.1 --provisioner admin --provisioner-password-file /home/step/secrets/password "
-                      "--ca-url https://localhost:9000 -f && step ca certificate inter1 i.crt i.key --provisioner admin "
-                      "--provisioner-password-file /home/step/secrets/password --ca-url https://localhost:9000 -f")
+                      "--ca-url https://localhost:9000 -f")
         assert inside.returncode == 0, inside.stderr
-        for local, remote in (("upstream-cert.pem", "u.crt"), ("upstream-key.pem", "u.key"), ("inter1-cert.pem", "i.crt"), ("inter1-key.pem", "i.key")):
+        for local, remote in (("upstream-cert.pem", "u.crt"), ("upstream-key.pem", "u.key")):
             (certs / local).write_text(step(f"cat /tmp/{remote}").stdout)
         (certs / "efdi-ca-root.pem").write_text(root)
         above = Above.__new__(Above)
@@ -672,14 +666,6 @@ def test_the_token_makes_the_certificate_and_commands_work_after_its_renewal(tmp
         above.session = open_client(f"tcp/127.0.0.1:{plain}")
         above.answers, above.seen, above.counter = [], [], int(time.time() * 1000)
         above.session.declare_subscriber("xx/org/**", above._heard)
-        signers = {"inter1": (x509.load_pem_x509_certificates((certs / "inter1-cert.pem").read_bytes()), serialization.load_pem_private_key((certs / "inter1-key.pem").read_bytes(), None))}
-        chain, signing_key = signers["inter1"]
-
-        class Chain:      # sign() takes one PEM text: the certificate and the CA above it
-            def public_bytes(self, encoding):
-                return b"".join(c.public_bytes(encoding) for c in chain)
-        signers["inter1"] = (Chain(), signing_key)
-
         der = hashlib.sha256(ssl.PEM_cert_to_DER_cert(root)).hexdigest()
         # From here on the CA gives 90 seconds (plus the minute it dates back): the router's certificate is due for renewal 40 seconds after it is made.
         assert step("step ca provisioner update admin --x509-min-dur=20s --x509-default-dur=90s").returncode == 0
@@ -700,7 +686,6 @@ def test_the_token_makes_the_certificate_and_commands_work_after_its_renewal(tmp
         try:
             assert wait_for(lambda: certificate.read_bytes() != first, 30), logs(state)
             time.sleep(8)
-            assert above.ready(signers, "inter1"), logs(state)
             assert above.ready(pki, "gateway4"), logs(state)
         finally:
             above.close()

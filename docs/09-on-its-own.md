@@ -9,13 +9,13 @@ The installer first asks how the router is used.
 
 Through a T2 the router needs a certificate and the address of the T2, but no NetBird.
 
-In a stack the router sends no sensor data until the gateway approves it. Until then the gateway and the T2 see only its name, state and message counts. Its data is dropped, not kept. The T2's own commands do not count as approval. A new name needs a new approval. When the gateway removes the router, it tells it to stop sending; a new approval lets it send again. A program on this machine that writes to Zenoh directly is not stopped by this: the T2 cuts the machine off with `inter edge remove`.
+In a stack the router sends no sensor data until the gateway approves it. Until then the gateway and the T2 see only its name, state and message counts. Its data is dropped, not kept. A new name needs a new approval. When the gateway removes the router, it tells it to stop sending; a new approval lets it send again. A program on this machine that writes to Zenoh directly is not stopped by this: the T2 cuts the machine off with `remove-edge.sh`.
 
 | | Debian (`scripts/install.sh`) | Windows, macOS, other Linux (`scripts/edge.py`) |
 |---|---|---|
 | Standalone | yes | yes |
 | Stack: sends to a gateway, directly or through a T2 | yes | yes |
-| Signed commands of a gateway or a T2 | yes | yes: status, logs, settings, restart, update |
+| Signed commands of a gateway | yes | yes: status, logs, settings, restart, update |
 | Needs | Docker, or a native `zenohd` | Python 3.11 or newer, git |
 | Router | our image, with revocation check and post-quantum key exchange | the `eclipse-zenoh` package, without those two. It accepts no connection from other machines |
 
@@ -54,7 +54,7 @@ The join file holds the name of the router, the address of the T2, the certifica
 | `restart` | restarts the router, the data ports or the translator |
 | `update` | moves to a release tag that is signed, or back to the version before. When the new version does not start, the router goes back |
 
-Nothing else is done: there is no shell. Behind a T2 the router obeys the T2 and the gateway, each only with its own certificate authority.
+Nothing else is done: there is no shell. Behind a T2 the router obeys only the gateway too: the T2 passes its commands on and cannot make one.
 
 An update is refused when a file of the checkout was changed by hand. A router connected directly to a gateway takes an update only when you put the keys that may sign releases into `<POD_STATE_DIR>/allowed_signers`. A join file does this itself.
 

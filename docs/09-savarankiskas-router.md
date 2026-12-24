@@ -9,13 +9,13 @@ Pirmiausia installer'is paklausia, kaip router'is bus naudojamas.
 
 Per T2 router'iui reikia sertifikato ir T2 adreso, bet nereikia NetBird.
 
-Stack'e router'is nesiunčia sensorių duomenų, kol gateway'as jo nepatvirtina. Iki tol gateway'as ir T2 mato tik jo vardą, būseną ir žinučių skaičius. Duomenys atmetami, o ne kaupiami. Paties T2 komandos patvirtinimu nelaikomos. Naujam vardui reikia naujo patvirtinimo. Pašalinęs router'į, gateway'as liepia jam nebesiųsti; naujas patvirtinimas vėl leidžia siųsti. Tai nesustabdo šios mašinos programos, kuri rašo tiesiai į Zenoh: visą mašiną T2 atjungia komanda `inter edge remove`.
+Stack'e router'is nesiunčia sensorių duomenų, kol gateway'as jo nepatvirtina. Iki tol gateway'as ir T2 mato tik jo vardą, būseną ir žinučių skaičius. Duomenys atmetami, o ne kaupiami. Naujam vardui reikia naujo patvirtinimo. Pašalinęs router'į, gateway'as liepia jam nebesiųsti; naujas patvirtinimas vėl leidžia siųsti. Tai nesustabdo šios mašinos programos, kuri rašo tiesiai į Zenoh: visą mašiną T2 atjungia komanda `remove-edge.sh`.
 
 | | Debian (`scripts/install.sh`) | Windows, macOS, kitas Linux (`scripts/edge.py`) |
 |---|---|---|
 | Savarankiškas (standalone) | taip | taip |
 | Stack: siunčia į gateway'ų tiesiai arba per T2 | taip | taip |
-| Pasirašytos gateway'o ar T2 komandos | taip | taip: status, log'ai, nustatymai, restart, atnaujinimas |
+| Pasirašytos gateway'o komandos | taip | taip: status, log'ai, nustatymai, restart, atnaujinimas |
 | Reikia | Docker arba native `zenohd` | Python 3.11 ar naujesnio, git |
 | Router'is | mūsų image'as su atšauktų sertifikatų tikrinimu ir post-quantum raktų apsikeitimu | `eclipse-zenoh` paketas, be šių dviejų. Kitų mašinų jungčių jis nepriima |
 
@@ -54,7 +54,7 @@ Join faile yra router'io vardas, T2 adresas, sertifikavimo institucijos (CA), ra
 | `restart` | perkrauna router'į, duomenų port'us arba vertėją |
 | `update` | pereina į pasirašytą release tag'ą arba grįžta į ankstesnę versiją. Jei nauja versija nestartuoja, router'is grįžta atgal |
 
-Daugiau nieko nedaroma: shell'o nėra. Už T2 router'is klauso T2 ir gateway'o, kiekvieno tik su jo paties CA.
+Daugiau nieko nedaroma: shell'o nėra. Už T2 router'is irgi klauso tik gateway'o: T2 jo komandas perduoda, bet pats sukurti negali.
 
 Atnaujinimas atmetamas, jei checkout'o failas pakeistas ranka. Tiesiai prie gateway'o prijungtas router'is atnaujinimą priima tik tada, kai į `<POD_STATE_DIR>/allowed_signers` įrašote raktus, kuriais galima pasirašyti release'ą. Join failas tai padaro pats.
 

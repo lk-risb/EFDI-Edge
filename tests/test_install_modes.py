@@ -29,7 +29,7 @@ def machine(tmp_path):
     (repo / "transformer" / "main.py").write_text("")
     script(repo / "scripts" / "start.sh", "exit 0")
     script(repo / "compose" / "venv" / "bin" / "pip", "exit 0")
-    script(tools / "sudo", 'case "$*" in *firewall.py*) echo "$*" >>"$HOME/firewall.txt"; exit "${FIREWALL_EXIT:-0}" ;; esac; case "$1" in tee) cat >/dev/null; exit 0 ;; systemctl) exit 0 ;; esac; exec "$@"')
+    script(tools / "sudo", 'case "$*" in *firewall.py*) echo "$*" >>"$HOME/firewall.txt"; exit "${FIREWALL_EXIT:-0}" ;; esac; case "$1" in tee) cat >/dev/null; exit 0 ;; systemctl|chgrp) exit 0 ;; esac; exec "$@"')
     script(tools / "docker", 'echo "Docker version 1.0, build x"')
     for name in ("gcc", "shellcheck", "gitleaks", "dnf", "apt-get", "netbird", "needs-restarting", "systemctl"):
         script(tools / name, "exit 0")

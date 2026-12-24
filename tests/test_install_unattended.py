@@ -49,3 +49,25 @@ def test_waiting_for_a_reboot_is_not_a_success(install):
     (install.tools / "apt-get").unlink()
     _script(install.tools / "needs-restarting", "exit 1")
     assert install()[0] == 3
+
+
+def _own_certificate(folder: Path) -> None:
+    folder.mkdir(parents=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-subj", "/CN=a-edge",
+                    "-keyout", folder / "a-edge-key.pem", "-out", folder / "a-edge-cert.pem"], check=True, capture_output=True)
+    shutil.copy(folder / "a-edge-cert.pem", folder / "efdi-ca-root.pem")
+
+
+@pytest.mark.parametrize("root_may", [True, False])
+def test_a_normal_user_gives_the_router_its_key_through_sudo(install, tmp_path, root_may):
+    """The router runs as 10001 and only root may give it the key file. Without that it restarts for ever, so the install does not go on."""
+    _own_certificate(tmp_path / "state" / "certs" / "efdi")
+    _script(install.tools / "sudo", 'AS_ROOT=1 exec "$@"')
+    _script(install.tools / "chgrp", f'[ -n "${{AS_ROOT:-}}" ] && {"true" if root_may else "false"} && echo "$@" >> {tmp_path}/given')
+    code, text = install(UDP_INGRESS_ALLOW_SOURCE="192.0.2.0/24")
+    key = tmp_path / "state" / "zenoh" / "tls" / "router-key.pem"
+    if root_may:
+        assert (tmp_path / "given").read_text().split() == ["10001", str(key)], text[-800:]
+        assert key.stat().st_mode & 0o777 == 0o640
+    else:
+        assert code == 1 and "cannot read its key" in text, text[-800:]

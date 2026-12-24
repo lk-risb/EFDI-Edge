@@ -8,7 +8,7 @@
   python scripts/edge.py routes       what the translator reads with the settings in the environment (for scripts/start.sh)
 
 It takes data from sensors on the network (UDP) and from programs on this machine, translates it, and keeps it on a Zenoh router that only this machine
-reaches. With the address of another Zenoh router and a certificate it sends everything on. A gateway or a T2 above can then send it signed commands:
+reaches. With the address of another Zenoh router and a certificate it sends everything on. A gateway can then send it signed commands:
 status, logs, config, restart and update (compose/control/edge_control.py). On Debian, scripts/install.sh does the same and more.
 Answers without questions: EFDI_INSTALL_UNATTENDED=1 and variables with the names of the settings (compose/.env.example).
 """
@@ -194,7 +194,7 @@ def read_join(path: Path) -> dict:
         t2 = [s for s in join["signers"] if set(s) == {"ca", "names"}]
         gateway = [s for s in join["signers"] if set(s) == {"ca", "pattern"}]
         if len(join["signers"]) != 2 or len(t2) != 1 or len(gateway) != 1 or t2[0]["names"] != [inter[1]] or gateway[0]["pattern"] != "gateway[0-9]+":
-            stop(foreign + "it does not name exactly its own T2 and the gateways as the ones that may command it.")
+            stop(foreign + "it does not name exactly its own T2 and the gateways.")
         mine, theirs = der_of(t2[0]["ca"]), der_of(gateway[0]["ca"])
     except (KeyError, TypeError, ValueError, AttributeError):
         stop(damaged)
@@ -210,7 +210,7 @@ def read_join(path: Path) -> dict:
         stop(foreign + "its one-time token is for another name.")
     if expires < time.time():
         stop(f"{path} is too old: its one-time token has expired, ask the T2 for a new one.")
-    return {**join, "file": path, "t2_ca": t2[0]["ca"], "gateway_ca": gateway[0]["ca"], "t2_names": t2[0]["names"]}
+    return {**join, "file": path, "t2_ca": t2[0]["ca"], "gateway_ca": gateway[0]["ca"]}
 
 
 def join_certificate(join: dict, folder: Path) -> None:
@@ -230,11 +230,10 @@ def join_certificate(join: dict, folder: Path) -> None:
 
 
 def keep_signers(join: dict, state: Path) -> None:
-    """Who may command this router, each with its own CA, and who may sign a release."""
-    for file, text in (("command-ca-t2.pem", join["t2_ca"]), ("command-ca-gateway.pem", join["gateway_ca"]), ("allowed_signers", join["allowed_signers"])):
+    """Who may command this router, and who may sign a release."""
+    for file, text in (("command-ca-gateway.pem", join["gateway_ca"]), ("allowed_signers", join["allowed_signers"])):
         (state / file).write_text(text, encoding="utf-8", newline="\n")
-    edge_release.put_file(str(state / TRUST_FILE), json.dumps({"signers": [{"ca": "command-ca-t2.pem", "names": join["t2_names"]},
-                                                                           {"ca": "command-ca-gateway.pem", "gateway": True}]}))
+    edge_release.put_file(str(state / TRUST_FILE), json.dumps({"signers": [{"ca": "command-ca-gateway.pem", "gateway": True}]}))
 
 
 def add_rules(router: str, rules: list[dict], subject: str, ids: list[str] | None = None) -> str:
@@ -340,7 +339,7 @@ def configure(join: dict | None = None) -> None:
     print(f"Written: {SETTINGS}\nThe data is at tcp/127.0.0.1:{port}, topics {root}/**" + (f", and goes on to {onward}" if onward else ""))
     if mode != "standalone":
         print("It sends no sensor data until the gateway approves this router (its Fleet page).")
-        print(f"Signed commands of {'the gateway' if mode == 'gateway' else 'the T2 and the gateway'} are done here: status, logs, config, restart, update.")
+        print("Signed commands of the gateway are done here: status, logs, config, restart, update.")
     if network != "none" and sys.platform == "win32":
         print("Windows blocks the sensors until an administrator allows them:\n"
               f'  netsh advfirewall firewall add rule name="EFDI-Edge" dir=in action=allow protocol=UDP localport={network} remoteip={allow}')

@@ -9,8 +9,7 @@ Accepted actions are a fixed list, nothing is run from the payload:
   restart <service>     stop and start one of the pod's own services (never zenoh or edge-control itself)
 Every outcome, accepted or refused, goes to <topic root>/ctl/status as JSON and to the log.
 
-A router that joined a T2 obeys two signers, listed in POD_STATE_DIR/command-signers.json: the T2 by name with the T2's CA, and any
-gateway<N> with the EFDI root. Each has its own CA and its own counter.
+A router behind a T2 obeys any gateway<N> of the EFDI root named in POD_STATE_DIR/command-signers.json. The T2 only passes commands on.
 
 On a scripts/edge.py router (EDGE_PARTS_FILE is set) there are no shell scripts: status, logs, config (the CONFIGURABLE keys), restart and update are
 done, and scripts/edge.py restarts or updates after the answer has gone out. Nothing else is done there.
@@ -90,23 +89,15 @@ def gateway_names(envelope) -> set[str]:
 TRUST_FILE = "command-signers.json"      # written by scripts/edge.py from a join file
 
 
-def trusted(raw, root_pem: bytes | None) -> list[tuple]:
-    """(CA root, the names it may sign for, where its replay counter is) for each signer this router obeys. () = the one counter of before."""
+def trusted(raw, root_pem: bytes | None) -> tuple:
+    """(CA root, the names it may sign for) of the commands this router obeys."""
     path = os.path.join(STATE, TRUST_FILE)
     if not os.path.exists(path):
-        return [(root_pem, signers_for(raw), ())]
+        return root_pem, signers_for(raw)
     with open(path, encoding="utf-8") as handle:
-        entries = json.load(handle)["signers"]
-    found = []
-    for entry in entries:
-        with open(os.path.join(STATE, entry["ca"]), "rb") as handle:
-            ca = handle.read()
-        if entry.get("gateway"):
-            found.append((ca, gateway_names(raw), ()))
-        else:
-            names = set(entry["names"])
-            found.append((ca, names, ("{}.{}".format(COUNTER_FILE, "-".join(sorted(names))),)))
-    return found
+        entry = next(e for e in json.load(handle)["signers"] if e.get("gateway"))      # an older version listed the T2 too
+    with open(os.path.join(STATE, entry["ca"]), "rb") as handle:
+        return handle.read(), gateway_names(raw)
 
 
 def apply_gateways(gateways: list, path: str | None = None) -> dict:
@@ -390,9 +381,9 @@ def update(args: dict) -> dict:
     return {"ok": True, "started": True, "note": "update runs detached; see status (last_update, version) and logs (service update)"}
 
 
-def read_counter(path: str | None = None) -> int:
+def read_counter() -> int:
     try:
-        return int(open(path or COUNTER_FILE).read().strip())
+        return int(open(COUNTER_FILE).read().strip())
     except (OSError, ValueError):
         return 0
 
@@ -408,13 +399,12 @@ def set_held(held: bool) -> bool:
     return was_open
 
 
-def write_counter(value: int, path: str | None = None) -> None:
-    path = path or COUNTER_FILE
+def write_counter(value: int) -> None:
     os.makedirs(STATE, exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = COUNTER_FILE + ".tmp"
     with open(tmp, "w") as fh:
         fh.write(str(value))
-    os.replace(tmp, path)
+    os.replace(tmp, COUNTER_FILE)
 
 
 def running() -> list[str]:
@@ -642,31 +632,23 @@ def execute(payload: dict) -> dict:
 def handle(raw: bytes, root_pem: bytes, now: float | None = None) -> dict:
     """Verify and execute one command; returns the status record to publish."""
     try:
-        signers = trusted(raw, root_pem)
-    except (OSError, ValueError, KeyError, TypeError):
+        root, names = trusted(raw, root_pem)
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
         return {"ok": False, "refused": "this router's list of command signers cannot be read"}
-    refusals = []
-    for root, names, counter in signers:
-        try:
-            payload = verify(raw, root_pem=root, signers=names, target=SLOT, last_counter=read_counter(*counter), now=now)
-            break
-        except CommandError as exc:
-            refusals.append(str(exc))
-    else:
-        # The signer whose CA fits knows the reason; "another CA" is what every other entry says.
-        return {"ok": False, "refused": next((r for r in refusals if "chain to" not in r), (refusals or ["no signer is trusted"])[0])}
-    hold, by_gateway = payload["action"] == "hold", not counter
+    try:
+        payload = verify(raw, root_pem=root, signers=names, target=SLOT, last_counter=read_counter(), now=now)
+    except CommandError as exc:
+        return {"ok": False, "refused": str(exc)}
+    hold = payload["action"] == "hold"
     try:
         # A gateway commands the routers on its list, so each of its commands lets the data go, except "hold", which it sends to a router it removed.
         # Before the counter: the counter alone would open the gate.
-        was_open = set_held(hold) if by_gateway else None
-        write_counter(payload["counter"], *counter)    # before running, so a crash mid-command cannot replay it
-        if not hold:
-            record = execute(payload)
-        elif by_gateway:
+        was_open = set_held(hold)
+        write_counter(payload["counter"])    # before running, so a crash mid-command cannot replay it
+        if hold:
             record = {"ok": True, "was_open": was_open, "note": "sends no sensor data until a gateway's next command"}
         else:
-            record = {"ok": False, "error": "only the gateway holds a router; to cut it off, remove it at the T2"}
+            record = execute(payload)
     except Exception as exc:  # noqa: BLE001 — the gateway must always get an answer
         record = {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[:300]}
     record.update(action=payload["action"], counter=payload["counter"])
@@ -795,7 +777,7 @@ def main() -> None:
     root_pem = None
     if not os.path.exists(os.path.join(STATE, TRUST_FILE)):
         if PARTS and os.environ.get("EDGE_MODE") != "gateway":      # the CA of a T2 must not be taken as the one that names gateways
-            print("edge-control: no list of command signers (join with a join file of the T2), exiting", flush=True)
+            print("edge-control: not known whose commands to obey (join with a join file of the T2), exiting", flush=True)
             return
         try:
             root_pem = open(ROOT_PATH, "rb").read()

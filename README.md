@@ -8,7 +8,7 @@
 
 </div>
 
-The router takes data from sensors on the network and from programs on the same machine. It keeps the data for local use, and sends it to a gateway or another Zenoh router over mTLS. It has no web console. A gateway or a T2 can control it with signed commands.
+The router takes data from sensors on the network and from programs on the same machine. It keeps the data for local use, and sends it to a gateway or another Zenoh router over mTLS. It has no web console. A gateway can control it with signed commands.
 
 ```
 sensors --UDP--> [ edge router: zenohd + services ] --mTLS 7447--> gateway or another router (optional)

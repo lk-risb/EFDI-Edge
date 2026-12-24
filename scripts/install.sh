@@ -563,7 +563,10 @@ if [ -n "$ZENOH_FABRIC_ENDPOINT" ]; then
 install -m 644 "$BUNDLE_DIR/efdi/${PARTNER_NAMESPACE}-cert.pem" "${POD_STATE_DIR}/zenoh/tls/router-cert.pem"
 install -m 600 "$BUNDLE_DIR/efdi/${PARTNER_NAMESPACE}-key.pem" "${POD_STATE_DIR}/zenoh/tls/router-key.pem"
 # The Docker router runs as uid/gid 10001 (efdi-zenoh-router image): group-readable for it, nobody else.
-chgrp 10001 "${POD_STATE_DIR}/zenoh/tls/router-key.pem" 2>/dev/null && chmod 640 "${POD_STATE_DIR}/zenoh/tls/router-key.pem"
+# Only root may give a file to a group its owner is not in, and this script also runs as a normal user.
+{ chgrp 10001 "${POD_STATE_DIR}/zenoh/tls/router-key.pem" 2>/dev/null || sudo chgrp 10001 "${POD_STATE_DIR}/zenoh/tls/router-key.pem"; } \
+    && chmod 640 "${POD_STATE_DIR}/zenoh/tls/router-key.pem" \
+    || err "The router (group 10001) cannot read its key ${POD_STATE_DIR}/zenoh/tls/router-key.pem: give the file to that group as root, then re-run."
 install -m 644 "$BUNDLE_DIR/efdi/efdi-ca-root.pem" "${POD_STATE_DIR}/zenoh/tls/ca-root.pem"
 fi
 

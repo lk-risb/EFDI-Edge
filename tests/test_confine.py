@@ -115,6 +115,15 @@ def test_a_state_file_that_is_replaced_at_that_moment_does_not_stop_the_start(tr
     assert [start.stderr for start in starts if start.returncode] == []
 
 
+@needs_namespaces
+def test_it_starts_a_service_inside_a_linux_container(tree):
+    """There the numbers of the users differ from those the kernel writes in its mount table: a full remount gives such a number back and is refused."""
+    env = {**os.environ, "HOME": str(tree / "home"), "POD_STATE_DIR": str(tree / "compose/state")}
+    done = subprocess.run(["unshare", "--user", "--map-root-user", "bash", str(tree / "scripts" / "confine.sh"), "presence", "touch", str(tree / "compose/new")],
+                          env=env, capture_output=True, text=True)
+    assert "Read-only file system" in done.stderr, done.stderr                   # it ran, and compose/ is still closed
+
+
 def test_every_service_starts_through_it():
     start = (ROOT / "scripts" / "start.sh").read_text()
     direct = [line.strip() for line in start.splitlines() if "exec setsid" in line and "confine.sh" not in line]

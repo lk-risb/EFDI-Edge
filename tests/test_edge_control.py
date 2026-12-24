@@ -1,5 +1,6 @@
 """edge_control: every command gets an answer, restarts run without a terminal, status carries the facts the gateway needs."""
 
+import json
 import pathlib
 import subprocess
 import sys
@@ -286,15 +287,15 @@ def test_a_well_formed_command_still_meets_the_routers_own_list(monkeypatch):
 
 @pytest.fixture
 def command(monkeypatch, tmp_path):
-    """handle() with the signature check replaced: the signer is the gateway (the plain counter) or a T2 (a counter of its own)."""
+    """handle() with the signature check replaced."""
     monkeypatch.setattr(ec, "STATE", str(tmp_path))
     monkeypatch.setattr(ec, "COUNTER_FILE", str(tmp_path / "edge-control.counter"))
     monkeypatch.setattr(ec, "HELD_FILE", str(tmp_path / "edge-control.held"))
     monkeypatch.setattr(ec, "execute", lambda payload: {"ok": True})
     numbers = iter(range(1, 100))
 
-    def run(action, signer="gateway"):
-        monkeypatch.setattr(ec, "trusted", lambda raw, root: [(b"", set(), () if signer == "gateway" else (str(tmp_path / "edge-control.counter.inter1"),))])
+    def run(action):
+        monkeypatch.setattr(ec, "trusted", lambda raw, root: (b"", set()))
         monkeypatch.setattr(ec, "verify", lambda raw, **k: {"action": action, "counter": next(numbers)})
         return ec.handle(b"{}", b"")
     run.held = tmp_path / "edge-control.held"
@@ -328,8 +329,11 @@ def test_a_hold_that_cannot_be_written_is_not_confirmed(command):
     assert answer["ok"] is False and not command.counter.exists()
 
 
-def test_a_t2_neither_holds_a_router_nor_lets_it_go(command):
-    answer = command("hold", signer="t2")
-    assert answer["ok"] is False and "gateway" in answer["error"] and not command.held.exists()
-    command("hold")
-    assert command("status", signer="t2")["ok"] and command.held.exists()
+def test_a_router_that_joined_with_an_older_version_does_not_obey_its_t2_any_more(monkeypatch, tmp_path):
+    """That version wrote the T2 into the list as well."""
+    monkeypatch.setattr(ec, "STATE", str(tmp_path))
+    (tmp_path / "command-ca-t2.pem").write_bytes(b"t2")
+    (tmp_path / "command-ca-gateway.pem").write_bytes(b"efdi")
+    (tmp_path / "command-signers.json").write_text(json.dumps({"signers": [{"ca": "command-ca-t2.pem", "names": ["inter1"]}, {"ca": "command-ca-gateway.pem", "gateway": True}]}))
+    monkeypatch.setattr(ec, "gateway_names", lambda raw: {"gateway4"})
+    assert ec.trusted(b"{}", None) == (b"efdi", {"gateway4"})

@@ -71,7 +71,7 @@ if [ "$service" = asterix-bridge ] && [ -n "$certs" ]; then
     fi
 elif [ -n "$certs" ]; then hidden "$certs"
 fi
-mount -o remount,ro "$root/compose"
+mount -o remount,bind,ro "$root/compose"      # bind: a full remount fails in a Linux container
 umount /tmp/.compose
 rmdir /tmp/.compose
 
