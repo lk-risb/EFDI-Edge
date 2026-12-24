@@ -3,6 +3,11 @@
 - name: Check out EFDI-Edge
   ansible.builtin.include_tasks: checkout.yml
 
+- name: Firewall
+  ansible.builtin.include_tasks: firewall.yml
+  vars:
+    efdi_firewall_mesh: false
+
 - name: State directory (private)
   ansible.builtin.file:
     path: "{{ efdi_state_dir }}"

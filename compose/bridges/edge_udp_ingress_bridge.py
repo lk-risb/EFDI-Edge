@@ -55,33 +55,35 @@ BUFFER_SAMPLES = int(os.environ.get("EDGE_BUFFER_SAMPLES", "5000") or 0)
 # than this goes out on a plain publisher instead: it still reaches the gateway, it is just not kept for recovery. Worst case per topic: samples x this.
 BUFFER_MAX_DATAGRAM = int(os.environ.get("EDGE_BUFFER_MAX_DATAGRAM", "4096") or 0)
 
-# EDGE_REQUIRE_ENROLLED (default on): sensor data stays on this box until the gateway has said hello. A certificate alone is not enough to send: the
-# gateway must have listed this router (it then generates the ACL and starts its signed status polling), and the first command edge-control accepts from it
-# writes edge-control.counter. Until that file holds a counter, datagrams are dropped and counted, not published. 0 turns the gate off.
+# Sensor data stays on this machine until the gateway has approved this router: a certificate alone is not enough to send. The gateway commands only the
+# routers on its list (it asks each for its status by itself), and edge_control.py writes edge-control.counter at each command of a gateway it accepts; a T2
+# has a counter of its own, which does not count here. Until then datagrams are dropped and counted, not published. No setting opens this.
 # A router installed on its own (EDGE_MODE=standalone) has no gateway to wait for.
-REQUIRE_ENROLLED = os.environ.get("EDGE_REQUIRE_ENROLLED", "1") != "0"
 STATE_DIR = os.environ.get("POD_STATE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "control", "state"))
-ENROLLED_FILE = os.path.join(STATE_DIR, "edge-control.counter")        # the same file edge_control.py writes on every accepted command
+ENROLLED_FILE = os.path.join(STATE_DIR, "edge-control.counter")
 
 
 class EnrollGate:
-    """Open once the gateway's first signed command has been accepted. Checks the file at most once a second; stays open for good after that."""
+    """Open once the gateway's first signed command has been accepted, shut again while edge-control.held is there (edge_control.set_held: the gateway
+    removed this router). Looks at the files at most once a second."""
 
-    def __init__(self, required: bool | None = None, path: str = ENROLLED_FILE):
+    def __init__(self, required: bool | None = None, path: str | None = None):
         if required is None:
-            required = REQUIRE_ENROLLED and os.environ.get("EDGE_MODE") != "standalone"
-        self.required, self.path, self.dropped, self._open, self._checked = required, path, 0, not required, 0.0
+            required = os.environ.get("EDGE_MODE") != "standalone"
+        self.required, self.path, self.dropped, self._open, self._checked = required, path or ENROLLED_FILE, 0, not required, 0.0
+        self.held, self._enrolled = os.path.join(os.path.dirname(self.path), "edge-control.held"), False
 
     def is_open(self, now: float | None = None) -> bool:
-        if self._open:
+        if not self.required:
             return True
         now = time.time() if now is None else now
         if now - self._checked >= 1.0:
             self._checked = now
             try:
-                self._open = int(open(self.path).read().strip() or 0) > 0
+                self._enrolled = self._enrolled or int(open(self.path).read().strip() or 0) > 0
             except (OSError, ValueError):
                 pass
+            self._open = self._enrolled and not os.path.exists(self.held)
         return self._open
 
 
@@ -343,7 +345,7 @@ class Relay:
             return True
         self.gate.dropped += 1
         if self.gate.dropped == 1 or self.gate.dropped % 1000 == 0:
-            print("not enrolled yet: dropped {} message(s) (EDGE_REQUIRE_ENROLLED)".format(self.gate.dropped), flush=True)
+            print("not enrolled yet: dropped {} message(s) (the gateway has not approved this router)".format(self.gate.dropped), flush=True)
         return False
 
     def _count(self, label: str, source: str, size: int) -> None:

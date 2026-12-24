@@ -125,10 +125,10 @@ NVG = b'<nvg xmlns="https://tide.act.nato.int/schemas/2012/10/nvg" version="2.0.
 @pytest.mark.parametrize("mode,settings,copies", [
     ("standalone", {}, (1, 1, 1)), ("standalone", {"EDGE_TRANSLATE": "1"}, (1, 1, 1)), ("standalone", {"EDGE_TRANSLATE": "0"}, (0, 0, 0)),
     ("gateway", {}, (0, 0, 0)), ("t2", {}, (0, 0, 0)), ("gateway", {"EDGE_TRANSLATE": "1"}, (1, 0, 0)), ("t2", {"EDGE_TRANSLATE": "1"}, (1, 0, 0))])
-def test_recognised_data_also_goes_where_this_routers_translator_reads_it(start, monkeypatch, mode, settings, copies):
+def test_recognised_data_also_goes_where_this_routers_translator_reads_it(start, monkeypatch, tmp_path, mode, settings, copies):
     """On its own everything recognised. In a stack the gateway reads raw/udp/ingress; it makes no tracks from CoT, so a router that translates makes
     its own from CoT and from nothing else here (NVG and JSON stay with the gateway)."""
-    monkeypatch.setattr(bridge, "REQUIRE_ENROLLED", False)
+    (tmp_path / "counter").write_text("1")      # the gateway has approved this router
     monkeypatch.delenv("EDGE_TRANSLATE", raising=False)
     port = free_port()
     session = start(mode=mode, UDP_INGRESS_PORT="none", EDGE_LOCAL_PORTS=f"udp:{port}", **settings)

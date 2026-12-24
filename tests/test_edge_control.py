@@ -282,3 +282,54 @@ def test_a_malformed_command_is_answered_and_runs_nothing(monkeypatch):
 def test_a_well_formed_command_still_meets_the_routers_own_list(monkeypatch):
     monkeypatch.setattr(ec, "run_script", lambda *a: (_ for _ in ()).throw(AssertionError("must not run")))
     assert ec.execute({"action": "restart", "args": {"service": "zenoh"}})["error"].startswith("service not restartable")
+
+
+@pytest.fixture
+def command(monkeypatch, tmp_path):
+    """handle() with the signature check replaced: the signer is the gateway (the plain counter) or a T2 (a counter of its own)."""
+    monkeypatch.setattr(ec, "STATE", str(tmp_path))
+    monkeypatch.setattr(ec, "COUNTER_FILE", str(tmp_path / "edge-control.counter"))
+    monkeypatch.setattr(ec, "HELD_FILE", str(tmp_path / "edge-control.held"))
+    monkeypatch.setattr(ec, "execute", lambda payload: {"ok": True})
+    numbers = iter(range(1, 100))
+
+    def run(action, signer="gateway"):
+        monkeypatch.setattr(ec, "trusted", lambda raw, root: [(b"", set(), () if signer == "gateway" else (str(tmp_path / "edge-control.counter.inter1"),))])
+        monkeypatch.setattr(ec, "verify", lambda raw, **k: {"action": action, "counter": next(numbers)})
+        return ec.handle(b"{}", b"")
+    run.held = tmp_path / "edge-control.held"
+    run.counter = tmp_path / "edge-control.counter"
+    return run
+
+
+def test_a_removed_router_is_held_until_a_gateway_commands_it_again(command):
+    first = command("hold")
+    assert first["ok"] and first["was_open"] is False and command.held.exists()
+    assert command("status")["ok"] and not command.held.exists()
+    again = command("hold")
+    assert again["ok"] and again["was_open"] is True and command.held.exists()      # the gateway learns that somebody had opened it
+    assert command("hold")["was_open"] is False
+
+
+def test_the_hold_is_there_before_the_counter_that_opens_the_gate(command, monkeypatch):
+    seen = []
+    real = ec.write_counter
+    monkeypatch.setattr(ec, "write_counter", lambda *a: (seen.append(command.held.exists()), real(*a)))
+    command("hold")
+    assert seen == [True]
+
+
+def test_a_hold_that_cannot_be_written_is_not_confirmed(command):
+    command.held.parent.chmod(0o500)
+    try:
+        answer = command("hold")
+    finally:
+        command.held.parent.chmod(0o700)
+    assert answer["ok"] is False and not command.counter.exists()
+
+
+def test_a_t2_neither_holds_a_router_nor_lets_it_go(command):
+    answer = command("hold", signer="t2")
+    assert answer["ok"] is False and "gateway" in answer["error"] and not command.held.exists()
+    command("hold")
+    assert command("status", signer="t2")["ok"] and command.held.exists()

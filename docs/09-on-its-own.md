@@ -7,7 +7,9 @@ The installer first asks how the router is used.
 | `1` Stack | The data goes to a gateway, which translates it. Next question: directly, or through a T2 (an intermediate router) |
 | `2` Standalone | A Zenoh router and the translator on this machine. No gateway is needed. It can send everything on to another Zenoh router |
 
-Through a T2 the router needs a certificate and the address of the T2, but no NetBird. On Debian it drops its data until the gateway's first command arrives, so the T2 must pass commands on.
+Through a T2 the router needs a certificate and the address of the T2, but no NetBird.
+
+In a stack the router sends no sensor data until the gateway approves it. Until then the gateway and the T2 see only its name, state and message counts. Its data is dropped, not kept. The T2's own commands do not count as approval. A new name needs a new approval. When the gateway removes the router, it tells it to stop sending; a new approval lets it send again. A program on this machine that writes to Zenoh directly is not stopped by this: the T2 cuts the machine off with `inter edge remove`.
 
 | | Debian (`scripts/install.sh`) | Windows, macOS, other Linux (`scripts/edge.py`) |
 |---|---|---|
@@ -40,7 +42,7 @@ It installs the packages into `compose/venv`, asks the questions below, and prin
 
 ## Join a T2
 
-The join file holds the name of the router, the address of the T2, the certificate authorities, who may sign a release, and a one-time token. The installer gets the certificate with the token and removes the token from the file. It refuses a damaged, old or foreign file. A router that has a T2 address but no join file sends data and takes no commands.
+The join file holds the name of the router, the address of the T2, the certificate authorities, who may sign a release, and a one-time token. The installer gets the certificate with the token and removes the token from the file. It refuses a damaged, old or foreign file. Without a join file `scripts/edge.py` installs no router behind a T2.
 
 ## Commands
 
@@ -97,7 +99,7 @@ The other router must trust the same CA and allow this router's keys. A gateway 
 
 Only the router's own keys leave it. The other router can put no data in; only the command key comes down.
 
-If the other side is not our gateway, answer `2`. With answer `1` on Debian the router waits for a gateway's first command and drops its data until then. A standalone router that sends to a gateway would show CoT and ASTERIX there twice.
+If the other side is not our gateway, answer `2`. With answer `1` the router waits for a gateway's approval and drops its data until then. A standalone router that sends to a gateway would show CoT and ASTERIX there twice.
 
 ## From standalone to the stack
 

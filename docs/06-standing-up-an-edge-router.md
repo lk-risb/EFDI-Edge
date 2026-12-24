@@ -26,7 +26,7 @@ Unattended: `EFDI_SETUP_ARCH`, `EFDI_SETUP_ENV`, `EFDI_SETUP_PM`, `EFDI_SETUP_RO
    ```
 5. Install ([03](03-bootstrap-and-install.md)).
 6. `scripts/start.sh`, Enter, then `scripts/health.sh`.
-7. Check: the router shows on the gateway's topology page. Send a test datagram from the sensor LAN; it appears on `<root>/raw/udp/ingress`. Until the gateway's first signed command is accepted, data is dropped.
+7. Check: the router shows on the gateway's topology page. Send a test datagram from the sensor LAN; it appears on `<root>/raw/udp/ingress`. Until the gateway approves the router, data is dropped.
 
 ## What the gateway lets an edge do
 

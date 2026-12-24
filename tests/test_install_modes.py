@@ -29,7 +29,7 @@ def machine(tmp_path):
     (repo / "transformer" / "main.py").write_text("")
     script(repo / "scripts" / "start.sh", "exit 0")
     script(repo / "compose" / "venv" / "bin" / "pip", "exit 0")
-    script(tools / "sudo", 'case "$1" in tee) cat >/dev/null; exit 0 ;; systemctl) exit 0 ;; esac; exec "$@"')
+    script(tools / "sudo", 'case "$*" in *firewall.py*) echo "$*" >>"$HOME/firewall.txt"; exit "${FIREWALL_EXIT:-0}" ;; esac; case "$1" in tee) cat >/dev/null; exit 0 ;; systemctl) exit 0 ;; esac; exec "$@"')
     script(tools / "docker", 'echo "Docker version 1.0, build x"')
     for name in ("gcc", "shellcheck", "gitleaks", "dnf", "apt-get", "netbird", "needs-restarting", "systemctl"):
         script(tools / name, "exit 0")
@@ -132,3 +132,31 @@ def test_a_new_install_keeps_the_ports_and_recognised_formats_it_had(machine):
     code, text, settings, _ = machine()
     assert code == 0, text[-1500:]
     assert (settings["EDGE_MODE"], settings["UDP_INGRESS_PORT"], settings["EDGE_LOCAL_PORTS"], settings["UDP_INGRESS_DISPATCH"]) == ("standalone", port, f"aartos:{inside}", "asterix")
+
+
+@pytest.mark.parametrize("change,kept", [({}, True), ({"PARTNER_NAMESPACE": "b-edge"}, False), ({"NAMESPACE_PREFIX": "xx/other"}, False)])
+def test_an_approval_does_not_go_with_the_machine_to_another_name(machine, change, kept):
+    certificates(machine.state)
+    for old in ("cert", "key"):
+        shutil.copy(machine.state / f"certs/efdi/a-edge-{old}.pem", machine.state / f"certs/efdi/b-edge-{old}.pem")
+    answers = dict(EDGE_MODE="gateway", UDP_INGRESS_PORT=str(free_port()), GATEWAY_WEBUI_URL="https://gateway.example.org", ZENOH_FABRIC_ENDPOINT="tls/192.0.2.1:7447",
+                   EFDI_INSTALL_CONNECT="no", NAMESPACE_PREFIX="xx/org")
+    assert machine(**answers)[0] == 0
+    counter = machine.state / "edge-control.counter"
+    counter.write_text("7")
+    code, text, _, _ = machine(**{**answers, **change})
+    assert code == 0 and counter.exists() == kept, text[-1500:]
+
+
+@pytest.mark.parametrize("system,there,exit_code,called,says", [
+    ("debian", False, "0", True, "Firewall"), ("debian", False, "1", True, "firewall is not set"), ("debian", True, "0", False, "already has"), ("arch", False, "0", False, "")])
+def test_on_debian_it_sets_the_firewall_unless_there_is_one(machine, tmp_path, system, there, exit_code, called, says):
+    """A firewall of bootstrap.sh or the playbook knows more (the administrators' networks): it stays. One that is refused does not stop the install."""
+    rules, release = tmp_path / "firewall.nft", tmp_path / "os-release"
+    release.write_text(f"ID={system}\n")
+    if there:
+        rules.write_text("")
+    code, text, _, _ = machine(EDGE_MODE="standalone", UDP_INGRESS_PORT=str(free_port()), EFDI_OS_RELEASE=str(release), EFDI_FIREWALL_RULES=str(rules), FIREWALL_EXIT=exit_code)
+    asked = tmp_path / "firewall.txt"
+    assert code == 0 and asked.exists() == called and says in text, text[-1500:]
+    assert not called or "--settings" in asked.read_text() and "compose/.env" in asked.read_text()

@@ -56,6 +56,9 @@ def fetch(base_url: str, root_path: str, key_pem: bytes, chain_pem: bytes, now: 
 def apply_payload(payload: dict, state: dict, hooks: dict, now: float) -> dict:
     """Apply one verified intent and return the new state. `hooks`: apply_settings(dict), restart(service), update(args), version(), update_busy(), last_update()."""
     new = {**state, "counter": payload["counter"], "at": int(now), "error": None}
+    if payload.get("hold") is True:
+        hooks["hold"]()
+        return {**new, "error": "the gateway removed this router: it sends no sensor data"}
     version = payload.get("version", 0)
     if version > state.get("version", 0):
         settings = payload.get("settings") or {}

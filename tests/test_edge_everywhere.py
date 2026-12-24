@@ -36,6 +36,7 @@ def test_the_answers_become_settings_and_a_router_without_open_ports(tmp_path):
     router = (tmp_path / "zenoh" / "config.json5").read_text()
     assert "0.0.0.0" not in router.split("connect:")[0].split("listen:")[1] and "${" not in router and "endpoints: []" in router
     assert "xx/org/a-edge/**" in router
+    assert ("firewall.py --settings" in text) == (sys.platform == "linux")
 
 
 @pytest.mark.parametrize("answers,reason", [
@@ -49,16 +50,35 @@ def test_a_wrong_answer_ends_it_with_the_reason_and_writes_nothing(tmp_path, ans
     assert code == 2 and reason in text and "Traceback" not in text and not found, text
 
 
-@pytest.mark.parametrize("answers,mode", [({"EDGE_MODE": "1"}, "gateway"), ({"EDGE_MODE": "stack", "EDGE_PARENT": "2"}, "t2")])
-def test_in_a_stack_it_sends_everything_up_and_says_who_manages_it(tmp_path, answers, mode):
+def test_through_a_t2_it_needs_the_join_file(tmp_path):
+    """Without one it takes no command, so the gateway could never approve it and it would never send."""
+    certs = tmp_path / "certs"
+    identities(certs, "a-edge")
+    code, text, found = install(tmp_path, EDGE_LOCAL_PORTS=f"udp:{free_port()}", ZENOH_FABRIC_ENDPOINT="tls/192.0.2.1:7447", EFDI_CERT_DIR=str(certs),
+                                EDGE_MODE="stack", EDGE_PARENT="2")
+    assert code == 2 and "--join" in text and not found, text
+
+
+def test_in_a_stack_it_sends_everything_up_and_says_who_manages_it(tmp_path):
     certs, inside = tmp_path / "certs", free_port()
     identities(certs, "a-edge")
-    code, text, found = install(tmp_path, EDGE_LOCAL_PORTS=f"udp:{inside}", ZENOH_FABRIC_ENDPOINT="tls/192.0.2.1:7447", EFDI_CERT_DIR=str(certs), **answers)
-    assert code == 0 and found["EDGE_MODE"] == mode, text
-    assert found["EDGE_REQUIRE_ENROLLED"] == "0" and "cannot manage" not in text      # data does not wait for a first command
-    assert ("join file" if mode == "t2" else "Signed commands of the gateway") in text
+    code, text, found = install(tmp_path, EDGE_LOCAL_PORTS=f"udp:{inside}", ZENOH_FABRIC_ENDPOINT="tls/192.0.2.1:7447", EFDI_CERT_DIR=str(certs), EDGE_MODE="1")
+    assert code == 0 and found["EDGE_MODE"] == "gateway", text
+    assert "EDGE_REQUIRE_ENROLLED" not in found and "until the gateway approves" in text and "Signed commands of the gateway" in text
     code, text, found = install(tmp_path, EDGE_LOCAL_PORTS=f"udp:{inside}", EDGE_MODE="2", ZENOH_FABRIC_ENDPOINT="")
-    assert code == 0 and found["EDGE_MODE"] == "standalone" and "EDGE_REQUIRE_ENROLLED" not in found, text
+    assert code == 0 and found["EDGE_MODE"] == "standalone" and "until the gateway approves" not in text, text
+
+
+@pytest.mark.parametrize("change,kept", [({}, True), ({"PARTNER_NAMESPACE": "b-edge"}, False), ({"NAMESPACE_PREFIX": "xx/other"}, False)])
+def test_an_approval_does_not_go_with_the_machine_to_another_name(tmp_path, change, kept):
+    certs, inside = tmp_path / "certs", free_port()
+    identities(certs, "a-edge", "b-edge")
+    answers = {"EDGE_LOCAL_PORTS": f"udp:{inside}", "ZENOH_FABRIC_ENDPOINT": "tls/192.0.2.1:7447", "EFDI_CERT_DIR": str(certs), "EDGE_MODE": "gateway"}
+    assert install(tmp_path, **answers)[0] == 0
+    counter = next(tmp_path.rglob("zenoh/config.json5")).parents[1] / "edge-control.counter"
+    counter.write_text("7")
+    code, text, _ = install(tmp_path, **answers, **change)
+    assert code == 0 and counter.exists() == kept, text
 
 
 @pytest.mark.skipif(lists_no_ports(), reason="Wine lists no ports")

@@ -281,6 +281,8 @@ def configure(join: dict | None = None) -> None:
         mode = ask_mode(had("EDGE_MODE", "standalone"))
         if mode == "gateway" and (state / TRUST_FILE).exists():
             stop(f"This router joined a T2 and trusts its CA: to connect it to a gateway directly, remove {state / TRUST_FILE} and {folder} first.")
+        if mode == "t2" and not (state / TRUST_FILE).exists():
+            stop("Through a T2 the router needs its join file: run `python scripts/edge.py install --join <join file of the T2>`.")
         name = ask("PARTNER_NAMESPACE", "Name of this router (small letters, ends in -edge)", had("PARTNER_NAMESPACE"))
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name):
             stop("The name must end in -edge and hold only letters, digits, . _ -")
@@ -315,9 +317,9 @@ def configure(join: dict | None = None) -> None:
     chosen = {"EDGE_MODE": mode, "PARTNER_NAMESPACE": name, "NAMESPACE_PREFIX": prefix, "DATA_NAMESPACE_PREFIX": prefix, "POD_STATE_DIR": str(state),
               "EFDI_CERT_DIR": str(folder), "ZENOH_FABRIC_ENDPOINT": onward, "ZENOH_LOCAL_TCP_PORT": port, "ZENOH_LOCAL_ENDPOINT": f"tcp/127.0.0.1:{port}",
               "EFDI_STEP_CA_URL": ca, "UDP_INGRESS_PORT": network, "UDP_INGRESS_BIND": bind, "UDP_INGRESS_ALLOW_SOURCE": allow, "EDGE_LOCAL_PORTS": inside,
-              "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_REQUIRE_ENROLLED": "0"}      # data does not wait for a first command
-    if mode == "standalone":
-        del chosen["EDGE_REQUIRE_ENROLLED"]
+              "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_INSTALLED_BY": "edge.py"}
+    if f"{had('NAMESPACE_PREFIX')}/{had('PARTNER_NAMESPACE')}" != root:
+        (state / "edge-control.counter").unlink(missing_ok=True)      # the approval of the gateway was for the name before
     cert, key, authority = ((folder / file).as_posix() for file in (f"{name}-cert.pem", f"{name}-key.pem", "efdi-ca-root.pem"))
     values = {"ZENOH_CONNECT_ENDPOINTS": json.dumps(onward.split()), "ZENOH_LOCAL_TCP_PORT": port, "DATA_TOPIC_ROOT": root, "INBOUND_NAMESPACE": root,
               "PARTNER_NAMESPACE": name, "NAMESPACE_PREFIX": prefix, "ZENOH_PLUGINS_LOADING_ENABLED": "false", "LISTEN_CERT_PEM": cert, "LISTEN_KEY_PEM": key,
@@ -336,13 +338,15 @@ def configure(join: dict | None = None) -> None:
     if join:
         keep_signers(join, state)
     print(f"Written: {SETTINGS}\nThe data is at tcp/127.0.0.1:{port}, topics {root}/**" + (f", and goes on to {onward}" if onward else ""))
-    if mode == "t2" and not (state / TRUST_FILE).exists():
-        print("It takes no commands: for that, run `python scripts/edge.py install --join <join file of the T2>`.")
-    elif mode != "standalone":
+    if mode != "standalone":
+        print("It sends no sensor data until the gateway approves this router (its Fleet page).")
         print(f"Signed commands of {'the gateway' if mode == 'gateway' else 'the T2 and the gateway'} are done here: status, logs, config, restart, update.")
     if network != "none" and sys.platform == "win32":
         print("Windows blocks the sensors until an administrator allows them:\n"
               f'  netsh advfirewall firewall add rule name="EFDI-Edge" dir=in action=allow protocol=UDP localport={network} remoteip={allow}')
+    if network != "none" and sys.platform == "linux":
+        print("This program sets no firewall. On a machine that is only an edge router, this closes everything but SSH and the ports of the router:\n"
+              f"  sudo python3 {Path(__file__).resolve().with_name('firewall.py')} --settings {SETTINGS}")
 
 
 def at_start(state: Path) -> str:
@@ -421,7 +425,8 @@ def part(name: str, program: str, arguments: list[str]) -> None:
 def check() -> Path:
     """The state folder of a router that can be started here; ends with the reason when there is none."""
     found = settings()
-    if found.get("EDGE_MODE") != "standalone" and found.get("EDGE_REQUIRE_ENROLLED") != "0":      # none, or one of scripts/install.sh
+    # none, or one of scripts/install.sh. Up to v0.1.0 this program marked its own with EDGE_REQUIRE_ENROLLED=0.
+    if found.get("EDGE_MODE") != "standalone" and found.get("EDGE_INSTALLED_BY") != "edge.py" and found.get("EDGE_REQUIRE_ENROLLED") != "0":
         stop(f"{SETTINGS} holds no router of this kind: run `python scripts/edge.py install` first.")
     if not importlib.util.find_spec("zenoh"):
         stop(f"This Python has no packages for the router. Run: {VENV} {Path(__file__).resolve()} run")

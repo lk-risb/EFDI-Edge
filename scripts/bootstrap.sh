@@ -92,54 +92,15 @@ fi
 grep -qi '^ID=debian' /etc/os-release || die "this script is for Debian"
 umask 077
 
-# ---- 1. firewall first (its own unit: Debian's /etc/nftables.conf starts with "flush ruleset", which would wipe Docker's and
-#      NetBird's rules on any nftables restart, so it is not used)
+# ---- 1. firewall first
 echo "[1/5] Firewall"
 export DEBIAN_FRONTEND=noninteractive
-command -v nft >/dev/null || { apt-get update -qq && apt-get install -y -qq nftables >/dev/null; } || die "cannot install nftables"
-RULES=""
-for a in $ALLOW; do
-    RULES+="    ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } ${a%/*} dport ${a#*/} accept"$'\n'
-done
-if [[ -n "${EFDI_BOOTSTRAP_ADMIN_CIDR:-}" ]]; then   # optional: SSH from one public admin range (e.g. 203.0.113.7/32)
-    [[ "$EFDI_BOOTSTRAP_ADMIN_CIDR" =~ ^[0-9.]+/[0-9]{1,2}$ ]] || die "EFDI_BOOTSTRAP_ADMIN_CIDR must look like 203.0.113.7/32"
-    RULES+="    ip saddr $EFDI_BOOTSTRAP_ADMIN_CIDR tcp dport 22 accept"$'\n'
-fi
-FW=/etc/efdi/firewall.nft
-install -d -m 755 /etc/efdi
-cat >"$FW" <<NFT
-# EFDI edge: inbound default deny; only the listed ports from private ranges and NetBird (100.64.0.0/10). Written by bootstrap.sh.
-table inet efdi_fw
-delete table inet efdi_fw
-table inet efdi_fw {
-  chain input {
-    type filter hook input priority 0; policy drop;
-    iif lo accept
-    ct state established,related accept
-    ct state invalid drop
-    meta l4proto { icmp, ipv6-icmp } accept
-    udp sport 67 udp dport 68 accept
-    udp sport 547 udp dport 546 accept
-${RULES}  }
-}
-NFT
-nft -c -f "$FW" || die "firewall rules do not validate"
-nft -f "$FW"
-cat >/etc/systemd/system/efdi-firewall.service <<UNIT
-[Unit]
-Description=EFDI edge firewall (inbound default deny, table inet efdi_fw)
-Before=network-pre.target
-Wants=network-pre.target
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f $FW
-ExecStop=/usr/sbin/nft delete table inet efdi_fw
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload && systemctl enable efdi-firewall >/dev/null 2>&1
-echo "  inbound default deny; allowed from private ranges and NetBird: $ALLOW (an open SSH session stays up)"
+{ command -v nft && command -v python3; } >/dev/null || { apt-get update -qq && apt-get install -y -qq nftables python3 >/dev/null; } || die "cannot install nftables"
+read -ra OPEN <<<"$ALLOW"
+OPEN+=(tcp/7447@100.64.0.0/10)      # the other edges of the mesh, over NetBird
+[[ -z "${EFDI_BOOTSTRAP_ADMIN_CIDR:-}" ]] || OPEN+=("tcp/22@$EFDI_BOOTSTRAP_ADMIN_CIDR")      # optional: SSH from one public admin range (e.g. 203.0.113.7/32)
+python3 -I "$HERE/firewall.py" "${OPEN[@]}" || die "the firewall is not set"
+echo "  nothing comes in but: ${OPEN[*]}"
 if ! { apt-get update -qq && apt-get install -y -qq curl openssl ca-certificates python3 >/dev/null; }; then die "cannot install base tools"; fi
 
 # ---- 2. NetBird

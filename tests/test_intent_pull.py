@@ -158,3 +158,9 @@ def test_a_new_gateway_with_a_gateway_certificate_is_obeyed_without_being_known_
     assert "refused" in answer("gateway9-router1") and "refused" in answer("gateway9-policy1")   # a gateway's other certificates
     assert "refused" in answer("old-style-gateway")                       # the -gateway suffix no longer counts
     assert "refused" in answer("gateway7", _ca())                         # the right name from another CA is not ours
+
+
+def test_a_router_that_was_off_when_it_was_removed_is_held_at_its_next_pull():
+    done = []
+    state = ip.apply_payload({"counter": 5, "version": 9, "hold": True, "settings": {"A": "1"}, "release": "v9"}, {"version": 2}, {"hold": lambda: done.append("held")}, 100.0)
+    assert done == ["held"] and state["counter"] == 5 and state["version"] == 2 and "removed" in state["error"]

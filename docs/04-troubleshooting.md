@@ -14,7 +14,7 @@ Start with `scripts/health.sh` and `<POD_STATE_DIR>/logs/<service>.log`.
 | Certificate "not yet valid" | Clock is wrong. See below |
 | `edge-udp-ingress` exits at start | `UDP_INGRESS_ALLOW_SOURCE` is empty, or `UDP_INGRESS_BIND` is not an address of this host |
 | Datagram sent, nothing arrives | Sender is outside the allowed network, or it uses broadcast. Send to the bind address |
-| Log says `not enrolled yet: dropped` | Add the router under **Edge routers** on the gateway's Config page. It opens after the first signed command (about 5 minutes). `EDGE_REQUIRE_ENROLLED=0` removes this gate |
+| Log says `not enrolled yet: dropped` | Add the router under **Edge routers** on the gateway's Config page. It opens with the gateway's first command, about 5 minutes later. No setting removes this |
 | Gateway command refused as "stale" | Check the router clock |
 | `update.sh` says gitleaks or shellcheck is missing | Harmless. A rebuilt pod image contains them |
 

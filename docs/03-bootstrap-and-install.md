@@ -60,7 +60,13 @@ EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> 
 
 ## Firewall
 
-Debian has no firewall by default. `bootstrap.sh` sets one. After `install.sh`, allow only: 22/tcp from administrators, the UDP ports you chose (default 50000) from sensors, 7447/tcp from other edge routers (mesh).
+Debian has no firewall by default. `bootstrap.sh`, `install.sh` and the Ansible playbook set one when there is none. After `scripts/edge.py`, on a router installed before this, or after a change of ports, run:
+
+```bash
+sudo python3 scripts/firewall.py --settings compose/.env
+```
+
+Only these come in, also after a restart: SSH from private networks and NetBird, the sensors, and the other edge routers (7447, not behind a T2). Other services on the machine become unreachable; add their ports at the end of the command, such as `tcp/443`. It changes nothing when your SSH session could not log in again; add `tcp/22@<your address>/32` then.
 
 ## CRL check
 
@@ -103,7 +109,7 @@ This makes a fresh Debian machine an edge with one code. You need a JWK provisio
    It asks for the provisioner password and the API token (or reads `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). The code holds a single-use NetBird key and step-ca token, valid 24 h (`EFDI_ENROLL_TTL`). `EFDI_ENROLL_ALLOW=tcp/22,udp/50000,udp/50010` names the ports the firewall opens; the router listens on the UDP ones.
 2. On the device: `sudo scripts/bootstrap.sh code.txt` (`--check` shows the plan only).
 
-It sets an nftables firewall (inbound deny; 22/tcp and the sensor ports, default 50000/udp, from private ranges and NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` adds one SSH range), joins NetBird, puts the certificate in `/etc/efdi/identity`, and checks itself. `EFDI_BOOTSTRAP_INSTALL=1` also runs `install.sh`.
+It sets an nftables firewall (inbound deny; 22/tcp and the sensor ports, default 50000/udp, from private ranges and NetBird; 7447/tcp from NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` adds one SSH range), joins NetBird, puts the certificate in `/etc/efdi/identity`, and checks itself. `EFDI_BOOTSTRAP_INSTALL=1` also runs `install.sh`.
 
 ## Dependencies
 

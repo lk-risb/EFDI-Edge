@@ -14,7 +14,7 @@ Pradėkite nuo `scripts/health.sh` ir `<POD_STATE_DIR>/logs/<paslauga>.log`.
 | Sertifikatas „not yet valid" | Blogas laikrodis. Žr. žemiau |
 | `edge-udp-ingress` užsidaro paleidžiant | `UDP_INGRESS_ALLOW_SOURCE` tuščias arba `UDP_INGRESS_BIND` nėra šio host'o adresas |
 | Datagrama išsiųsta, bet nieko nėra | Siuntėjas už leidžiamo tinklo arba siunčia broadcast'u. Siųskite į bind adresą |
-| Log'e `not enrolled yet: dropped` | Pridėkite router'į gateway'o Config puslapyje, **Edge routers**. Atsidaro po pirmos pasirašytos komandos (apie 5 min.). `EDGE_REQUIRE_ENROLLED=0` išjungia šį vartą |
+| Log'e `not enrolled yet: dropped` | Pridėkite router'į gateway'o Config puslapyje, **Edge routers**. Atsidaro su pirma gateway'o komanda, maždaug po 5 min. Jokiu nustatymu to neišjungsite |
 | Gateway'o komanda atmesta kaip „stale" | Patikrinkite router'io laikrodį |
 | `update.sh` sako, kad trūksta gitleaks ar shellcheck | Nekenksminga. Perbuild'intame pod'o image'e jie yra |
 

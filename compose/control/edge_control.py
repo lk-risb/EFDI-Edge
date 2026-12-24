@@ -37,6 +37,7 @@ SLOT = topic_root()    # the full data root (prefix/partner), the key space the 
 STATE = os.environ.get("POD_STATE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "state"))
 PID_DIR = os.path.join(STATE, ".pids")
 COUNTER_FILE = os.path.join(STATE, "edge-control.counter")
+HELD_FILE = os.path.join(STATE, "edge-control.held")        # there: the gateway removed this router, and EnrollGate lets no sensor data out
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts")
 ROOT_PATH = os.environ.get("EDGE_CONTROL_ROOT") or os.path.join(os.environ.get("EFDI_CERT_DIR", ""), "efdi-ca-root.pem")
 BASE_SIGNERS = frozenset(s.strip() for s in (os.environ.get("EDGE_CONTROL_SIGNERS") or os.environ.get("EFDI_PARENT_NAMESPACE") or "gateway1").split(",") if s.strip())
@@ -396,6 +397,17 @@ def read_counter(path: str | None = None) -> int:
         return 0
 
 
+def set_held(held: bool) -> bool:
+    """Stop the sensor data of this router, or let it go again. True when data could leave before."""
+    was_open = read_counter() > 0 and not os.path.exists(HELD_FILE)
+    if held:
+        os.makedirs(STATE, exist_ok=True)
+        open(HELD_FILE, "w").close()
+    elif os.path.exists(HELD_FILE):
+        os.remove(HELD_FILE)
+    return was_open
+
+
 def write_counter(value: int, path: str | None = None) -> None:
     path = path or COUNTER_FILE
     os.makedirs(STATE, exist_ok=True)
@@ -643,9 +655,18 @@ def handle(raw: bytes, root_pem: bytes, now: float | None = None) -> dict:
     else:
         # The signer whose CA fits knows the reason; "another CA" is what every other entry says.
         return {"ok": False, "refused": next((r for r in refusals if "chain to" not in r), (refusals or ["no signer is trusted"])[0])}
-    write_counter(payload["counter"], *counter)    # before running, so a crash mid-command cannot replay it
+    hold, by_gateway = payload["action"] == "hold", not counter
     try:
-        record = execute(payload)
+        # A gateway commands the routers on its list, so each of its commands lets the data go, except "hold", which it sends to a router it removed.
+        # Before the counter: the counter alone would open the gate.
+        was_open = set_held(hold) if by_gateway else None
+        write_counter(payload["counter"], *counter)    # before running, so a crash mid-command cannot replay it
+        if not hold:
+            record = execute(payload)
+        elif by_gateway:
+            record = {"ok": True, "was_open": was_open, "note": "sends no sensor data until a gateway's next command"}
+        else:
+            record = {"ok": False, "error": "only the gateway holds a router; to cut it off, remove it at the T2"}
     except Exception as exc:  # noqa: BLE001 — the gateway must always get an answer
         record = {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[:300]}
     record.update(action=payload["action"], counter=payload["counter"])
@@ -759,7 +780,7 @@ def start_intent_pull(root_pem: bytes) -> None:
     if os.environ.get("EDGE_INTENT_PULL", "1") == "0" or not env["GATEWAY_WEBUI_URL"] or not env["EFDI_CERT_DIR"]:
         print("edge-control: intent pull is off (EDGE_INTENT_PULL=0 or GATEWAY_WEBUI_URL / EFDI_CERT_DIR not set)", flush=True)
         return
-    hooks = {"apply_settings": apply_settings, "apply_mesh": apply_mesh, "apply_signers": apply_signers, "apply_gateways": apply_gateways,
+    hooks = {"hold": lambda: set_held(True), "apply_settings": apply_settings, "apply_mesh": apply_mesh, "apply_signers": apply_signers, "apply_gateways": apply_gateways,
              "gateway_urls": lambda: [g["url"] for g in known_gateways()], "signers_for": signers_for, "restart": _restart_service, "update": update, "version": git_version,
              "update_busy": lambda: _update_state().get("state") == "running", "last_update": _update_state}
     threading.Thread(target=intent_pull.loop, args=(env, root_pem, INTENT_STATE, hooks, SIGNERS), name="intent-pull", daemon=True).start()

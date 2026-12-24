@@ -34,6 +34,8 @@ cp inventory/group_vars/edges/vault.example.yml inventory/group_vars/edges/vault
 ## Notes
 
 - It upgrades the system, joins NetBird, installs Docker and EFDI-Edge, gets the certificate (the key stays on the router) and checks the result.
+- It sets the firewall of a new router: only SSH, the sensor ports from `efdi_udp_allow_source`, and 7447 from NetBird come in. SSH is open to private networks and NetBird; `efdi_admin_networks: 203.0.113.7/32` adds others. An installed router keeps what it has: run `scripts/firewall.py` there ([03](../docs/03-bootstrap-and-install.md)).
+- Routers do not learn of each other from the inventory. The gateway joins the ones it approved into the mesh. Each has a certificate of its own.
 - Keep `group_vars` beside the inventory file.
 - A second run changes no code on an installed router. `-e efdi_reinstall=true` runs the installer again. Use it too after an install that stopped half way.
 - `--check`: on an installed router it shows what a run would change. On a new machine it only shows that the machine is reachable.

@@ -60,7 +60,13 @@ EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> 
 
 ## Firewall'as
 
-Debian pagal nutylėjimą firewall'o neturi. `bootstrap.sh` jį nustato. Po `install.sh` leiskite tik: 22/tcp iš administratorių, pasirinktus UDP port'us (numatyta 50000) iš sensorių, 7447/tcp iš kitų edge router'ių (mesh).
+Debian pagal nutylėjimą firewall'o neturi. Jei jo nėra, jį nustato `bootstrap.sh`, `install.sh` ir Ansible playbook'as. Po `scripts/edge.py`, anksčiau įdiegtame router'yje arba pakeitus port'us paleiskite:
+
+```bash
+sudo python3 scripts/firewall.py --settings compose/.env
+```
+
+Įeina tik tai, ir po perkrovimo: SSH iš privačių tinklų ir NetBird, sensoriai ir kiti edge router'iai (7447, ne už T2). Kitos mašinos paslaugos tampa nepasiekiamos; jų port'us pridėkite komandos gale, pvz., `tcp/443`. Jei jūsų SSH sesija nebegalėtų prisijungti iš naujo, niekas nepakeičiama; tada pridėkite `tcp/22@<jūsų adresas>/32`.
 
 ## CRL tikrinimas
 
@@ -103,7 +109,7 @@ Taip švari Debian mašina tampa edge su vienu kodu. CA reikia JWK provisioner `
    Paklausia provisioner slaptažodžio ir API token'o (arba skaito `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). Kode yra vienkartinis NetBird key ir step-ca token'as, galiojantys 24 h (`EFDI_ENROLL_TTL`). `EFDI_ENROLL_ALLOW=tcp/22,udp/50000,udp/50010` nurodo port'us, kuriuos atveria firewall'as; UDP port'uose router'is laukia duomenų.
 2. Įrenginyje: `sudo scripts/bootstrap.sh code.txt` (`--check` tik parodo planą).
 
-Jis nustato nftables firewall'ą (įeinantis deny; 22/tcp ir sensorių port'ai, numatyta 50000/udp, iš privačių tinklų ir NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` prideda vieną SSH diapazoną), prisijungia prie NetBird, deda sertifikatą į `/etc/efdi/identity` ir pasitikrina. `EFDI_BOOTSTRAP_INSTALL=1` paleidžia ir `install.sh`.
+Jis nustato nftables firewall'ą (įeinantis deny; 22/tcp ir sensorių port'ai, numatyta 50000/udp, iš privačių tinklų ir NetBird; 7447/tcp iš NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` prideda vieną SSH diapazoną), prisijungia prie NetBird, deda sertifikatą į `/etc/efdi/identity` ir pasitikrina. `EFDI_BOOTSTRAP_INSTALL=1` paleidžia ir `install.sh`.
 
 ## Priklausomybės
 

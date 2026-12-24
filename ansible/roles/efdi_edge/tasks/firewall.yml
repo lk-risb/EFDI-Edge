@@ -1,0 +1,12 @@
+# Nothing comes in but SSH, the sensors and (a router connected directly) the other edges of the mesh over NetBird. The script stops without a change when the
+# SSH session of this run could not log in again: give efdi_admin_networks then.
+- name: Only these ports are open
+  become: true
+  ansible.builtin.command:
+    argv: "{{ ['python3', '-I', efdi_repo_dir ~ '/scripts/firewall.py', 'tcp/22']
+      + (['tcp/22@' ~ efdi_admin_networks] if efdi_admin_networks | default('') else [])
+      + (['tcp/7447@100.64.0.0/10'] if efdi_firewall_mesh else [])
+      + ((efdi_udp_ports | default('50000') | string).split(',') | map('trim') | reject('in', ['', 'none'])
+         | map('regex_replace', '^(.*)$', 'udp/\\1@' ~ (efdi_udp_allow_source | default(''))) | list) }}"
+  register: efdi_firewall
+  changed_when: "'unchanged' not in efdi_firewall.stdout"

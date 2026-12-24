@@ -411,6 +411,8 @@ def test_data_from_a_port_keeps_reaching_a_router_above_that_asks_for_more_than_
         return sum(key.startswith(f"{TOP}/raw/") for key in above.seen)
 
 
+    if mode == "t2":
+        assert above.ready(pki, "gateway4"), logs(state)      # approved: before that nothing is sent
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
         def send(count):
             for number in range(count):
@@ -426,6 +428,43 @@ def test_data_from_a_port_keeps_reaching_a_router_above_that_asks_for_more_than_
         send(10)
         time.sleep(1)
         assert raw() - before >= 9, (before, raw(), logs(state))
+
+
+def test_no_sensor_data_leaves_before_the_gateway_approves_whatever_the_t2_commands(t2_router, pki):
+    """The gateway commands only the routers a person approved; the T2 commands every router that joined it."""
+    above, state = t2_router
+    env = dict(line.split("=", 1) for line in (state / "edge.env").read_text().splitlines() if "=" in line and not line.startswith("#"))
+    port = int(env["EDGE_LOCAL_PORTS"].rsplit(":", 1)[1])
+
+    def raw():
+        return [key for key in above.seen if key.startswith(f"{TOP}/raw/")]
+
+    def send(count):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+            for number in range(count):
+                out.sendto(json.dumps({"id": str(number)}).encode(), ("127.0.0.1", port))
+                time.sleep(0.3)
+    assert above.send(pki, "inter1")["ok"] and wait_for(lambda: f"{TOP}/_meta/streams" in above.seen, 20), logs(state)
+    send(8)
+    assert raw() == [] and "dropped" in logs(state), (raw(), logs(state))
+    assert above.send(pki, "gateway4")["ok"]
+    end = time.monotonic() + 20
+    while not raw() and time.monotonic() < end:
+        send(1)
+    assert raw(), logs(state)
+    held = above.send(pki, "gateway4", "hold")                      # the gateway removed it
+    assert held["ok"] and held["was_open"] is True, held
+    time.sleep(1.5)
+    before = len(raw())
+    assert above.send(pki, "inter1")["ok"]
+    send(6)
+    assert len(raw()) == before, logs(state)
+    assert above.send(pki, "gateway4", "hold")["was_open"] is False
+    assert above.send(pki, "gateway4")["ok"]                        # approved again
+    end = time.monotonic() + 20
+    while len(raw()) == before and time.monotonic() < end:
+        send(1)
+    assert len(raw()) > before, logs(state)
 
 
 @pytest.mark.parametrize("mode", ["t2", "standalone"])
@@ -476,20 +515,6 @@ def test_a_router_of_a_gateway_takes_the_gateway_commands(tmp_path, pki, started
     started(state)
     assert above.ready(pki, "gateway1"), logs(state)
     assert "refused" in above.send(pki, "inter1-of-efdi")
-
-
-def test_a_router_put_through_a_t2_without_a_join_file_takes_no_command(tmp_path, pki, started):
-    above = started.above(pki["t2"])
-    state = tmp_path / "state"
-    files(state / "certs" / "efdi", NAME, make(NAME, pki["t2"]), pki["t2"])
-    code, text, _ = configure(state, EDGE_MODE="t2", PARTNER_NAMESPACE=NAME, NAMESPACE_PREFIX="xx/org/inter1", EDGE_LOCAL_PORTS=f"udp:{free_port()}",
-                              ZENOH_FABRIC_ENDPOINT=f"tls/127.0.0.1:{above.tls}")
-    assert code == 0 and "join file" in text, text
-    started(state)
-    pids = state / "parts.json"
-    assert wait_for(lambda: pids.exists() and "data-ports" in pids.read_text(), 30), logs(state)
-    time.sleep(3)
-    assert above.send(pki, "gateway4-of-t2", wait=2) is None and "commands" not in json.loads(pids.read_text())
 
 
 # ── update ───────────────────────────────────────────────────────────────────

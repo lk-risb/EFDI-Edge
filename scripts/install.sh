@@ -43,7 +43,8 @@ fi
 # different codename lists) — "apt" alone doesn't distinguish Debian from
 # Ubuntu, so read the real distro ID for the one step that needs it.
 DISTRO_ID=""
-[ -f /etc/os-release ] && DISTRO_ID="$(. /etc/os-release && echo "$ID")"
+OS_RELEASE="${EFDI_OS_RELEASE:-/etc/os-release}"
+[ -f "$OS_RELEASE" ] && DISTRO_ID="$(sed -n 's/^ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$OS_RELEASE")"
 
 # pkg_install <apt-package-list> <dnf-package-list> — either list may be empty
 # when a package only exists under one distro family.
@@ -654,6 +655,9 @@ printf '%s\n' "${NAMESPACE_PREFIX}" > "${POD_STATE_DIR}/data-topic-prefix"
 # ── Write compose/.env ─────────────────────────────────────────────────────────
 section "Writing compose/.env"
 
+# The approval of the gateway (its first command, see edge_udp_ingress_bridge.py) was for the name before.
+[ "$(env_value NAMESPACE_PREFIX)/$(env_value PARTNER_NAMESPACE)" = "$NAMESPACE_PREFIX/$PARTNER_NAMESPACE" ] || rm -f "$POD_STATE_DIR/edge-control.counter"
+
 EXTRA_LINES=""
 UDP_INGRESS_DISPATCH="$(env_value UDP_INGRESS_DISPATCH)"; UDP_INGRESS_DISPATCH="${UDP_INGRESS_DISPATCH:-asterix,cot,nvg,json}"
 # Settings of the HTTP control agent that routers had until 22 December 2026, two of them secrets: taken out of an old compose/.env. Same line in update.sh.
@@ -769,6 +773,18 @@ else
     warn "No systemd here: start the router after a reboot with scripts/start.sh --restore (a RutOS init script is not installed by this script)"
 fi
 section_done
+
+# Debian lets everything in. Rules from bootstrap.sh or the Ansible playbook stay: they also know the networks of the administrators.
+if [ "$DISTRO_ID" = debian ]; then
+    _firewall=(sudo python3 -I "$SCRIPT_DIR/scripts/firewall.py" --settings "$ENV_FILE")
+    if [ -e "${EFDI_FIREWALL_RULES:-/etc/efdi/firewall.nft}" ]; then
+        info "This machine already has the EFDI firewall. After a change of ports: ${_firewall[*]}"
+    elif { command -v nft >/dev/null || sudo apt-get install -y -qq nftables >/dev/null; } && "${_firewall[@]}"; then
+        ok "Firewall: only SSH and the ports of this router come in"
+    else
+        warn "The firewall is not set: everything can reach this machine. Fix what is named above, then: ${_firewall[*]}"
+    fi
+fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 echo -e "\n${GREEN}${_SECTION_RULE}${NC}"

@@ -1,3 +1,4 @@
+import importlib.util
 import pathlib
 import sys
 
@@ -74,12 +75,24 @@ def test_gate_stays_shut_until_the_first_signed_command_is_accepted(tmp_path):
     assert not gate.is_open(now=102.0)             # a zero counter is not an accepted command
     counter.write_text("7")
     assert gate.is_open(now=104.0)
-    counter.unlink()
-    assert gate.is_open(now=200.0)                 # once open it stays open
+    counter.write_text("")
+    assert gate.is_open(now=200.0)                 # a counter that is being written does not close it
+    held = tmp_path / "edge-control.held"
+    held.touch()
+    assert not gate.is_open(now=202.0)             # the gateway removed this router
+    held.unlink()
+    assert gate.is_open(now=204.0)                 # and approved it again
 
 
-def test_gate_off_never_blocks(tmp_path):
-    assert bridge.EnrollGate(required=False, path=str(tmp_path / "none")).is_open()
+@pytest.mark.parametrize("mode", ["gateway", "t2", ""])
+def test_no_setting_opens_the_gate_of_a_router_in_a_stack(monkeypatch, mode):
+    """EDGE_REQUIRE_ENROLLED=0 is what scripts/edge.py wrote before: such a router waits for the gateway too once it is updated."""
+    monkeypatch.setenv("EDGE_REQUIRE_ENROLLED", "0")
+    monkeypatch.setenv("EDGE_MODE", mode)
+    fresh = importlib.util.spec_from_file_location("fresh_ingress", bridge.__file__)
+    module = importlib.util.module_from_spec(fresh)
+    fresh.loader.exec_module(module)
+    assert not module.EnrollGate(path="/nonexistent").is_open()
 
 
 def test_a_crafted_comment_cannot_stop_the_intake():

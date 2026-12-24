@@ -7,7 +7,9 @@ Pirmiausia installer'is paklausia, kaip router'is bus naudojamas.
 | `1` Stack | Duomenys eina į gateway'ų, kuris juos išverčia. Kitas klausimas: tiesiai ar per T2 (tarpinį router'į) |
 | `2` Standalone | Zenoh router'is ir vertėjas šioje mašinoje. Gateway'o nereikia. Viską gali siųsti ir į kitą Zenoh router'į |
 
-Per T2 router'iui reikia sertifikato ir T2 adreso, bet nereikia NetBird. Debian sistemoje jis duomenis atmeta, kol gauna pirmą gateway'o komandą, todėl T2 turi komandas perduoti.
+Per T2 router'iui reikia sertifikato ir T2 adreso, bet nereikia NetBird.
+
+Stack'e router'is nesiunčia sensorių duomenų, kol gateway'as jo nepatvirtina. Iki tol gateway'as ir T2 mato tik jo vardą, būseną ir žinučių skaičius. Duomenys atmetami, o ne kaupiami. Paties T2 komandos patvirtinimu nelaikomos. Naujam vardui reikia naujo patvirtinimo. Pašalinęs router'į, gateway'as liepia jam nebesiųsti; naujas patvirtinimas vėl leidžia siųsti. Tai nesustabdo šios mašinos programos, kuri rašo tiesiai į Zenoh: visą mašiną T2 atjungia komanda `inter edge remove`.
 
 | | Debian (`scripts/install.sh`) | Windows, macOS, kitas Linux (`scripts/edge.py`) |
 |---|---|---|
@@ -40,7 +42,7 @@ Paketai įdiegiami į `compose/venv`, tada užduodami toliau aprašyti klausimai
 
 ## Prisijungimas prie T2
 
-Join faile yra router'io vardas, T2 adresas, sertifikavimo institucijos (CA), raktai, kuriais galima pasirašyti release'ą, ir vienkartinis token'as. Installer'is su token'u gauna sertifikatą ir token'ą iš failo ištrina. Sugadintą, pasenusį ar svetimą failą jis atmeta. Router'is, kuris turi T2 adresą, bet neturi join failo, duomenis siunčia, o komandų nepriima.
+Join faile yra router'io vardas, T2 adresas, sertifikavimo institucijos (CA), raktai, kuriais galima pasirašyti release'ą, ir vienkartinis token'as. Installer'is su token'u gauna sertifikatą ir token'ą iš failo ištrina. Sugadintą, pasenusį ar svetimą failą jis atmeta. Be join failo `scripts/edge.py` router'io už T2 neįdiegia.
 
 ## Komandos
 
@@ -97,7 +99,7 @@ Kitas router'is turi pasitikėti ta pačia CA ir leisti šio router'io raktus. G
 
 Iš router'io išeina tik jo paties raktai. Kitas router'is į jį duomenų įrašyti negali; žemyn ateina tik komandų raktas.
 
-Jei kita pusė nėra mūsų gateway'as, atsakykite `2`. Atsakius `1` Debian sistemoje, router'is laukia pirmos gateway'o komandos ir iki tol duomenis atmeta. Savarankiško router'io, siunčiančio į gateway'ų, CoT ir ASTERIX ten matytųsi du kartus.
+Jei kita pusė nėra mūsų gateway'as, atsakykite `2`. Atsakius `1`, router'is laukia gateway'o patvirtinimo ir iki tol duomenis atmeta. Savarankiško router'io, siunčiančio į gateway'ų, CoT ir ASTERIX ten matytųsi du kartus.
 
 ## Iš savarankiško į stack'ą
 

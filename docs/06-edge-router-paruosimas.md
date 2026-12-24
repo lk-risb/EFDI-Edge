@@ -26,7 +26,7 @@ Be klausimų: `EFDI_SETUP_ARCH`, `EFDI_SETUP_ENV`, `EFDI_SETUP_PM`, `EFDI_SETUP_
    ```
 5. Įdiekite ([03](03-diegimas-ir-paruosimas.md)).
 6. `scripts/start.sh`, Enter, tada `scripts/health.sh`.
-7. Patikra: router'is matomas gateway'o topology puslapyje. Iš sensorių LAN išsiųskite test datagramą; ji atsiranda `<root>/raw/udp/ingress`. Kol nepriimta pirma pasirašyta gateway'o komanda, duomenys metami.
+7. Patikra: router'is matomas gateway'o topology puslapyje. Iš sensorių LAN išsiųskite test datagramą; ji atsiranda `<root>/raw/udp/ingress`. Kol gateway'as router'io nepatvirtino, duomenys atmetami.
 
 ## Ką gateway'as leidžia edge'ui
 
