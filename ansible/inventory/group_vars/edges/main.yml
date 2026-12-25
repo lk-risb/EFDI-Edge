@@ -7,6 +7,8 @@ efdi_user_home: "/home/{{ ansible_user }}"
 efdi_repo_dir: /edge                          # named after the role
 efdi_state_dir: /edge/state
 efdi_cert_dir: "{{ efdi_state_dir }}/certs/efdi"
+efdi_zenoh_port: 7447                         # the router's port; other edges of the mesh connect to it
+efdi_mesh_net: 100.64.0.0/10                  # the network they come from (NetBird)
 
 efdi_gateway_webui_url: https://gateway.example.org          # check: the gateway's WebUI base URL
 efdi_fabric_endpoint: tls/gateway1.example.org:7447   # the router dials this

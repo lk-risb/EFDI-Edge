@@ -21,7 +21,7 @@ E2E = os.environ.get("EFDI_E2E") == "1" and all(shutil.which(t) for t in ("docke
 
 
 def test_the_timer_restarts_only_the_edge_router_and_reads_the_edge_root(tmp_path):
-    env = dict(os.environ, EFDI_CRL_MIRRORS="http://192.0.2.80", POD_STATE_DIR=str(tmp_path))
+    env = dict(os.environ, EFDI_CRL_MIRRORS="http://192.0.2.80", EFDI_CRL_CAS="root:EFDI-Root-CA ca2 ca3 ca4", POD_STATE_DIR=str(tmp_path))
     out = subprocess.run([str(ROOT / "scripts" / "install-crl-fetch.sh"), "--print"], env=env, capture_output=True, text=True, check=True).stdout
     exec_line = next(line for line in out.splitlines() if line.startswith("ExecStart="))
     assert "'^efdi-edge-zenoh-router$$'" in exec_line                    # $$: systemd would expand a single $

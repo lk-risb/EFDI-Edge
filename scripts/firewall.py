@@ -3,6 +3,7 @@
 
   python3 scripts/firewall.py --settings compose/.env                  open SSH and the ports of this router, nothing else, now and after a restart
   python3 scripts/firewall.py tcp/22 udp/50000@192.168.1.0/29          the same with ports given here; both forms go together
+  python3 scripts/firewall.py --add udp/50001@10.0.0.5/32               one more port: every rule that is there stays
   python3 scripts/firewall.py --print tcp/22 udp/50000@192.168.1.0/29  only show the rules
 
 PROTOCOL/PORT@NETWORK[,NETWORK]. Without a network: the private ranges and NetBird. A table of its own: Debian's /etc/nftables.conf starts with "flush
@@ -45,7 +46,8 @@ def from_settings(path: str) -> list[str]:
     ports = [port.strip() for port in values.get("UDP_INGRESS_PORT", "").split(",") if port.strip() not in ("", "none")]
     senders = values.get("UDP_INGRESS_ALLOW_SOURCE", "").strip()
     mesh = values.get("EDGE_MODE") == "gateway" and values.get("EDGE_INSTALLED_BY") != "edge.py"      # the other edges connect to this one, over NetBird
-    return ["tcp/22", *(["tcp/7447@100.64.0.0/10"] if mesh else []), *(f"udp/{port}" + (f"@{senders}" if senders else "") for port in ports)]
+    port, net = values.get("ZENOH_LISTEN_PORT") or "7447", values.get("EDGE_MESH_NET") or "100.64.0.0/10"      # the defaults: NetBird
+    return ["tcp/22", *([f"tcp/{port}@{net}"] if mesh else []), *(f"udp/{port}" + (f"@{senders}" if senders else "") for port in ports)]
 
 
 def ruleset(opens: list) -> str:
@@ -54,7 +56,17 @@ def ruleset(opens: list) -> str:
         "# EFDI edge: nothing comes in but the ports below. Written by scripts/firewall.py.",
         "table inet efdi_fw", "delete table inet efdi_fw", "table inet efdi_fw {", "  chain input {",
         "    type filter hook input priority 0; policy drop;", "    iif lo accept", "    ct state established,related accept", "    ct state invalid drop",
-        "    meta l4proto { icmp, ipv6-icmp } accept", "    udp sport 67 udp dport 68 accept", "    udp sport 547 udp dport 546 accept", *lines, "  }", "}", ""])
+        "    meta l4proto { icmp, ipv6-icmp, igmp } accept", "    udp sport 67 udp dport 68 accept", "    udp sport 547 udp dport 546 accept", *lines, "  }", "}", ""])
+
+
+def opened(text: str) -> list:
+    """The ports of a rule file this script wrote."""
+    return [(protocol, int(port), [ipaddress.IPv4Network(net.strip()) for net in nets.split(",")])
+            for nets, protocol, port in re.findall(r"ip saddr \{ (.*) \} (tcp|udp) dport ([0-9]+) accept", text)]
+
+
+def merge(now: list, more: list) -> list:
+    return now + [rule for rule in more if rule not in now]
 
 
 def shut_out(sessions: list[str], opens: list) -> list[str]:
@@ -80,6 +92,7 @@ def main(arguments: list[str]) -> int:
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("--print", action="store_true", dest="show")
     cli.add_argument("--settings", metavar="FILE")
+    cli.add_argument("--add", action="store_true", help="keep the rules that are there and add these")
     cli.add_argument("open", nargs="*", metavar="PROTOCOL/PORT@NETWORK")
     given = cli.parse_args(arguments)
     try:
@@ -87,6 +100,11 @@ def main(arguments: list[str]) -> int:
     except (OSError, ValueError) as exc:
         print(f"firewall: {exc}", file=sys.stderr)
         return 2
+    if given.add:
+        if not RULES.exists():
+            print("firewall: there is none to add to (this script did not set one here)", file=sys.stderr)
+            return 2
+        opens = merge(opened(RULES.read_text()), opens)
     if not any(protocol == "tcp" and port == 22 for protocol, port, _ in opens):
         print("firewall: tcp/22 is missing: nobody could log in with SSH", file=sys.stderr)
         return 2

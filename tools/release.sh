@@ -136,5 +136,5 @@ if [ -n "$github" ] && [ ! -f .github/workflows/release.yml ]; then
         echo "release: no release page was made. The tag is fine. Run: gh release create $next --repo $github --verify-tag --generate-notes" >&2
 fi
 [ ! -x tools/schema-baseline.py ] || echo "next: run tools/schema-baseline.py and commit tests/fixtures/schema-baseline.json (the schema the next upgrade starts from)."
-echo "allowed_signers line (enter it once on a gateway's Fleet page, Release signers; the edge routers get it from there):"
+echo "allowed_signers line (enter it once on a gateway's Edge routers page, Setup, Release signers; the edge routers get it from there):"
 echo "$line"

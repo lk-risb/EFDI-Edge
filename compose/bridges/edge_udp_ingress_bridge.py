@@ -14,7 +14,7 @@ recognises, still unchanged, on a topic the gateway already consumes:
 
 cot / nvg  label a CoT <event> or an NVG <nvg> document as such in the envelope's protocol field (the datagram itself is not parsed)
 
-A new protocol is one more entry in DISPATCHERS. Where data comes from (one process, so the gateway gets one report):
+A new protocol is one more entry in DISPATCHERS (bridges/recognise.py). Where data comes from (one process, so the gateway gets one report):
 
   UDP_INGRESS_PORT   ports for sensors on the network, comma-separated ("none": no such port); UDP_INGRESS_BIND, UDP_INGRESS_ALLOW_SOURCE
   EDGE_LOCAL_PORTS   ports inside this machine, for a program that runs on it: udp:PORT listens on 127.0.0.1, aartos:PORT reads the
@@ -30,16 +30,15 @@ import http.client
 import ipaddress
 import json
 import os
-import re
 import selectors
 import socket
-import struct
 import sys
 import threading
 import time
 
 import zenoh
 
+from bridges.recognise import DISPATCHERS, _xml_labeller, dispatch_asterix, dispatch_json, split_asterix_datagram  # noqa: F401 - used here and by the tests
 from bridges.vendors.aaronia.aartos_bridge import poll_sample, stream_samples
 from namespace_prefix import topic_root
 from protocols.gateway import open_session
@@ -85,65 +84,6 @@ class EnrollGate:
                 pass
             self._open = self._enrolled and not os.path.exists(self.held)
         return self._open
-
-
-def split_asterix_datagram(datagram: bytes) -> list[tuple[int, bytes]]:
-    """Return ``(category, complete_frame)`` entries or reject the datagram."""
-    if not datagram:
-        raise ValueError("empty datagram")
-    frames = []
-    offset = 0
-    while offset < len(datagram):
-        if len(datagram) - offset < 3:
-            raise ValueError("trailing bytes shorter than an ASTERIX header")
-        category = datagram[offset]
-        length = struct.unpack_from(">H", datagram, offset + 1)[0]
-        if length < 3:
-            raise ValueError("invalid ASTERIX frame length {}".format(length))
-        end = offset + length
-        if end > len(datagram):
-            raise ValueError("ASTERIX frame length exceeds datagram")
-        frames.append((category, datagram[offset:end]))
-        offset = end
-    return frames
-
-
-def dispatch_asterix(datagram: bytes, categories) -> tuple[str, list[tuple[str, bytes]]]:
-    """(profile, [(topic suffix, frame)]) for an ASTERIX datagram; raises ValueError if it is not one."""
-    frames = split_asterix_datagram(datagram)
-    profile = ",".join("cat{}".format(category) for category, _frame in frames)
-    return profile, [("raw/asterix/cat{}".format(category), frame) for category, frame in frames
-                     if categories is None or category in categories]
-
-
-_XML_ROOT = re.compile(rb"^\s*(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)", re.S)
-
-
-def _xml_labeller(root_name: str):
-    """A dispatcher that only names the protocol (the envelope's protocol field) from the first XML element; the datagram is not parsed,
-    checked or routed anywhere else: the gateway does that, and the raw copy on raw/udp/ingress is what it reads."""
-    def dispatch(datagram: bytes, _categories) -> tuple[str, list[tuple[str, bytes]]]:
-        match = _XML_ROOT.match(datagram[:2048])
-        if not match or match.group(1).decode("ascii", "replace").lower() != root_name:
-            raise ValueError("not <{}>".format(root_name))
-        return "", []
-    return dispatch
-
-
-def dispatch_json(datagram: bytes, _categories) -> tuple[str, list[tuple[str, bytes]]]:
-    """Names a datagram that is one JSON object or array (an Aaronia RTSA export, for one) as json; only the label, nothing is routed on."""
-    text = datagram.strip()
-    if not text or text[:1] not in (b"{", b"["):
-        raise ValueError("not JSON")
-    try:
-        json.loads(text)
-    except ValueError as exc:
-        raise ValueError("not JSON") from exc
-    return "", []
-
-
-# name -> function(datagram, asterix categories) returning (profile, [(topic suffix, payload)]); more protocols go here.
-DISPATCHERS = {"asterix": dispatch_asterix, "cot": _xml_labeller("event"), "nvg": _xml_labeller("nvg"), "json": dispatch_json}
 
 
 # Where this machine's translator looks for what is only labelled here. On its own: all of these. In a stack with EDGE_TRANSLATE=1: CoT only, because
@@ -433,14 +373,26 @@ def read_aartos(relay: Relay, port: int, stop: threading.Event) -> None:
         stop.wait(10)
 
 
+def doors(args) -> list:
+    """(address to listen on, port, who may send). A port for the network also takes the programs of this machine that send to 127.0.0.1."""
+    allowed = parse_source_networks(args.allow_source)
+    found = []
+    for port in args.port:
+        if args.bind == "0.0.0.0":                   # 127.0.0.1 arrives on this one
+            found.append((args.bind, port, allowed + LOOPBACK if allowed else allowed))
+        else:
+            found.append((args.bind, port, allowed))
+            if not args.bind.startswith("127."):
+                found.append(("127.0.0.1", port, LOOPBACK))
+    return found + [("127.0.0.1", port, LOOPBACK) for kind, port in args.local_ports if kind == "udp"]
+
+
 def run(args, stop: threading.Event | None = None) -> None:
     stop = stop or threading.Event()
     root = topic_root()
     if not root:
         raise SystemExit("topic root is empty: set PARTNER_NAMESPACE (and the namespace prefix) first")
-    allowed_sources = parse_source_networks(args.allow_source)
-    # (address to listen on, port, who may send)
-    closed = [(args.bind, port, allowed_sources) for port in args.port] + [("127.0.0.1", port, LOOPBACK) for kind, port in args.local_ports if kind == "udp"]
+    closed = doors(args)
     while True:
         try:
             session = open_session()
@@ -475,7 +427,7 @@ def run(args, stop: threading.Event | None = None) -> None:
                     closed.remove(door)
                     print("UDP port {}:{} -> {}/raw/udp/ingress; allowed senders: {}".format(
                         bind, port, root, ",".join(map(str, sources)) or "any"), flush=True)
-                relay.report([key.fileobj.getsockname()[1] for key in ready.get_map().values()] + pulled)
+                relay.report(list(dict.fromkeys(key.fileobj.getsockname()[1] for key in ready.get_map().values())) + pulled)
             if not ready.get_map():                                # only AARTOS here: Windows refuses to wait for no port at all
                 stop.wait(min(STREAMS_REPORT_S, 1))
                 continue

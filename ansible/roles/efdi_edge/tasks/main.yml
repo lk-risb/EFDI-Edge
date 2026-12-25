@@ -1,5 +1,5 @@
 # An installed router is left as it is: no new code (updates are signed releases) and no installer. -e efdi_reinstall=true installs again.
-# A host with efdi_join_file (the join file of its T2, on this workstation) is installed by scripts/edge.py instead.
+# A host with efdi_t2 or efdi_join_file (a router behind a T2) is installed by scripts/edge.py instead.
 - name: Is EFDI-Edge already installed here?
   ansible.builtin.stat:
     path: "{{ efdi_repo_dir }}/compose/.env"

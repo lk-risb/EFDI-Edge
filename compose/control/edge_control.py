@@ -73,15 +73,15 @@ def signers_for(envelope) -> set[str]:
     return set(SIGNERS) | gateway_names(envelope)
 
 
-def gateway_names(envelope) -> set[str]:
-    """The gateway<N> names in the signer's certificate. Whether its CA may carry them is for verify()."""
+def gateway_names(envelope, pattern: str | None = None) -> set[str]:
+    """The gateway<N> names (or the form that the join file of a T2 gave) in the signer's certificate. Whether its CA may carry them is for verify()."""
     try:
         if isinstance(envelope, (bytes, bytearray)):
             envelope = json.loads(envelope)
         from cryptography import x509
         from cryptography.x509.oid import NameOID
         leaf = x509.load_pem_x509_certificates(envelope["chain"].encode())[0]
-        return {str(a.value) for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if GATEWAY_NAME.fullmatch(str(a.value).lower())}
+        return {str(a.value) for a in leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if re.fullmatch(pattern or GATEWAY_NAME.pattern, str(a.value).lower())}
     except Exception:  # noqa: BLE001 - an unreadable message is refused by verify() with its own reason
         return set()
 
@@ -97,7 +97,8 @@ def trusted(raw, root_pem: bytes | None) -> tuple:
     with open(path, encoding="utf-8") as handle:
         entry = next(e for e in json.load(handle)["signers"] if e.get("gateway"))      # an older version listed the T2 too
     with open(os.path.join(STATE, entry["ca"]), "rb") as handle:
-        return handle.read(), gateway_names(raw)
+        pattern = entry.get("pattern")      # none: written by an older version
+        return handle.read(), gateway_names(raw, pattern) if pattern else gateway_names(raw)
 
 
 def apply_gateways(gateways: list, path: str | None = None) -> dict:

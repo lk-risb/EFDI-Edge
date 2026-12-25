@@ -76,7 +76,8 @@ Router'is gali atmesti atšauktą sertifikatą. `compose/.env` nurodykite mirror
 EFDI_CRL_MIRRORS="http://pki.example.org http://192.0.2.80"
 ```
 
-- `scripts/install-crl-fetch.sh` įdiegia kas valandą veikiantį `efdi-crl-fetch.timer`. Jis rašo `<POD_STATE_DIR>/zenoh/tls/crl.pem`, patikrintą pagal `ca-root.pem` (`EFDI_CRL_ROOT`, `EFDI_CRL_CAS`).
+- `scripts/install-crl-fetch.sh` įdiegia kas valandą veikiantį `efdi-crl-fetch.timer`. Jis rašo `<POD_STATE_DIR>/zenoh/tls/crl.pem`, patikrintą pagal `ca-root.pem` (`EFDI_CRL_ROOT`). `EFDI_CRL_CAS` turi išvardyti jūsų CA CRL vardus, pavyzdžiui `root:My-Root-CA ca1`.
+  Router'is, įdiegtas su ankstesniu įmontuotu sąrašu, jį išlaiko: atnaujinimas įrašo jį į `compose/.env`.
 - Router'io config'e `revocation_list` atsiranda tik kol failas yra ir netuščias.
 - Tuščias `EFDI_CRL_MIRRORS` reiškia, kad netikrinama. Native router'is (pod'as) CRL netikrina.
 

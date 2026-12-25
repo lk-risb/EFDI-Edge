@@ -26,6 +26,19 @@
     EFDI_STEP_TOKEN: "{{ (vault_step_tokens | default({})).get(inventory_hostname, '') }}"
   no_log: true
 
+# Report only: the inventory (efdi_udp_ports, efdi_local_ports) names what is taken in.
+- name: What sends data to this machine now (20 s, changes nothing)
+  become: true
+  ansible.builtin.command:
+    argv: [python3, -I, "{{ efdi_repo_dir }}/scripts/data_ports.py", find, --listen, "20", --settings, "{{ efdi_repo_dir }}/compose/.env"]
+  register: efdi_heard
+  changed_when: false
+  failed_when: false
+
+- name: Found
+  ansible.builtin.debug:
+    msg: "{{ efdi_heard.stderr_lines | default([]) + efdi_heard.stdout_lines | default([]) }}"
+
 - name: Install EFDI-Edge (unattended)
   ansible.builtin.command:
     argv: ["{{ efdi_repo_dir }}/scripts/install.sh"]
@@ -40,10 +53,14 @@
     PARTNER_NAMESPACE: "{{ inventory_hostname }}"
     NAMESPACE_PREFIX: "{{ efdi_namespace_prefix }}"
     ZENOH_FABRIC_ENDPOINT: "{{ efdi_fabric_endpoint }}"
+    ZENOH_LISTEN_PORT: "{{ efdi_zenoh_port | default(7447) }}"
+    EDGE_MESH_NET: "{{ efdi_mesh_net | default('100.64.0.0/10') }}"
     UDP_INGRESS_PORT: "{{ efdi_udp_ports | default('50000') }}"
     EDGE_LOCAL_PORTS: "{{ efdi_local_ports | default('') }}"
     UDP_INGRESS_BIND: "{{ efdi_udp_bind }}"
     UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source }}"
+    UDP_INGRESS_MULTICAST_GROUP: "{{ efdi_udp_multicast_group | default('') }}"
+    UDP_INGRESS_MULTICAST_INTERFACE: "{{ efdi_udp_multicast_interface | default('') }}"
     EFDI_STEP_CA_URL: "{{ efdi_step_ca_url }}"      # so cert-renewer renews the certificate by itself
 
 - name: Tell update.sh where the gateway is (it fetches the Forgejo read credential from there; nothing secret is stored on the router)

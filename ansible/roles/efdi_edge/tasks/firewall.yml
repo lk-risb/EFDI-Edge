@@ -5,7 +5,7 @@
   ansible.builtin.command:
     argv: "{{ ['python3', '-I', efdi_repo_dir ~ '/scripts/firewall.py', 'tcp/22']
       + (['tcp/22@' ~ efdi_admin_networks] if efdi_admin_networks | default('') else [])
-      + (['tcp/7447@100.64.0.0/10'] if efdi_firewall_mesh else [])
+      + (['tcp/' ~ (efdi_zenoh_port | default(7447)) ~ '@' ~ (efdi_mesh_net | default('100.64.0.0/10'))] if efdi_firewall_mesh else [])
       + ((efdi_udp_ports | default('50000') | string).split(',') | map('trim') | reject('in', ['', 'none'])
          | map('regex_replace', '^(.*)$', 'udp/\\1@' ~ (efdi_udp_allow_source | default(''))) | list) }}"
   register: efdi_firewall

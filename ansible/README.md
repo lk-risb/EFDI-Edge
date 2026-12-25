@@ -34,12 +34,15 @@ cp inventory/group_vars/edges/vault.example.yml inventory/group_vars/edges/vault
 ## Notes
 
 - It upgrades the system, joins NetBird, installs Docker and EFDI-Edge, gets the certificate (the key stays on the router) and checks the result.
-- It sets the firewall of a new router: only SSH, the sensor ports from `efdi_udp_allow_source`, and 7447 from NetBird come in. SSH is open to private networks and NetBird; `efdi_admin_networks: 203.0.113.7/32` adds others. An installed router keeps what it has: run `scripts/firewall.py` there ([03](../docs/03-bootstrap-and-install.md)).
+- It sets the firewall of a new router: only SSH, the sensor ports from `efdi_udp_allow_source`, and, on a router connected to a gateway directly, 7447 from NetBird come in (`efdi_zenoh_port`, `efdi_mesh_net`). SSH is open to private networks and NetBird; `efdi_admin_networks: 203.0.113.7/32` adds others. An installed router keeps what it has: run `scripts/firewall.py` there ([03](../docs/03-bootstrap-and-install.md)).
 - Routers do not learn of each other from the inventory. The gateway joins the ones it approved into the mesh. Each has a certificate of its own.
 - Keep `group_vars` beside the inventory file.
+- Each run of an install prints what sends data to the router (20 s, report only). The inventory alone names what is taken in ([09](../docs/09-on-its-own.md)).
 - A second run changes no code on an installed router. `-e efdi_reinstall=true` runs the installer again. Use it too after an install that stopped half way.
 - `--check`: on an installed router it shows what a run would change. On a new machine it only shows that the machine is reachable.
 - A full system upgrade happens only with `-e edge_os_full_upgrade=true`.
-- Behind a T2: give the host `efdi_join_file: <path on your machine>` (the join file of the T2), `efdi_udp_bind` and `efdi_udp_allow_source`. No NetBird, Docker or step-ca token is used. Run the play soon after the T2's `add-edge.sh`: the token in the file expires.
+- Behind a T2: give the host `efdi_t2: <the T2's inventory name>`, `efdi_udp_bind` and `efdi_udp_allow_source`. The T2 is in the group `inters` of the same inventory. The run asks the T2 for the join file, takes it to the router and removes it: no file is carried by hand. No NetBird, Docker or step-ca token is used.
+- Without SSH to the T2, give `efdi_join_file: <path on your machine>` instead (the file of the T2's `add-edge.sh`; its token expires).
+- To remove an edge that the inventory added: delete its line, then run `edges.yml` of EFDI-Inter. A removal is final.
 - Your own inventory script can replace `inventory/hosts.yml`: `ansible-playbook -i <your script> playbooks/edge.yml --limit NAME-edge`.
 - A cloned machine keeps its old NetBird identity and fails the join check. Run `sudo netbird down`, remove `/etc/netbird/config.json`, run the play again.

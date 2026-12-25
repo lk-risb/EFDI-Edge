@@ -348,7 +348,7 @@ case "$EDGE_MODE" in
     2|standalone) EDGE_MODE=standalone ;;
     *) warn "EDGE_MODE '$EDGE_MODE': answer 1 or 2 (stack or standalone)."; exit 2 ;;
 esac
-[ "$EDGE_MODE" != t2 ] || warn "This router drops its data until the gateway's first command arrives through the T2: the T2 must pass commands on."
+[ "$EDGE_MODE" != t2 ] || warn "This router drops its data until the gateway's first command arrives through the T2: the T2 must pass commands on. A T2 without a gateway: choose 2 (standalone) and give its address, or use scripts/edge.py install --join."
 ok "Mode: $EDGE_MODE"
 section_done
 
@@ -410,7 +410,11 @@ while true; do
     ! _unattended || exit 2
 done
 BUNDLE_DIR="${POD_STATE_DIR}/certs"
-ZENOH_LOCAL_ENDPOINT="tcp/127.0.0.1:7448"
+# The router's ports: what is said now, else what was set before, else the usual ones.
+ZENOH_LISTEN_PORT="${ZENOH_LISTEN_PORT:-$(env_value ZENOH_LISTEN_PORT)}"; export ZENOH_LISTEN_PORT="${ZENOH_LISTEN_PORT:-7447}"
+ZENOH_LOCAL_TCP_PORT="${ZENOH_LOCAL_TCP_PORT:-$(env_value ZENOH_LOCAL_TCP_PORT)}"; export ZENOH_LOCAL_TCP_PORT="${ZENOH_LOCAL_TCP_PORT:-7448}"
+ZENOH_LOCAL_ENDPOINT="tcp/127.0.0.1:${ZENOH_LOCAL_TCP_PORT}"
+EDGE_MESH_NET="${EDGE_MESH_NET:-$(env_value EDGE_MESH_NET)}"
 section_done
 
 # ── Enrollment — this is what makes the central zenoh-gateway able to see
@@ -461,9 +465,26 @@ export NAMESPACE_PREFIX
 # Where the data comes from. scripts/data_ports.py checks every port (system ports, ports in use) and says why it refuses one.
 _had_ports="$(env_value UDP_INGRESS_PORT)"; _had_local="$(env_value EDGE_LOCAL_PORTS)"
 data_ports() { "$PYTHON" "$SCRIPT_DIR/scripts/data_ports.py" "$@"; }
+# What sends data here now (data_ports.py find --listen; Linux). Offered only after a yes; without a person nothing is looked for or taken.
+_heard=""
+if ! _unattended && [ -t 0 ] && [ "${EFDI_LISTEN_S:-20}" != 0 ]; then
+    _heard="$(data_ports find --listen "${EFDI_LISTEN_S:-20}" --settings "$ENV_FILE")" || _heard=""
+    if [ -n "$_heard" ]; then
+        printf '%s\n' "$_heard"
+        read -rp "  Offer these as the answers below? [y/N]: " _yes
+        [[ "$_yes" =~ ^[Yy] ]] || _heard=""
+    fi
+fi
+heard() { sed -n "s/^$1=//p" <<<"$_heard"; }
+_udp_default="$(heard UDP_INGRESS_PORT)"
+_udp_default="${_udp_default:-${_had_ports:-50000}}"
+UDP_INGRESS_MULTICAST_GROUP="${UDP_INGRESS_MULTICAST_GROUP:-$(heard UDP_INGRESS_MULTICAST_GROUP)}"
+UDP_INGRESS_MULTICAST_INTERFACE="${UDP_INGRESS_MULTICAST_INTERFACE:-$(heard UDP_INGRESS_MULTICAST_INTERFACE)}"
+UDP_INGRESS_MULTICAST_GROUP="${UDP_INGRESS_MULTICAST_GROUP:-$(env_value UDP_INGRESS_MULTICAST_GROUP)}"
+UDP_INGRESS_MULTICAST_INTERFACE="${UDP_INGRESS_MULTICAST_INTERFACE:-$(env_value UDP_INGRESS_MULTICAST_INTERFACE)}"
 while true; do
     while true; do
-        ask UDP_INGRESS_PORT "UDP port(s) the sensors on the network send to, comma-separated, 1024 or higher (none: no such sensors)" "${_had_ports:-50000}"
+        ask UDP_INGRESS_PORT "UDP port(s) the sensors on the network send to, comma-separated, 1024 or higher (none: no such sensors)" "$_udp_default"
         _checked="$(data_ports network "$UDP_INGRESS_PORT" --ours "$_had_ports,$_had_local")" && { UDP_INGRESS_PORT="$_checked"; break; }
         ! _unattended || exit 2
     done
@@ -471,7 +492,8 @@ while true; do
     if ! _unattended; then
         echo "  Data can also come from a program on this machine. Ports in use here now:"
         data_ports show
-        _offered_local="$(data_ports find --ours "$_had_local")"      # an AARTOS that runs here is offered
+        _offered_local="$(heard EDGE_LOCAL_PORTS)"
+        [ -n "$_offered_local" ] || _offered_local="$(data_ports find --ours "$_had_local")"      # an AARTOS that runs here is offered
     fi
     while true; do
         ask_opt EDGE_LOCAL_PORTS "Port(s) on this machine to take data from, comma-separated (none: no such program)" "$_offered_local"
@@ -488,6 +510,8 @@ done
 if [ "$UDP_INGRESS_PORT" != none ]; then
     _udp_bind_default="$(env_value UDP_INGRESS_BIND)"
     _udp_allow_default="$(env_value UDP_INGRESS_ALLOW_SOURCE)"
+    [ -z "$(heard UDP_INGRESS_BIND)" ] || _udp_bind_default="$(heard UDP_INGRESS_BIND)"
+    [ -z "$(heard UDP_INGRESS_ALLOW_SOURCE)" ] || _udp_allow_default="$(heard UDP_INGRESS_ALLOW_SOURCE)"
     ask UDP_INGRESS_BIND "This router's address on the sensor network" "${_udp_bind_default:-$([ "${EFDI_NETWORK_ISOLATED:-0}" = 1 ] && echo 0.0.0.0 || lan_bind)}"
     ask UDP_INGRESS_ALLOW_SOURCE "Sensor network allowed to send (CIDR; the router's LAN is offered)" "${_udp_allow_default:-$(lan_network)}"
     [[ "$UDP_INGRESS_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || err "Invalid listen address (an IPv4 address)."
@@ -599,8 +623,6 @@ fi
 ZENOH_CONNECT_ENDPOINTS="${ZENOH_FABRIC_ENDPOINT:+\"$ZENOH_FABRIC_ENDPOINT\"}"
 ZENOH_CONNECT_ENDPOINTS="[$ZENOH_CONNECT_ENDPOINTS]"
 ZENOH_PLUGINS_LOADING_ENABLED="true"
-export ZENOH_LISTEN_PORT="${ZENOH_LISTEN_PORT:-7447}"
-export ZENOH_LOCAL_TCP_PORT="${ZENOH_LOCAL_TCP_PORT:-7448}"
 export ZENOH_CONNECT_ENDPOINTS PARTNER_NAMESPACE INBOUND_NAMESPACE NAMESPACE_PREFIX DATA_TOPIC_ROOT
 export ZENOH_PLUGINS_LOADING_ENABLED
 STANDALONE_RULE=""
@@ -668,9 +690,9 @@ RETIRED_KEYS="EFDI_CONTROL_BIND|EFDI_CONTROL_PORT|EFDI_CONTROL_URL|EFDI_CONTROL_
 if [ -f "$ENV_FILE" ]; then
     MANAGED_KEYS="EDGE_MODE|EDGE_LOCAL_PORTS|POD_STATE_DIR|PARTNER_NAMESPACE|NAMESPACE_PREFIX|DATA_NAMESPACE_PREFIX|POD_ID"
     MANAGED_KEYS+="|BUNDLE_DIR|EFDI_CERT_DIR|GATEWAY_WEBUI_URL"
-    MANAGED_KEYS+="|ZENOH_LOCAL_ENDPOINT|ZENOH_LISTEN_PORT|ZENOH_LOCAL_TCP_PORT|ZENOH_LOG|ZENOH_FABRIC_ENDPOINT"
+    MANAGED_KEYS+="|ZENOH_LOCAL_ENDPOINT|ZENOH_LISTEN_PORT|ZENOH_LOCAL_TCP_PORT|ZENOH_LOG|ZENOH_FABRIC_ENDPOINT|EDGE_MESH_NET"
     MANAGED_KEYS+="|$RETIRED_KEYS"
-    MANAGED_KEYS+="|UDP_INGRESS_PORT|UDP_INGRESS_DISPATCH|UDP_INGRESS_BIND|UDP_INGRESS_ALLOW_SOURCE|EFDI_STEP_CA_URL|EFDI_STEP_RENEW_ROOT_PATH"
+    MANAGED_KEYS+="|UDP_INGRESS_PORT|UDP_INGRESS_DISPATCH|UDP_INGRESS_BIND|UDP_INGRESS_ALLOW_SOURCE|UDP_INGRESS_MULTICAST_GROUP|UDP_INGRESS_MULTICAST_INTERFACE|EFDI_STEP_CA_URL|EFDI_STEP_RENEW_ROOT_PATH"
     EXTRA_LINES=$(grep -Ev "^(#|[[:space:]]*$)" "$ENV_FILE" 2>/dev/null \
                   | grep -Ev "^(${MANAGED_KEYS})=" || true)
 fi
@@ -695,8 +717,9 @@ fi
     echo "# ── Zenoh ─────────────────────────────────────────────────────────────"
     echo "ZENOH_LOCAL_ENDPOINT=${ZENOH_LOCAL_ENDPOINT}"
     echo "ZENOH_FABRIC_ENDPOINT=${ZENOH_FABRIC_ENDPOINT}"
-    echo "ZENOH_LISTEN_PORT=7447"
-    echo "ZENOH_LOCAL_TCP_PORT=7448"
+    echo "ZENOH_LISTEN_PORT=${ZENOH_LISTEN_PORT}"
+    echo "ZENOH_LOCAL_TCP_PORT=${ZENOH_LOCAL_TCP_PORT}"
+    [ -z "$EDGE_MESH_NET" ] || echo "EDGE_MESH_NET=${EDGE_MESH_NET}"
     echo "ZENOH_LOG=info"
     echo ""
     echo "# ── Data ports (edge-udp-ingress): everything goes into Zenoh unchanged ─"
@@ -711,6 +734,10 @@ fi
     echo "UDP_INGRESS_BIND=${UDP_INGRESS_BIND:-}"
     echo "UDP_INGRESS_ALLOW_SOURCE=${UDP_INGRESS_ALLOW_SOURCE:-}"
     echo "UDP_INGRESS_DISPATCH=${UDP_INGRESS_DISPATCH}"
+    if [ -n "$UDP_INGRESS_MULTICAST_GROUP" ]; then
+        echo "UDP_INGRESS_MULTICAST_GROUP=${UDP_INGRESS_MULTICAST_GROUP}"
+        echo "UDP_INGRESS_MULTICAST_INTERFACE=${UDP_INGRESS_MULTICAST_INTERFACE:-0.0.0.0}"
+    fi
     echo "EDGE_LOCAL_PORTS=${EDGE_LOCAL_PORTS}"
     echo ""
     if [ -n "$EXTRA_LINES" ]; then
@@ -721,6 +748,13 @@ fi
 } > "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 ok "compose/.env written (mode 600)"
+# A machine with the EFDI firewall (bootstrap.sh, Ansible) drops what is not named there: the ports chosen above are added, no rule is taken away.
+if [ -f /etc/efdi/firewall.nft ] && [ "$UDP_INGRESS_PORT" != none ]; then
+    _open=()
+    IFS=, read -ra _ports <<<"$UDP_INGRESS_PORT"
+    for _port in "${_ports[@]}"; do _open+=("udp/${_port}@${UDP_INGRESS_ALLOW_SOURCE}"); done
+    sudo "$PYTHON" -I "$SCRIPT_DIR/scripts/firewall.py" --add "${_open[@]}" || warn "The firewall does not let these ports in yet: see the message above."
+fi
 section_done
 
 # ── Python venv ────────────────────────────────────────────────────────────────
@@ -743,6 +777,7 @@ zenoh_up || {
     err "Zenoh router startup failed — see logs above."
 }
 
+"$SCRIPT_DIR/scripts/stop.sh" edge-udp-ingress >/dev/null      # one that runs still holds the ports of before
 EFDI_NONINTERACTIVE=1 "$SCRIPT_DIR/scripts/start.sh" --restore
 ok "Router and control-plane processes started"
 

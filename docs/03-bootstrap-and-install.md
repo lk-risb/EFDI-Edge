@@ -76,7 +76,8 @@ The router can refuse a revoked certificate. Set the mirrors in `compose/.env`, 
 EFDI_CRL_MIRRORS="http://pki.example.org http://192.0.2.80"
 ```
 
-- `scripts/install-crl-fetch.sh` installs the hourly `efdi-crl-fetch.timer`. It writes `<POD_STATE_DIR>/zenoh/tls/crl.pem`, checked against `ca-root.pem` (`EFDI_CRL_ROOT`, `EFDI_CRL_CAS`).
+- `scripts/install-crl-fetch.sh` installs the hourly `efdi-crl-fetch.timer`. It writes `<POD_STATE_DIR>/zenoh/tls/crl.pem`, checked against `ca-root.pem` (`EFDI_CRL_ROOT`). `EFDI_CRL_CAS` must name the CRLs of your CAs, for example `root:My-Root-CA ca1`.
+  A router installed with the earlier built-in list keeps it: the update writes it into `compose/.env`.
 - The router config gets `revocation_list` only while that file exists and is not empty.
 - Empty `EFDI_CRL_MIRRORS` means no check. A native router (pod) has no CRL check.
 

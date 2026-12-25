@@ -27,6 +27,10 @@ MIN_DOCKER_FREE_MB="${EFDI_SETUP_MIN_FREE_MB:-2048}"
 SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "")"
 REPO=""
 [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/../docker/pod/Dockerfile" ] && REPO="$(cd "$SELF_DIR/.." && pwd)"
+# Where to clone from, in the messages: EFDI_REPO_URL, else where this checkout came from (without a login in the address).
+REPO_URL="${EFDI_REPO_URL:-}"
+if [ -z "$REPO_URL" ] && [ -n "$REPO" ]; then REPO_URL="$(git -C "$REPO" remote get-url origin 2>/dev/null | sed 's#//[^/@]*@#//#')" || REPO_URL=""; fi
+REPO_URL="${REPO_URL:-https://github.com/lk-risb/EFDI-Edge.git}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'edge-setup: %s\n' "$*" >&2; exit 1; }
@@ -113,7 +117,7 @@ run_vpn_bridge() {   # the VPN-to-VPN role: the bridge script does the rest (it 
 }
 
 handover() {   # hand over to the full installer, which needs bash
-    [ -n "$REPO" ] || die "scripts/install.sh is not next to this script: clone the repository first (git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git) and run scripts/edge-setup.sh from it"
+    [ -n "$REPO" ] || die "scripts/install.sh is not next to this script: clone the repository first (git clone --recurse-submodules $REPO_URL) and run scripts/edge-setup.sh from it"
     command -v bash >/dev/null 2>&1 || die "bash is required by the Edge scripts: install it with your package manager ($pm), then run again"
     say "Handing over to scripts/install.sh"
     if [ "$DRY" = 1 ]; then say "[dry run] bash $REPO/scripts/install.sh"; exit 0; fi
@@ -219,4 +223,4 @@ say "Building $tag on this machine (a few minutes; --network host because the de
 docker build --network host -t "$tag" "$ctx"
 sh "$ctx/pod-run.sh" "$tag"
 say ""
-say "Next, inside the pod: docker exec -it efdi-edge bash   then: git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git && cd EFDI-Edge && scripts/edge-setup.sh"
+say "Next, inside the pod: docker exec -it efdi-edge bash   then: git clone --recurse-submodules $REPO_URL EFDI-Edge && cd EFDI-Edge && scripts/edge-setup.sh"

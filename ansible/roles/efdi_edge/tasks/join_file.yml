@@ -1,0 +1,53 @@
+# A router with efdi_t2 (its T2, by inventory name): the T2 writes the join file, and it goes from there to the router through this run only. The router's key
+# is made on the router. Asked only while the router has no certificate: each `add` makes a new one-time token.
+# edge.py takes the token out of the file once it has the certificate: then the file on the router stays as it is.
+- name: Has the router its certificate already?
+  ansible.builtin.stat:
+    path: "{{ efdi_state_dir }}/certs/efdi/{{ inventory_hostname }}-cert.pem"
+  register: efdi_join_cert
+
+- name: State directory (private)
+  ansible.builtin.file:
+    path: "{{ efdi_state_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: A join file from the T2 of this router
+  when: not efdi_join_cert.stat.exists and efdi_join_file | length == 0
+  delegate_to: "{{ efdi_t2 }}"
+  throttle: 1                     # a new edge restarts the T2's router
+  vars:
+    t2_dir: "{{ hostvars[efdi_t2].inter_dir | default('/inter') }}"
+  block:
+    - name: A private folder for it
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: efdi-join.
+      register: efdi_join_folder
+
+    - name: The T2 admits this router
+      ansible.builtin.command:
+        argv: ["{{ t2_dir }}/compose/venv/bin/python", "{{ t2_dir }}/scripts/t2.py", add, --inventory, "{{ inventory_hostname }}"]
+        chdir: "{{ efdi_join_folder.path }}"
+      changed_when: true
+
+    - name: Read the join file (it holds a one-time token)
+      ansible.builtin.slurp:
+        src: "{{ efdi_join_folder.path }}/{{ inventory_hostname }}.join.json"
+      register: efdi_join_made
+      no_log: true
+  always:
+    - name: The join file does not stay on the T2
+      ansible.builtin.file:
+        path: "{{ efdi_join_folder.path }}"
+        state: absent
+      when: efdi_join_folder.path is defined
+
+- name: The join file of the T2 (it holds a one-time token)
+  ansible.builtin.copy:
+    src: "{{ efdi_join_file or omit }}"
+    content: "{{ omit if efdi_join_file else efdi_join_made.content | b64decode }}"
+    dest: "{{ efdi_state_dir }}/join.json"
+    mode: "0600"
+  no_log: true
+  when: not efdi_join_cert.stat.exists

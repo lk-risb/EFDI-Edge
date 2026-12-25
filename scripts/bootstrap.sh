@@ -97,7 +97,8 @@ echo "[1/5] Firewall"
 export DEBIAN_FRONTEND=noninteractive
 { command -v nft && command -v python3; } >/dev/null || { apt-get update -qq && apt-get install -y -qq nftables python3 >/dev/null; } || die "cannot install nftables"
 read -ra OPEN <<<"$ALLOW"
-OPEN+=(tcp/7447@100.64.0.0/10)      # the other edges of the mesh, over NetBird
+# the other edges of the mesh, over NetBird (only a router that works with a gateway directly takes their connections)
+[[ "${EDGE_MODE:-gateway}" != gateway ]] || OPEN+=("tcp/${ZENOH_LISTEN_PORT:-7447}@${EDGE_MESH_NET:-100.64.0.0/10}")
 [[ -z "${EFDI_BOOTSTRAP_ADMIN_CIDR:-}" ]] || OPEN+=("tcp/22@$EFDI_BOOTSTRAP_ADMIN_CIDR")      # optional: SSH from one public admin range (e.g. 203.0.113.7/32)
 python3 -I "$HERE/firewall.py" "${OPEN[@]}" || die "the firewall is not set"
 echo "  nothing comes in but: ${OPEN[*]}"

@@ -29,6 +29,8 @@ python scripts/edge.py install
 
 Behind a T2, use the join file that the T2 gives you: `python scripts/edge.py install --join <file>`. It asks only for the data ports.
 
+When the T2 has no gateway, the join file says so. The router is then installed as standalone: it translates its data itself and sends it to the T2 at once, without approval, and nobody commands it. When that T2 later connects to a gateway, it holds the router's data back until you join the router again with a new join file. After that it waits for approval.
+
 On a Mac with an Intel processor this does not work: two of the packages have no ready build for it.
 
 It installs the packages into `compose/venv`, asks the questions below, and prints two commands: one to try the router now, one for an administrator that starts it with the machine.
@@ -74,6 +76,20 @@ For a port on this machine a number is enough. The installer looks at it:
 - Another program holds it: the installer refuses it and says why. Its format needs a decoder first.
 
 To name a program that does not run yet, write `aartos:54664`.
+
+### The shared port: 50000
+
+Point every sensor and program that lets you choose the target at UDP port 50000: from the sensor network to the router's address, from a program on this machine to `127.0.0.1:50000`. The router names the format by its content. A format it does not know is kept unchanged on `raw/udp/ingress` as `unknown` and counted per sender. There is no TCP intake; only the AARTOS reader above uses TCP.
+
+### A sender whose port you cannot change
+
+On Linux the router can listen for 20 seconds (it asks for `sudo`) and show which other UDP ports receive data, from where, in which format and how fast. It sees packets that the firewall drops and ports that no program holds. Windows and macOS cannot do this: name the port yourself.
+
+- At installation: the installer lists what it found and asks before it offers it. Port 50000 stays.
+- On an installed router: `python3 scripts/data_ports.py change` shows, asks `y/N`, writes `compose/.env`, opens the firewall and restarts the data relay.
+- With Ansible: the play only prints what it found. Name the ports in the inventory (`efdi_udp_ports`, `efdi_local_ports`, `efdi_udp_multicast_group` with `efdi_udp_bind: 0.0.0.0`), then run it with `-e efdi_reinstall=true`.
+
+Offered: ASTERIX, CoT, NVG and JSON with a position. NFFI, FFI, CAP, SAPIENT, STANAG 4609 and TAK JSON are named when the router's Python packages are installed, but not offered: add such a port yourself if your gateway reads it. Not found: system ports below 1024, mDNS, SSDP, NetBird and the router's own ports; multicast that a switch does not forward; multicast sent by a program on this machine. Multicast or broadcast data sets `UDP_INGRESS_BIND=0.0.0.0` (the allowed senders still apply). The router joins one multicast group.
 
 ## What is translated here
 

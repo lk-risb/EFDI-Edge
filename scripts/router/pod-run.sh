@@ -48,4 +48,6 @@ fi
 docker run -d --name "$NAME" $NETWORK_ARGS --restart unless-stopped -v "$VOLUME:/home/efdi" "$IMAGE" >/dev/null
 [ "$ISOLATED" = 1 ] && echo "isolated: now run  sh isolate-pod.sh --gateway-ip <gateway NetBird address> [--quic] [--ca IP] [--dns IP] --execute  as root"
 echo "pod $NAME is running ($(docker exec "$NAME" uname -m))"
-echo "next: docker exec -it $NAME bash   then: git clone https://github.com/lk-risb/EFDI-Edge.git && cd EFDI-Edge && scripts/install.sh"
+# Where to clone from: EFDI_REPO_URL, else where this checkout came from (without a login in the address).
+url="${EFDI_REPO_URL:-$(git -C "$(dirname "$0")" remote get-url origin 2>/dev/null | sed 's#//[^/@]*@#//#')}"
+echo "next: docker exec -it $NAME bash   then: git clone ${url:-https://github.com/lk-risb/EFDI-Edge.git} EFDI-Edge && cd EFDI-Edge && scripts/install.sh"

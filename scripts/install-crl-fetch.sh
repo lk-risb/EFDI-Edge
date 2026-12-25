@@ -10,7 +10,7 @@
 # Same file in EFDI-Gateway and EFDI-Edge (tools/shared-files.txt).
 #
 # Settings (compose/.env): EFDI_CRL_MIRRORS (space separated, e.g. "http://pki4.example.org http://192.0.2.80"; empty = not installed),
-# EFDI_CRL_CAS (default "root:EFDI-Root-CA ca2 ca3 ca4"), EFDI_CRL_ROOT (default ${POD_STATE_DIR}/zenoh/tls/swarm/efdi-ca-root.pem
+# EFDI_CRL_CAS (needed with mirrors: the site's CAs, the root written root:<name>, for example "root:My-Root-CA ca1 ca2"), EFDI_CRL_ROOT (default ${POD_STATE_DIR}/zenoh/tls/swarm/efdi-ca-root.pem
 # when it exists, as on the gateway, else ${POD_STATE_DIR}/zenoh/tls/ca-root.pem, the edge's EFDI root).
 #
 # Usage: scripts/install-crl-fetch.sh            install (or refresh), run the first fetch, enable the hourly timer
@@ -27,7 +27,9 @@ saved_state="${POD_STATE_DIR:-}" saved_mirrors="${EFDI_CRL_MIRRORS:-}" saved_cas
 efdi_load_env "$ENV_FILE"
 POD_STATE_DIR="${saved_state:-${POD_STATE_DIR:-$ROOT/compose/state}}"
 MIRRORS="${saved_mirrors:-${EFDI_CRL_MIRRORS:-}}"
-CAS="${saved_cas:-${EFDI_CRL_CAS:-root:EFDI-Root-CA ca2 ca3 ca4}}"
+CAS="${saved_cas:-${EFDI_CRL_CAS:-}}"
+# A repository that serves one site keeps that site's list in compose/crl-cas.default.
+[[ -n "$CAS" || ! -f "$ROOT/compose/crl-cas.default" ]] || CAS="$(<"$ROOT/compose/crl-cas.default")"
 DEFAULT_ROOT="$POD_STATE_DIR/zenoh/tls/swarm/efdi-ca-root.pem"
 [[ -f "$DEFAULT_ROOT" ]] || DEFAULT_ROOT="$POD_STATE_DIR/zenoh/tls/ca-root.pem"
 CA_ROOT="${saved_root:-${EFDI_CRL_ROOT:-$DEFAULT_ROOT}}"
@@ -38,6 +40,17 @@ FETCH="$ROOT/scripts/pki/efdi-crl-fetch"
 if [[ -z "$MIRRORS" ]]; then
     echo "install-crl-fetch.sh: EFDI_CRL_MIRRORS is not set in compose/.env; the router checks no CRL (nothing installed)"
     exit 0
+fi
+if [[ -z "$CAS" ]]; then
+    # Until this list became a setting it was fixed here. A router whose installed check uses that list keeps it, written down, so the check goes on.
+    before="root:EFDI-Root-CA ca2 ca3 ca4"
+    grep -qsF "'$before'" "$UNIT_DIR/efdi-crl-fetch.service" \
+        || { echo "install-crl-fetch.sh: set EFDI_CRL_CAS in compose/.env (the names of the CAs whose lists the mirrors hold, the root as root:<name>); nothing installed" >&2; exit 2; }
+    CAS="$before"
+    if [[ "${1:-}" != "--print" ]]; then
+        printf '\nEFDI_CRL_CAS=%s\n' "$CAS" >>"$ENV_FILE"
+        echo "install-crl-fetch.sh: EFDI_CRL_CAS=$CAS written to compose/.env"
+    fi
 fi
 case "$OUT$CA_ROOT$FETCH" in
     *[[:space:]]*) echo "install-crl-fetch.sh: a path contains a space; not installed" >&2; exit 2 ;;

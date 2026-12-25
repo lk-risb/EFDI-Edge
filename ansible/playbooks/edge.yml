@@ -1,5 +1,5 @@
-# Install edge routers on Linux: system, NetBird, Docker, certificate, EFDI-Edge; a host with efdi_join_file joins its T2 instead. An installed router is
-# left as it is. Windows and macOS: scripts/edge.py by hand.
+# Install edge routers on Linux: system, NetBird, Docker, certificate, EFDI-Edge; a host with efdi_t2 (or efdi_join_file) joins its T2 instead. An installed
+# router is left as it is. Windows and macOS: scripts/edge.py by hand.
 #   ansible-playbook playbooks/edge.yml --ask-vault-pass            all routers, efdi_batch at a time
 #   ansible-playbook playbooks/edge.yml --limit SITE-A-01-edge   one router
 #   ansible-playbook playbooks/edge.yml --check --diff               what it would change
@@ -9,6 +9,11 @@
   any_errors_fatal: false
   max_fail_percentage: 20          # a batch that fails more than this stops the rollout
   pre_tasks:
+    - name: A router with a T2 in the inventory joins it, and the join file comes from the T2 itself
+      ansible.builtin.set_fact:
+        efdi_join_file: ""
+      when: [efdi_t2 is defined, efdi_join_file is not defined]
+
     - name: Is a router installed here?
       ansible.builtin.stat:
         path: "{{ efdi_repo_dir }}/compose/.env"

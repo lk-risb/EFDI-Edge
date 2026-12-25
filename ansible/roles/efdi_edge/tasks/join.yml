@@ -8,25 +8,21 @@
   vars:
     efdi_firewall_mesh: false
 
-- name: State directory (private)
-  ansible.builtin.file:
-    path: "{{ efdi_state_dir }}"
-    state: directory
-    mode: "0700"
+- name: The join file of the T2
+  ansible.builtin.include_tasks: join_file.yml
 
-# edge.py takes the token out of the file once it has the certificate: then the file on the router stays as it is.
-- name: Has the router its certificate already?
-  ansible.builtin.stat:
-    path: "{{ efdi_state_dir }}/certs/efdi/{{ inventory_hostname }}-cert.pem"
-  register: efdi_join_cert
+# Report only: the inventory (efdi_udp_ports, efdi_local_ports) names what is taken in.
+- name: What sends data to this machine now (20 s, changes nothing)
+  become: true
+  ansible.builtin.command:
+    argv: [python3, -I, "{{ efdi_repo_dir }}/scripts/data_ports.py", find, --listen, "20", --settings, "{{ efdi_repo_dir }}/compose/.env"]
+  register: efdi_heard
+  changed_when: false
+  failed_when: false
 
-- name: The join file of the T2 (it holds a one-time token)
-  ansible.builtin.copy:
-    src: "{{ efdi_join_file }}"
-    dest: "{{ efdi_state_dir }}/join.json"
-    mode: "0600"
-  no_log: true
-  when: not efdi_join_cert.stat.exists
+- name: Found
+  ansible.builtin.debug:
+    msg: "{{ efdi_heard.stderr_lines | default([]) + efdi_heard.stdout_lines | default([]) }}"
 
 - name: Install with the join file
   ansible.builtin.command:
@@ -40,6 +36,8 @@
     EDGE_LOCAL_PORTS: "{{ efdi_local_ports | default('') }}"
     UDP_INGRESS_BIND: "{{ efdi_udp_bind | default('') }}"
     UDP_INGRESS_ALLOW_SOURCE: "{{ efdi_udp_allow_source | default('') }}"
+    UDP_INGRESS_MULTICAST_GROUP: "{{ efdi_udp_multicast_group | default('') }}"
+    UDP_INGRESS_MULTICAST_INTERFACE: "{{ efdi_udp_multicast_interface | default('') }}"
 
 - name: Start with the machine (the unit edge.py wrote)
   become: true

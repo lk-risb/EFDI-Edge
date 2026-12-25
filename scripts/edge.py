@@ -124,6 +124,18 @@ def aartos_here(before: str) -> str:
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "data_ports.py"), "find", "--ours", before], stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
+def heard_here() -> dict[str, str]:
+    """What sends data here now (Linux), offered after a yes; without a person nothing is looked for or taken."""
+    if UNATTENDED or not sys.stdin.isatty() or sys.platform != "linux" or os.environ.get("EFDI_LISTEN_S") == "0":
+        return {}
+    done = subprocess.run([sys.executable, str(ROOT / "scripts" / "data_ports.py"), "find", "--listen", os.environ.get("EFDI_LISTEN_S", "20"), "--settings",
+                           str(SETTINGS)], stdout=subprocess.PIPE, text=True)
+    found = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+    if found:
+        print(done.stdout.rstrip())
+    return found if found and input("  Offer these as the answers below? [y/N]: ").strip().lower() in ("y", "yes") else {}
+
+
 def own_address() -> str:
     """The address of this machine on its network; nothing is sent for it."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -191,11 +203,17 @@ def read_join(path: Path) -> dict:
                 and re.fullmatch(rf"https://{address}", join["ca_url"]) and re.fullmatch(r"[0-9a-fA-F:]{64,95}", join["ca_fingerprint"])
                 and isinstance(join["allowed_signers"], str) and isinstance(join.get("token", ""), str)):
             stop(damaged)
+        # Only a plain `false` says that there is no gateway: a damaged or old file never turns the approval gate off.
+        alone = join.get("gateway", True) is False
         t2 = [s for s in join["signers"] if set(s) == {"ca", "names"}]
         gateway = [s for s in join["signers"] if set(s) == {"ca", "pattern"}]
-        if len(join["signers"]) != 2 or len(t2) != 1 or len(gateway) != 1 or t2[0]["names"] != [inter[1]] or gateway[0]["pattern"] != "gateway[0-9]+":
-            stop(foreign + "it does not name exactly its own T2 and the gateways.")
-        mine, theirs = der_of(t2[0]["ca"]), der_of(gateway[0]["ca"])
+        if len(join["signers"]) != (1 if alone else 2) or len(t2) != 1 or t2[0]["names"] != [inter[1]] or (not alone and len(gateway) != 1):
+            stop(foreign + "it does not name exactly its own T2" + ("." if alone else " and the gateways."))
+        # <prefix>[0-9]+ only, as the T2 checks it: a freer pattern could name an edge or a T2, and those never command.
+        names = None if alone else gateway[0]["pattern"]
+        if names is not None and (not re.fullmatch(r"[a-z][a-z0-9-]*\[0-9\]\+", names) or re.fullmatch(r"inter[0-9]*\[0-9\]\+", names)):
+            stop(foreign + "the names it gives for the gateways are not acceptable.")
+        mine, theirs = der_of(t2[0]["ca"]), None if alone else der_of(gateway[0]["ca"])
     except (KeyError, TypeError, ValueError, AttributeError):
         stop(damaged)
     if mine == theirs or hashlib.sha256(mine).hexdigest() != join["ca_fingerprint"].lower().replace(":", ""):
@@ -210,7 +228,7 @@ def read_join(path: Path) -> dict:
         stop(foreign + "its one-time token is for another name.")
     if expires < time.time():
         stop(f"{path} is too old: its one-time token has expired, ask the T2 for a new one.")
-    return {**join, "file": path, "t2_ca": t2[0]["ca"], "gateway_ca": gateway[0]["ca"]}
+    return {**join, "file": path, "t2_ca": t2[0]["ca"], "gateway_ca": None if alone else gateway[0]["ca"], "gateway_names": names}
 
 
 def join_certificate(join: dict, folder: Path) -> None:
@@ -230,10 +248,24 @@ def join_certificate(join: dict, folder: Path) -> None:
 
 
 def keep_signers(join: dict, state: Path) -> None:
-    """Who may command this router, and who may sign a release."""
-    for file, text in (("command-ca-gateway.pem", join["gateway_ca"]), ("allowed_signers", join["allowed_signers"])):
-        (state / file).write_text(text, encoding="utf-8", newline="\n")
-    edge_release.put_file(str(state / TRUST_FILE), json.dumps({"signers": [{"ca": "command-ca-gateway.pem", "gateway": True}]}))
+    """Who may command this router, and who may sign a release. Behind a T2 without a gateway nobody commands: the file then names nobody, and still
+    marks that the certificate authority in the certificate folder is a T2's."""
+    if join["allowed_signers"]:
+        (state / "allowed_signers").write_text(join["allowed_signers"], encoding="utf-8", newline="\n")
+    signers = []
+    if join["gateway_ca"]:
+        (state / "command-ca-gateway.pem").write_text(join["gateway_ca"], encoding="utf-8", newline="\n")
+        signers = [{"ca": "command-ca-gateway.pem", "gateway": True, "pattern": join["gateway_names"]}]
+    else:
+        (state / "command-ca-gateway.pem").unlink(missing_ok=True)
+    edge_release.put_file(str(state / TRUST_FILE), json.dumps({"signers": signers}))
+
+
+def names_a_gateway(state: Path) -> bool:
+    try:
+        return any(s.get("gateway") for s in json.loads((state / TRUST_FILE).read_text())["signers"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def add_rules(router: str, rules: list[dict], subject: str, ids: list[str] | None = None) -> str:
@@ -274,13 +306,13 @@ def configure(join: dict | None = None) -> None:
     folder = Path(os.environ.get("EFDI_CERT_DIR") or had("EFDI_CERT_DIR", str(state / "certs" / "efdi"))).resolve()
     state.mkdir(parents=True, exist_ok=True)
     if join:
-        mode, name, prefix = "t2", join["name"], join["root"].rsplit("/", 1)[0]
+        mode, name, prefix = "t2" if join["gateway_ca"] else "standalone", join["name"], join["root"].rsplit("/", 1)[0]
         join_certificate(join, folder)
     else:
         mode = ask_mode(had("EDGE_MODE", "standalone"))
         if mode == "gateway" and (state / TRUST_FILE).exists():
             stop(f"This router joined a T2 and trusts its CA: to connect it to a gateway directly, remove {state / TRUST_FILE} and {folder} first.")
-        if mode == "t2" and not (state / TRUST_FILE).exists():
+        if mode == "t2" and not names_a_gateway(state):
             stop("Through a T2 the router needs its join file: run `python scripts/edge.py install --join <join file of the T2>`.")
         name = ask("PARTNER_NAMESPACE", "Name of this router (small letters, ends in -edge)", had("PARTNER_NAMESPACE"))
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name):
@@ -289,18 +321,19 @@ def configure(join: dict | None = None) -> None:
         if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", prefix):
             stop("The first part of the topics may hold only letters, digits, . _ - and /")
     ours = had("UDP_INGRESS_PORT") + "," + had("EDGE_LOCAL_PORTS")
+    heard = heard_here()
     network = ask_ports("network", "UDP_INGRESS_PORT", "UDP port(s) the sensors on the network send to, comma-separated, 1024 or higher (none: no such sensors)",
-                        had("UDP_INGRESS_PORT", "50000"), ours)
+                        heard.get("UDP_INGRESS_PORT") or had("UDP_INGRESS_PORT", "50000"), ours)
     if not UNATTENDED:
         print("  Data can also come from a program on this machine. An AARTOS that runs here is offered.")
-    inside = ask_ports("local", "EDGE_LOCAL_PORTS", "Port(s) on this machine to take data from, comma-separated (none: no such program)", aartos_here(had("EDGE_LOCAL_PORTS")),
+    inside = ask_ports("local", "EDGE_LOCAL_PORTS", "Port(s) on this machine to take data from, comma-separated (none: no such program)", heard.get("EDGE_LOCAL_PORTS") or aartos_here(had("EDGE_LOCAL_PORTS")),
                        had("EDGE_LOCAL_PORTS"), network, needed=False)
     if network == "none" and not inside:
         stop("There is no port to take data from: give at least one.")
     bind = allow = ""
     if network != "none":
-        bind = ask("UDP_INGRESS_BIND", "This machine's address on the sensor network", had("UDP_INGRESS_BIND", own_address()))
-        allow = ask("UDP_INGRESS_ALLOW_SOURCE", "Sensor network allowed to send (for example 10.0.0.0/29)", had("UDP_INGRESS_ALLOW_SOURCE"))
+        bind = ask("UDP_INGRESS_BIND", "This machine's address on the sensor network", heard.get("UDP_INGRESS_BIND") or had("UDP_INGRESS_BIND", own_address()))
+        allow = ask("UDP_INGRESS_ALLOW_SOURCE", "Sensor network allowed to send (for example 10.0.0.0/29)", heard.get("UDP_INGRESS_ALLOW_SOURCE") or had("UDP_INGRESS_ALLOW_SOURCE"))
     onward = " ".join(join["endpoints"]) if join else ask("ZENOH_FABRIC_ENDPOINT", {"gateway": "Zenoh address of the gateway (for example tls/gateway1.example.org:7447)", "t2": "Zenoh address of the T2 (for example tls/t2.example.org:7447)",
                  "standalone": "Another Zenoh router to send the data to (for example tls/router.example.org:7447; empty: keep it here)"}[mode], had("ZENOH_FABRIC_ENDPOINT"), needed=mode != "standalone")
     ca = join["ca_url"] if join else ""
@@ -316,8 +349,10 @@ def configure(join: dict | None = None) -> None:
     chosen = {"EDGE_MODE": mode, "PARTNER_NAMESPACE": name, "NAMESPACE_PREFIX": prefix, "DATA_NAMESPACE_PREFIX": prefix, "POD_STATE_DIR": str(state),
               "EFDI_CERT_DIR": str(folder), "ZENOH_FABRIC_ENDPOINT": onward, "ZENOH_LOCAL_TCP_PORT": port, "ZENOH_LOCAL_ENDPOINT": f"tcp/127.0.0.1:{port}",
               "EFDI_STEP_CA_URL": ca, "UDP_INGRESS_PORT": network, "UDP_INGRESS_BIND": bind, "UDP_INGRESS_ALLOW_SOURCE": allow, "EDGE_LOCAL_PORTS": inside,
-              "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_INSTALLED_BY": "edge.py"}
-    if f"{had('NAMESPACE_PREFIX')}/{had('PARTNER_NAMESPACE')}" != root:
+              "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_INSTALLED_BY": "edge.py",
+              **{key: value for key in ("UDP_INGRESS_MULTICAST_GROUP", "UDP_INGRESS_MULTICAST_INTERFACE")
+                 if (value := os.environ.get(key) or heard.get(key) or old.get(key))}}
+    if f"{had('NAMESPACE_PREFIX')}/{had('PARTNER_NAMESPACE')}" != root or (mode != "standalone" and had("EDGE_MODE") == "standalone"):
         (state / "edge-control.counter").unlink(missing_ok=True)      # the approval of the gateway was for the name before
     cert, key, authority = ((folder / file).as_posix() for file in (f"{name}-cert.pem", f"{name}-key.pem", "efdi-ca-root.pem"))
     values = {"ZENOH_CONNECT_ENDPOINTS": json.dumps(onward.split()), "ZENOH_LOCAL_TCP_PORT": port, "DATA_TOPIC_ROOT": root, "INBOUND_NAMESPACE": root,
@@ -340,6 +375,8 @@ def configure(join: dict | None = None) -> None:
     if mode != "standalone":
         print("It sends no sensor data until the gateway approves this router (its Fleet page).")
         print("Signed commands of the gateway are done here: status, logs, config, restart, update.")
+    elif join:
+        print("Its T2 has no gateway: the data goes to the T2 at once, and nobody commands this router.")
     if network != "none" and sys.platform == "win32":
         print("Windows blocks the sensors until an administrator allows them:\n"
               f'  netsh advfirewall firewall add rule name="EFDI-Edge" dir=in action=allow protocol=UDP localport={network} remoteip={allow}')
@@ -439,9 +476,12 @@ def wanted(found: dict[str, str], state: Path) -> dict[str, list[str]]:
     if translate:
         parts["translate"] = [str(PROGRAM / "main.py"), *translate]
     mode = found.get("EDGE_MODE")
-    if found.get("ZENOH_FABRIC_ENDPOINT") and (mode == "gateway" or (mode == "t2" and (state / TRUST_FILE).exists())):
-        parts["commands"] = [str(COMPOSE / "control" / "edge_control.py")]
-        parts["presence"] = [str(COMPOSE / "control" / "presence.py")]
+    if found.get("ZENOH_FABRIC_ENDPOINT"):
+        managed = mode == "gateway" or (mode == "t2" and (state / TRUST_FILE).exists())
+        if managed:
+            parts["commands"] = [str(COMPOSE / "control" / "edge_control.py")]
+        if managed or (mode == "standalone" and (state / TRUST_FILE).exists()):      # joined to a T2: it sees from it that this one is there
+            parts["presence"] = [str(COMPOSE / "control" / "presence.py")]
     return parts
 
 

@@ -85,7 +85,7 @@ wait $a $b; kill $far
 
 def test_bootstrap_uses_it_and_lets_the_other_edges_of_the_mesh_in():
     text = (ROOT / "scripts/bootstrap.sh").read_text()
-    assert "firewall.py" in text and "tcp/7447@100.64.0.0/10" in text and "table inet" not in text.replace("nft list table inet efdi_fw", "")
+    assert "firewall.py" in text and "tcp/${ZENOH_LISTEN_PORT:-7447}@${EDGE_MESH_NET:-100.64.0.0/10}" in text and "table inet" not in text.replace("nft list table inet efdi_fw", "")
 
 
 @pytest.mark.parametrize("way,mesh", [("install", True), ("join", False)])

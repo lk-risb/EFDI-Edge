@@ -29,6 +29,8 @@ python scripts/edge.py install
 
 Už T2 naudokite join failą, kurį duoda T2: `python scripts/edge.py install --join <failas>`. Jis klausia tik duomenų port'ų.
 
+Kai T2 neturi gateway'o, tai įrašyta join faile. Tada router'is įdiegiamas kaip savarankiškas: duomenis jis verčia pats ir siunčia į T2 iš karto, be patvirtinimo, ir niekas jo nevaldo. Kai tas T2 vėliau prisijungia prie gateway'o, jis sulaiko router'io duomenis, kol prijungsite router'į iš naujo su nauju join failu. Po to router'is laukia patvirtinimo.
+
 Mac'e su Intel procesoriumi tai neveikia: dviem paketams nėra paruoštos versijos.
 
 Paketai įdiegiami į `compose/venv`, tada užduodami toliau aprašyti klausimai. Pabaigoje parodomos dvi komandos: viena router'iui išbandyti dabar, kita administratoriui, kad router'is startuotų kartu su mašina.
@@ -74,6 +76,20 @@ Port'ui šioje mašinoje užtenka numerio. Installer'is pasižiūri, kas ten yra
 - Laiko kita programa: installer'is atsisako ir pasako kodėl. Jos formatui pirma reikia dekoderio.
 
 Jei programa dar neveikia, įrašykite `aartos:54664`.
+
+### Bendras port'as: 50000
+
+Kiekvieną sensorių ir programą, kurioje galima pasirinkti tikslą, nukreipkite į UDP port'ą 50000: iš sensorių tinklo į router'io adresą, iš programos šioje mašinoje į `127.0.0.1:50000`. Router'is atpažįsta formatą iš turinio. Nepažįstamą formatą jis palieka nepakeistą `raw/udp/ingress` kaip `unknown` ir skaičiuoja pagal siuntėją. TCP priėmimo nėra; TCP naudoja tik AARTOS skaitymas.
+
+### Siuntėjas, kurio port'o pakeisti negalite
+
+Linux'e router'is gali 20 sekundžių klausytis (paprašo `sudo`) ir parodyti, į kokius kitus UDP port'us ateina duomenys, iš kur, kokiu formatu ir kaip dažnai. Jis mato packet'us, kuriuos firewall'as atmeta, ir port'us, kurių nelaiko jokia programa. Windows ir macOS to nedaro: port'ą įrašykite patys.
+
+- Diegiant: installer'is parodo, ką rado, ir prieš pasiūlydamas paklausia. Port'as 50000 lieka.
+- Įdiegtame router'yje: `python3 scripts/data_ports.py change` parodo, klausia `y/N`, įrašo `compose/.env`, atveria firewall'ą ir perkrauna duomenų relay.
+- Su Ansible: play tik išspausdina, ką rado. Port'us įrašykite inventory (`efdi_udp_ports`, `efdi_local_ports`, `efdi_udp_multicast_group` kartu su `efdi_udp_bind: 0.0.0.0`) ir paleiskite su `-e efdi_reinstall=true`.
+
+Siūloma: ASTERIX, CoT, NVG ir JSON su pozicija. NFFI, FFI, CAP, SAPIENT, STANAG 4609 ir TAK JSON atpažįstami, kai įdiegti router'io Python paketai, bet nesiūlomi: tokį port'ą įrašykite patys, jei jūsų gateway'as juos skaito. Nerandama: sistemos port'ai žemiau 1024, mDNS, SSDP, NetBird ir paties router'io port'ai; multicast, kurio switch'as neperduoda; multicast, kurį siunčia programa šioje mašinoje. Multicast ar broadcast duomenims nustatoma `UDP_INGRESS_BIND=0.0.0.0` (leidžiami siuntėjai galioja toliau). Router'is prisijungia prie vienos multicast grupės.
 
 ## Kas verčiama čia
 
