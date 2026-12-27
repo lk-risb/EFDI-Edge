@@ -1,6 +1,6 @@
 # 04 — Problems, update and rollback
 
-Start with `scripts/health.sh` and `<POD_STATE_DIR>/logs/<service>.log`.
+Start with `scripts/health.sh` and `<POD_STATE_DIR>/logs/<service>.log`. A log above 100 MB (on a small disk: a fiftieth of it) is cut; `<service>.log.old` holds what was in it.
 
 ## Problems
 
@@ -16,7 +16,6 @@ Start with `scripts/health.sh` and `<POD_STATE_DIR>/logs/<service>.log`.
 | Datagram sent, nothing arrives | Sender is outside the allowed network, or it uses broadcast. Send to the bind address |
 | Log says `not enrolled yet: dropped` | Add the router under **Edge routers** on the gateway's Config page. It opens with the gateway's first command, about 5 minutes later. No setting removes this |
 | Gateway command refused as "stale" | Check the router clock |
-| `update.sh` says gitleaks or shellcheck is missing | Harmless. A rebuilt pod image contains them |
 
 ## Clock after a power cut
 
@@ -46,7 +45,9 @@ scripts/update.sh --rollback      # the version before the last update
 | `--os-only` | upgrade the OS only |
 | `--force` | rebuild and restart although nothing changed |
 
-- The update stops the services, updates, restarts them and tests a Zenoh session. On failure it starts the old services again.
+- The update stops the services, updates, restarts them and tests a Zenoh session. When the router or the services of the new version do not run, it goes back to the version before by itself and ends with an error. When only the health check finds something, such as a full disk, the new version stays.
+- The router image is built only when there is none with its name; `--force` builds it again.
+- `--rollback` needs no git server.
 - A tag needs a signers file (`EFDI_ALLOWED_SIGNERS`, `<POD_STATE_DIR>/allowed_signers` or `<POD_STATE_DIR>/zenoh/allowed_signers`). There is no way to skip the check. The gateway sends this list to the router.
 - Rollback moves code only, not data. It is refused if the checkout has commits that no remote has. Back up first ([06](06-standing-up-an-edge-router.md#backup)).
 - The script never reboots. `/var/run/reboot-required` is reported.

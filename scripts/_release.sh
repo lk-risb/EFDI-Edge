@@ -3,8 +3,11 @@
 # before the last update) and how. Plain functions, no side effects until release_apply, so tests can drive them in a scratch repository.
 #
 #   release_describe                       the version of this checkout: a tag name, or tag-N-gHASH after it, or the short hash
+#   release_branch                         prints the branch it follows; a checkout at a tag is put on the main branch first
 #   release_target <upstream> <tag> <rollback> <previous-file> [allowed-signers]
 #                                          prints the commit to move to; returns 1 with a reason on stderr
+#   release_before <previous file> <finished file>   prints the version to go back to when this one does not run, or nothing
+#   release_dead <pid folder> <names>      after a start: prints the programs of this list (with commas) that do not live, within a minute
 #   release_apply <commit>                 fast-forwards, or moves back to an older commit (refused if this checkout holds commits that
 #                                          exist on no remote); returns 1 with a reason on stderr. The program in transformer/ moves too; when it
 #                                          cannot be fetched, the checkout goes back to where it was
@@ -16,6 +19,19 @@
 
 release_describe() {
     git describe --tags --always 2>/dev/null || git rev-parse --short HEAD
+}
+
+# The branch this checkout follows. One that was installed at a tag is on none: it gets the main branch, at the same commit.
+release_branch() {
+    local main own
+    git symbolic-ref --quiet --short HEAD && return 0
+    main="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD || echo origin/main)"
+    own="${main#origin/}"
+    if ! git merge-base --is-ancestor HEAD "$main" 2>/dev/null || [ -n "$(git rev-list "$own" --not --remotes 2>/dev/null)" ]; then
+        echo "this checkout is on no branch, and it or its branch $own has commits that exist on no remote" >&2
+        return 1
+    fi
+    git checkout -q -B "$own" && git branch -q -u "$main" && echo "$own"
 }
 
 release_target() {
@@ -86,6 +102,34 @@ release_apply() {
 
 release_remember() {
     printf '%s\n' "$1" >"$2"
+}
+
+# The version to go back to when this one does not run: the one that ran before it, else the last that finished an update here. Nothing for a
+# version that finished here once: it met a passing fault, such as a busy Docker.
+release_before() {
+    local now good
+    now="$(git rev-parse HEAD)"
+    [ "$(cat "$2" 2>/dev/null)" != "$now" ] || return 0
+    good="$(cat "$1" "$2" 2>/dev/null | grep -vm1 "^$now$" || true)"      # one of the files can be missing
+    ! git cat-file -e "$good^{commit}" 2>/dev/null || echo "$good"
+}
+
+# A program lives when it is the same process at two looks in a row: the supervisor starts one that died again, and it can die again.
+release_dead() {
+    local name pid all dead="" before=""
+    for _ in {1..12}; do
+        sleep "${EFDI_LOOK_S:-5}"
+        all="" dead=""
+        for name in ${2//,/ }; do
+            [ -f "$1/$name.pid" ] || continue       # the new version does not have it
+            pid="$(cat "$1/$name.pid")"
+            all="$all $name:$pid"
+            { kill -0 "$pid" 2>/dev/null && [[ " $before " == *" $name:$pid "* ]]; } || dead="${dead:+$dead }$name"
+        done
+        [ -n "$dead" ] || return 0
+        before="$all"
+    done
+    echo "$dead"
 }
 
 # Append-only record of an update run (one row when it starts, one when it ends), next to previous-version: what moved from what to what, and how it ended.

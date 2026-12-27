@@ -119,8 +119,7 @@ if [ "$OS_ONLY" = 1 ]; then
 fi
 
 section "Pulling latest changes"
-branch="$(git symbolic-ref --quiet --short HEAD)" \
-    || fail "Repo is in detached HEAD state — check out a branch first"
+branch="$(release_branch)" || fail "Cannot tell which branch to follow (see above)"
 upstream="$(git rev-parse --abbrev-ref "${branch}@{upstream}" 2>/dev/null)" \
     || fail "Branch '$branch' has no upstream configured"
 old_head="$(git rev-parse HEAD)"
@@ -167,7 +166,7 @@ _update_exit() {
     return "$rc"
 }
 trap _update_exit EXIT
-if [ -t 0 ] && [ -t 1 ]; then
+if [ "$ROLLBACK" = 0 ] && [ -t 0 ] && [ -t 1 ]; then
     _ls_err="$(mktemp)"
     if ! git "${_git_cred[@]}" ls-remote origin >/dev/null 2>"$_ls_err"; then
         cat "$_ls_err" >&2
@@ -201,7 +200,8 @@ fi
 
 pull_log="$(mktemp)"
 spin_start "Fetching latest changes ($upstream)"
-if ! git "${_git_cred[@]}" fetch --prune --tags --force >"$pull_log" 2>&1; then
+# The way back needs no server: the version before is in this checkout.
+if [ "$ROLLBACK" = 0 ] && ! git "${_git_cred[@]}" fetch --prune --tags --force >"$pull_log" 2>&1; then
     spin_stop ""
     cat "$pull_log"
     rm -f "$pull_log"
@@ -333,6 +333,9 @@ section_done
 section "Router image build"
 if [ "$(zenoh_mode)" = native ]; then
     ok "The router runs without a container here: no image"
+elif _image="$(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config --images zenoh-router)" && [ "$FORCE" = 0 ] \
+    && docker image inspect "$_image" >/dev/null 2>&1; then      # a router with other content has another name (tests/test_update_flow.py)
+    ok "The router image is here: $_image"
 else    # while the old router still runs: building takes minutes, and a build that fails has changed nothing
     docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build zenoh-router || fail "Router image build failed"
 fi
@@ -349,12 +352,31 @@ for pid_file in "$PID_DIR"/*.pid; do
     name="$(basename "$pid_file" .pid)"
     RUNNING_NATIVE="${RUNNING_NATIVE:+$RUNNING_NATIVE,}$name"
 done
-export EFDI_RESTORE_RUNNING="$RUNNING_NATIVE"
+# When a failed update goes back (below), only a part of it runs, or nothing: what ran before that update belongs to the list too.
+EFDI_RESTORE_RUNNING="$(tr ', ' '\n' <<<"$RUNNING_NATIVE,${EFDI_RESTORE_RUNNING:-}" | sort -u | sed '/^$/d' | paste -sd,)"
+export EFDI_RESTORE_RUNNING
 ROUTER_WAS_UP=0
 zenoh_is_up && ROUTER_WAS_UP=1
 info "Running before the update — native: ${RUNNING_NATIVE:-none}; router: $([ "$ROUTER_WAS_UP" = 1 ] && echo up || echo down)"
+ACL_BACKUP=""
+restore_acl() { [ -z "$ACL_BACKUP" ] || { cat "$ACL_BACKUP" > "$ZENOH_CONFIG"; warn "The router did not start with the changed config — the previous one was put back"; }; }
 # Called by _update_exit: no step after this point may leave the router down.
 restore_previous() {
+    # Nobody is beside an edge in the field, and without its router no command from the gateway reaches it: it goes back by itself. A failed health
+    # check alone does not come here: the router runs then.
+    local good
+    if [ "$ROLLBACK" = 0 ] && good="$(release_before "$_previous_file" "$_deployed_file")" && [ -n "$good" ]; then
+        warn "This version does not run here — going back to $(git describe --tags --always "$good" 2>/dev/null)"
+        restore_acl
+        printf '%s\n' "$good" > "$_previous_file"
+        rm -f "$_deployed_file"     # else the run below finds nothing to do
+        if bash "$ROOT/scripts/update.sh" --rollback --yes; then
+            # an older update.sh does not know the list of before: what a person had started by hand
+            EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore >/dev/null 2>&1 || true
+            warn "Not updated. The version before runs again: $(release_describe)"
+            return
+        fi
+    fi
     warn "Update step failed — starting the previous services again"
     [ "$ROUTER_WAS_UP" != 1 ] || zenoh_up >/dev/null 2>&1 || true
     EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore >/dev/null 2>&1 || true
@@ -373,14 +395,11 @@ pip_dep_args "$ROOT" "$ROOT/compose/requirements.txt"
 run_spin "Synchronizing Python dependencies" "Python dependencies synchronized" \
     "$PYTHON" -m pip install --disable-pip-version-check "${PIP_DEP_ARGS[@]}" \
     || fail "Python dependency installation failed"
-# The tools health.sh uses (shellcheck, gitleaks): a pod built before the image carried them gets them here (needs sudo and internet).
-bash "$ROOT/scripts/ensure-tools.sh" || warn "shellcheck/gitleaks could not be installed; health.sh will skip those checks"
 section_done
 
 section "Infrastructure restart"
 # install.sh renders the router config once, so an older router never gets ACL changes from the template: add the liveliness types
 # (presence tokens) if they are missing. A copy of the old config is kept and put back if the router does not come up.
-ACL_BACKUP=""
 # patch_config <what> <script> <arguments>: the script answers 0 (nothing to do), 10 (config changed, it names its backup) or anything else.
 # The FIRST backup is the one to go back to: a later step's backup already holds the earlier change.
 patch_config() {
@@ -405,7 +424,6 @@ if [ -n "$(_mesh_env EFDI_CRL_MIRRORS)" ]; then
     "$ROOT/scripts/install-crl-fetch.sh" || warn "CRL fetch not installed (see scripts/install-crl-fetch.sh)"
 fi
 patch_config "CRL check" "$ROOT/scripts/crl_config.py" "$ZENOH_CONFIG"
-restore_acl() { [ -z "$ACL_BACKUP" ] || { cat "$ACL_BACKUP" > "$ZENOH_CONFIG"; warn "The router did not start with the changed config — the previous one was put back"; }; }
 info "Recreating the router if its config changed..."
 if [ "$(zenoh_mode)" = native ]; then
     zenoh_up || { restore_acl; dump_service_logs "$COMPOSE_FILE" "$ENV_FILE"; fail "Router restart failed"; }
@@ -417,6 +435,8 @@ ok "Router restarted"
 
 info "Starting the control-plane processes that were running (plus the saved selection)..."
 EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore
+_dead="$(release_dead "$PID_DIR" "$EFDI_RESTORE_RUNNING")"
+[ -z "$_dead" ] || fail "These programs ran before the update and do not run now: $_dead (see ${POD_STATE_DIR}/logs)"
 STOPPED=0
 ok "Native runtime restored"
 section_done
@@ -441,7 +461,8 @@ else
     STOPPED=1
     "$ROOT/scripts/stop.sh" native
     zenoh_restart || fail "Zenoh router restart failed"
-    for _ in $(seq 1 30); do router_session_ok && { router_ok=1; break; }; sleep 2; done
+    _until=$((SECONDS + 90))      # an attempt itself may take 20 s
+    while (( SECONDS < _until )); do router_session_ok && { router_ok=1; break; }; sleep 2; done
     [ "$router_ok" -eq 1 ] || fail "Zenoh router still refuses sessions after a restart"
     EFDI_NONINTERACTIVE=1 "$ROOT/scripts/start.sh" --restore
     STOPPED=0

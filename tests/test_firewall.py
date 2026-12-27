@@ -41,6 +41,11 @@ def test_without_an_address_only_private_networks_and_netbird_come_in():
     assert "ip saddr { 192.0.2.0/29, 192.0.2.64/29 } udp dport 50000 accept" in rules
 
 
+def test_without_nftables_it_says_what_to_install(tmp_path):
+    done = subprocess.run([sys.executable, str(SCRIPT), "tcp/22"], capture_output=True, text=True, env={"PATH": str(tmp_path)})
+    assert done.returncode == 2 and "install nftables" in done.stderr and "Traceback" not in done.stderr, done.stderr
+
+
 @pytest.mark.parametrize("line,out", [
     ("0 0 10.0.0.5:22 10.9.9.9:50514", None), ("0 0 [::ffff:10.0.0.5]:22 [::ffff:192.168.1.2]:50514", None), ("0 0 100.64.0.5%wt0:22 100.64.1.1:5", None),
     ("0 0 192.0.2.5:22 203.0.113.7:50514", "203.0.113.7"), ("0 0 10.0.0.5:2222 10.9.9.9:50514", "10.9.9.9"), ("0 0 [2001:db8::1]:22 [2001:db8::2]:5", "2001:db8::2")])
@@ -113,3 +118,10 @@ def test_it_takes_the_ports_from_the_settings_of_the_router(tmp_path, settings, 
 def test_a_settings_file_that_is_not_there_changes_nothing(tmp_path):
     done = show("--settings", str(tmp_path / "edge.env"))
     assert done.returncode == 2 and not done.stdout and "Traceback" not in done.stderr
+
+
+def test_the_unit_makes_no_ordering_cycle_at_boot():
+    """An ordinary service starts after basic.target, and that waits for the network: systemd then left out sockets.target or the network at boot, to break the circle."""
+    unit = firewall.UNIT_TEXT.splitlines()
+    for line in ("DefaultDependencies=no", "Before=network-pre.target shutdown.target", "Conflicts=shutdown.target"):
+        assert line in unit

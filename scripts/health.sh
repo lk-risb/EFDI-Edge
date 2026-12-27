@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Self-heal this router's deployment, then run every repository check that
-# makes sense here. No frontend, no WebUI, no pytest suite — see the parent
-# EFDI repo's own health.sh for that fuller version; this is the trimmed
-# infra-only equivalent.
+# Is this router healthy? It looks at the running router only: update.sh ends with it, and a note on the code must not fail an update.
+# The checks of the code are in tests/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"   # -P: the real folder, also when called through a symlink
@@ -57,26 +55,6 @@ for _p in / "$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"; 
         ok "$_p ${_used}% used ($_dev)"
     fi
 done
-
-info "Shell syntax and ShellCheck"
-mapfile -d '' -t shell_files < <(
-    git ls-files -co --exclude-standard -z -- '*.sh' 2>/dev/null \
-    || find "$ROOT" -maxdepth 3 -type f -name '*.sh' -print0
-)
-for index in "${!shell_files[@]}"; do
-    case "${shell_files[$index]}" in /*) ;; *) shell_files[index]="$ROOT/${shell_files[index]}" ;; esac
-    bash -n "${shell_files[index]}" || { warn "${shell_files[$index]} has a syntax error"; _HEALTH_FAILED=1; }
-done
-if command -v shellcheck >/dev/null 2>&1; then
-    if shellcheck "${shell_files[@]}"; then
-        ok "Shell checks passed"
-    else
-        warn "ShellCheck found issues (see above)"
-        _HEALTH_FAILED=1
-    fi
-else
-    warn "shellcheck is not installed; shell syntax passed but linting was skipped"
-fi
 
 if [ "$(zenoh_mode)" = docker ]; then
 info "Compose rendering"
@@ -176,15 +154,6 @@ elif [ "$(zenoh_mode)" = native ] && ip -4 addr show "${EFDI_NETBIRD_IFACE:-wt0}
     ok "NetBird interface ${EFDI_NETBIRD_IFACE:-wt0} up ($(ip -4 addr show "${EFDI_NETBIRD_IFACE:-wt0}" | awk '/inet / {print $2}' | cut -d/ -f1 | head -1))"
 else
     warn "NetBird is not installed — this router cannot reach the parent gateway over the mesh"
-fi
-
-info "Whitespace and optional secret scan"
-git diff --check || { warn "Whitespace check found issues (see above)"; _HEALTH_FAILED=1; }
-if command -v gitleaks >/dev/null 2>&1; then
-    gitleaks detect --source "$ROOT" --no-banner --redact \
-        || { warn "gitleaks found something (see above)"; _HEALTH_FAILED=1; }
-else
-    warn "gitleaks is not installed; tracked-file secret scan was skipped"
 fi
 
 if [ "$(zenoh_mode)" = docker ]; then

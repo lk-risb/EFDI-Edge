@@ -1,14 +1,14 @@
 # shellcheck shell=bash
 # The Zenoh router can run as a Docker container (default on a Debian host) or as the plain zenohd binary
-# (EFDI_ZENOH_MODE=native, chosen automatically when there is no docker command: the Debian "pod" container
-# used on a Teltonika router). Every script that starts, stops or checks the router goes through these functions.
+# (EFDI_ZENOH_MODE=native, chosen automatically when there is no docker command but the binary is there: the Debian "pod"
+# container used on a Teltonika router; a machine with neither gets Docker from install.sh). Every script that starts, stops or checks the router goes through these functions.
 # Needs POD_STATE_DIR; the docker functions also need COMPOSE_FILE and ENV_FILE.
 
 ZENOH_BIN="${EFDI_ZENOHD:-/opt/zenoh/zenohd}"
 
 zenoh_mode() {
     case "${EFDI_ZENOH_MODE:-}" in docker|native) echo "$EFDI_ZENOH_MODE"; return ;; esac
-    if command -v docker >/dev/null 2>&1; then echo docker; else echo native; fi
+    if command -v docker >/dev/null 2>&1 || [ ! -x "$ZENOH_BIN" ]; then echo docker; else echo native; fi
 }
 
 _zenoh_pid_file() { echo "${POD_STATE_DIR:?POD_STATE_DIR not set}/.pids/zenoh.pid"; }

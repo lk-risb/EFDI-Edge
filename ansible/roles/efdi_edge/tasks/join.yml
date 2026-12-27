@@ -2,9 +2,11 @@
 # token out of the file; it asks only for the data ports (docs/09-on-its-own.md).
 - name: Check out EFDI-Edge
   ansible.builtin.include_tasks: checkout.yml
+  when: not efdi_env_file.stat.exists or efdi_reinstall | default(false) | bool
 
 - name: Firewall
   ansible.builtin.include_tasks: firewall.yml
+  when: not efdi_env_file.stat.exists or efdi_reinstall | default(false) | bool
   vars:
     efdi_firewall_mesh: false
 
@@ -51,6 +53,6 @@
   become: true
   ansible.builtin.systemd_service:
     name: efdi-edge
-    state: started
+    state: restarted      # after a second join the router of before still runs
     enabled: true
     daemon_reload: true

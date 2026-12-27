@@ -101,7 +101,7 @@ Slaptas reikšmes perduokite paleidimo metu; nesaugokite jų. Daugeliui router'i
 
 ## Vienas enrollment kodas (`bootstrap.sh`)
 
-Taip švari Debian mašina tampa edge su vienu kodu. CA reikia JWK provisioner `edge-enroll`, apriboto `*-edge` vardais, ir NetBird API token'o, galinčio kurti setup key.
+Taip švari Debian mašina tampa edge'u su vienu kodu. CA reikia JWK provisioner `edge-enroll`, apriboto `*-edge` vardais, ir NetBird API token'o, galinčio kurti setup key.
 
 1. Centre, kur veikia `step` ir NetBird API:
    ```bash

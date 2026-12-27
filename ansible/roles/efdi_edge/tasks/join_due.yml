@@ -1,0 +1,36 @@
+# Must a router behind a T2 join it (again)? Yes when it has no certificate, when its T2 is another one or was built again (another CA), and when it joined
+# before its T2 had a gateway: until then the T2 holds its data back. Never the other way: the same T2 without its gateway file would turn the approval of this router off.
+# A T2 that does not answer leaves its router as it is.
+- name: The CA of its T2 that this router knows, and whether a gateway may command it
+  ansible.builtin.shell: |
+    cd "{{ efdi_state_dir }}" 2>/dev/null && [ -f "certs/efdi/{{ inventory_hostname }}-cert.pem" ] || exit 0
+    python3 -c "$DIGEST" certs/efdi/efdi-ca-root.pem || exit 1
+    if [ -f command-ca-gateway.pem ]; then echo gateway; else echo alone; fi
+  environment: &digest
+    DIGEST: "import hashlib, ssl, sys; print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(sys.argv[1]).read().strip())).hexdigest())"
+  register: efdi_join_has
+  changed_when: false
+  check_mode: false
+
+- name: The same from the T2 itself
+  when: efdi_join_file | length == 0
+  delegate_to: "{{ efdi_t2 }}"
+  ansible.builtin.shell: |
+    . "{{ hostvars[efdi_t2].inter_dir | default('/inter') }}/compose/.env" || exit 1
+    python3 -c "$DIGEST" "$POD_STATE_DIR/pki/ca.pem" || exit 1
+    if [ -f "$POD_STATE_DIR/pki/efdi-ca.pem" ]; then echo gateway; else echo alone; fi
+  environment: *digest
+  register: efdi_join_t2
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  ignore_unreachable: true
+
+- name: Join again?
+  ansible.builtin.set_fact:
+    efdi_join_due: "{{ mine | length == 0 or (efdi_join_now | length == 2 and (efdi_join_now[0] != mine[0] or (efdi_join_now[1] == 'gateway' and mine[1] == 'alone'))) }}"
+  vars:
+    mine: "{{ efdi_join_has.stdout_lines }}"
+    efdi_join_given: "{{ lookup('file', efdi_join_file) | from_json if efdi_join_file | length > 0 else {} }}"
+    efdi_join_now: "{{ [efdi_join_given.ca_fingerprint | lower | replace(':', ''), 'gateway' if efdi_join_given.gateway | default(true) else 'alone']
+      if efdi_join_given else efdi_join_t2.stdout_lines | default([]) }}"

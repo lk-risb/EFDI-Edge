@@ -1,6 +1,6 @@
 # 04 — Problemos, atnaujinimas ir grįžimas atgal
 
-Pradėkite nuo `scripts/health.sh` ir `<POD_STATE_DIR>/logs/<paslauga>.log`.
+Pradėkite nuo `scripts/health.sh` ir `<POD_STATE_DIR>/logs/<paslauga>.log`. Didesnis nei 100 MB log'as (mažame diske: penkiasdešimtoji jo dalis) apkarpomas; ankstesnis turinys lieka faile `<paslauga>.log.old`.
 
 ## Problemos
 
@@ -16,7 +16,6 @@ Pradėkite nuo `scripts/health.sh` ir `<POD_STATE_DIR>/logs/<paslauga>.log`.
 | Datagrama išsiųsta, bet nieko nėra | Siuntėjas už leidžiamo tinklo arba siunčia broadcast'u. Siųskite į bind adresą |
 | Log'e `not enrolled yet: dropped` | Pridėkite router'į gateway'o Config puslapyje, **Edge routers**. Atsidaro su pirma gateway'o komanda, maždaug po 5 min. Jokiu nustatymu to neišjungsite |
 | Gateway'o komanda atmesta kaip „stale" | Patikrinkite router'io laikrodį |
-| `update.sh` sako, kad trūksta gitleaks ar shellcheck | Nekenksminga. Perbuild'intame pod'o image'e jie yra |
 
 ## Laikrodis po maitinimo dingimo
 
@@ -46,7 +45,9 @@ scripts/update.sh --rollback      # versija prieš paskutinį atnaujinimą
 | `--os-only` | atnaujina tik OS'ą |
 | `--force` | perbuild'ina ir perkrauna, nors niekas nepasikeitė |
 
-- Atnaujinimas sustabdo paslaugas, atnaujina, paleidžia ir patikrina Zenoh sesiją. Po klaidos vėl paleidžia senas paslaugas.
+- Atnaujinimas sustabdo paslaugas, atnaujina, paleidžia ir patikrina Zenoh sesiją. Jei naujos versijos router'is ar paslaugos neveikia, pats grįžta prie ankstesnės versijos ir baigia su klaida. Jei ką nors randa tik health check, pavyzdžiui, pilną diską, nauja versija lieka.
+- Router'io image build'inamas tik tada, kai tokiu vardu jo dar nėra; `--force` build'ina iš naujo.
+- `--rollback` git serverio nereikia.
 - Tag'ui reikia pasirašytojų failo (`EFDI_ALLOWED_SIGNERS`, `<POD_STATE_DIR>/allowed_signers` arba `<POD_STATE_DIR>/zenoh/allowed_signers`). Praleisti tikrinimo negalima. Šį sąrašą router'iui atsiunčia gateway'as.
 - Rollback grąžina tik kodą, ne duomenis. Atsisako, jei checkout'e yra commit'ų, kurių nėra jokiame remote. Pirma padarykite backup ([06](06-edge-router-paruosimas.md#backup)).
 - Script'as niekada neperkrauna mašinos. Praneša apie `/var/run/reboot-required`.

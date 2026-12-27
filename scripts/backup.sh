@@ -40,7 +40,7 @@ die() { echo "backup.sh: $*" >&2; exit 1; }
 env_get() { if [ -f "$ENV_FILE" ]; then grep -m1 "^$1=" "$ENV_FILE" | cut -d= -f2- | tr -d '[:space:]' || true; fi; }
 
 POD_STATE_DIR="${POD_STATE_DIR:-$(env_get POD_STATE_DIR)}"
-[ -n "$POD_STATE_DIR" ] || die "POD_STATE_DIR is not set and $ENV_FILE does not give it"
+[ -n "$POD_STATE_DIR" ] || [ "${1:-}" = restore ] || die "POD_STATE_DIR is not set and $ENV_FILE does not give it"
 BACKUP_DIR="${BACKUP_DIR:-$POD_STATE_DIR/backups/app}"
 BACKUP_KEEP="${BACKUP_KEEP:-14}"
 DB_USER="$(env_get ZENOH_ADMIN_DB_USER)"
@@ -113,6 +113,11 @@ restore() {
     trap '[ -z "$STAGE" ] || rm -r "$STAGE"' EXIT
     decrypt < "$archive" | tar -xzpf - -C "$stage" || die "cannot open the archive: wrong passphrase or damaged file"
     [ -f "$stage/INFO" ] || die "$archive is not a backup made by this script"
+    if [ -z "$POD_STATE_DIR" ]; then      # a new machine: nothing is installed here, so the state goes where it was on the old one
+        [ -f "$stage/compose.env" ] || die "POD_STATE_DIR is not set, and neither $ENV_FILE nor the archive gives it"
+        POD_STATE_DIR="$(ENV_FILE="$stage/compose.env" env_get POD_STATE_DIR)"
+        [ -n "$POD_STATE_DIR" ] || die "POD_STATE_DIR is not set, and the archive does not give it"
+    fi
     echo "Archive: $archive"; sed 's/^/  /' "$stage/INFO"
     if [ "${BACKUP_YES:-0}" != 1 ]; then
         echo "This overwrites files in $POD_STATE_DIR and compose/.env$([ -f "$stage/db.sql" ] && echo ' and replaces the admin database') with the archive's copies."
@@ -135,11 +140,11 @@ restore() {
         cp "$stage/compose.env" "$ENV_FILE"
     fi
     if [ -f "$stage/db.sql" ]; then
-        db_running || die "files restored, but $DB_CONTAINER is not running, so the database was not: start it and run restore again"
+        db_running || die "the files are restored, the database is not yet: $DB_CONTAINER does not run. Start the pod (on a new machine: scripts/install.sh), then run this restore again"
         docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" stop zenoh-admin >/dev/null 2>&1 || true
         docker exec -i "$DB_CONTAINER" psql -p "$DB_PORT" -U "$DB_USER" -v ON_ERROR_STOP=1 -q admin < "$stage/db.sql" >/dev/null
     fi
-    echo "Restored. What was replaced is in $saved. Start the pod again: scripts/start.sh"
+    echo "Restored. What was replaced is in $saved. Start the pod again: scripts/start.sh (on a new machine: scripts/install.sh)"
 }
 
 case "${1:-create}" in

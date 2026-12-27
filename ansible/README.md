@@ -42,6 +42,7 @@ cp inventory/group_vars/edges/vault.example.yml inventory/group_vars/edges/vault
 - `--check`: on an installed router it shows what a run would change. On a new machine it only shows that the machine is reachable.
 - A full system upgrade happens only with `-e edge_os_full_upgrade=true`.
 - Behind a T2: give the host `efdi_t2: <the T2's inventory name>`, `efdi_udp_bind` and `efdi_udp_allow_source`. The T2 is in the group `inters` of the same inventory. The run asks the T2 for the join file, takes it to the router and removes it: no file is carried by hand. No NetBird, Docker or step-ca token is used.
+- A run also joins an installed router again when its T2 is another one now, was built again, or got its gateway after the router joined. The program on the router stays the same.
 - Without SSH to the T2, give `efdi_join_file: <path on your machine>` instead (the file of the T2's `add-edge.sh`; its token expires).
 - To remove an edge that the inventory added: delete its line, then run `edges.yml` of EFDI-Inter. A removal is final.
 - Your own inventory script can replace `inventory/hosts.yml`: `ansible-playbook -i <your script> playbooks/edge.yml --limit NAME-edge`.

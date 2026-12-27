@@ -36,6 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import admin_control as ac
+import log_size
 
 # A service that has just been restarted is given this long to prove it can
 # stay up. Dying sooner counts as a failed attempt and widens the backoff,
@@ -285,6 +286,8 @@ def main() -> int:
     state: dict = {}
     while True:
         try:
+            if not args.dry_run:
+                log_size.trim(ac.PID_DIR.parent / "logs")
             sweep(state, args.start_stopped, args.dry_run, args.verbose)
         except Exception as exc:  # a bad sweep must not kill the supervisor
             log("sweep error: {!r}".format(exc))

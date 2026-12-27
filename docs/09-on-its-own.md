@@ -24,10 +24,10 @@ In a stack the router sends no sensor data until the gateway approves it. Until 
 ```bash
 git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git
 cd EFDI-Edge
-python scripts/edge.py install
+python3 scripts/edge.py install
 ```
 
-Behind a T2, use the join file that the T2 gives you: `python scripts/edge.py install --join <file>`. It asks only for the data ports.
+On Debian and Ubuntu first run `sudo apt install git python3-venv nftables`. On Windows the command is `python`, not `python3`. Behind a T2, use the join file that the T2 gives you: `python3 scripts/edge.py install --join <file>`. It asks only for the data ports.
 
 When the T2 has no gateway, the join file says so. The router is then installed as standalone: it translates its data itself and sends it to the T2 at once, without approval, and nobody commands it. When that T2 later connects to a gateway, it holds the router's data back until you join the router again with a new join file. After that it waits for approval.
 
@@ -37,9 +37,9 @@ It installs the packages into `compose/venv`, asks the questions below, and prin
 
 | Later | Command |
 |---|---|
-| Change the answers | `python scripts/edge.py configure`, then start the router again |
+| Change the answers | `python3 scripts/edge.py configure`, then start the router again |
 | Run it in this window | `compose/venv/bin/python scripts/edge.py run` (Windows: `compose\venv\Scripts\python.exe scripts\edge.py run`); Ctrl-C stops it |
-| Update | a signed command (below), or `git pull --recurse-submodules` and then `python scripts/edge.py install` |
+| Update | a signed command (below), or `git pull --recurse-submodules` and then `python3 scripts/edge.py install` |
 | Look for a fault | `<POD_STATE_DIR>/logs/`: `router.log`, `data-ports.log`, `translate.log`, `commands.log`, `update.log` |
 
 ## Join a T2

@@ -14,6 +14,7 @@ import ipaddress
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -21,8 +22,11 @@ DEFAULT = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"
 RULES, UNIT = pathlib.Path("/etc/efdi/firewall.nft"), pathlib.Path("/etc/systemd/system/efdi-firewall.service")
 UNIT_TEXT = f"""[Unit]
 Description=EFDI edge firewall (inbound default deny, table inet efdi_fw)
-Before=network-pre.target
+DefaultDependencies=no
+Before=network-pre.target shutdown.target
 Wants=network-pre.target
+Conflicts=shutdown.target
+After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
@@ -111,6 +115,9 @@ def main(arguments: list[str]) -> int:
     if given.show:
         print(ruleset(opens), end="")
         return 0
+    if not shutil.which("nft"):
+        print("firewall: nothing changed. There is no nft here: install nftables, for example sudo apt install nftables", file=sys.stderr)
+        return 2
     lost = shut_out(ssh_sessions(), opens)
     if lost:
         print(f"firewall: nothing changed. These SSH sessions could not log in again: {', '.join(lost)}. Add tcp/<port>@<address>/32", file=sys.stderr)

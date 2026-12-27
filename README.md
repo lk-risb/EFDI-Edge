@@ -43,10 +43,10 @@ On Windows, macOS or another Linux (Python 3.11 or newer and git; [09](docs/09-o
 ```bash
 git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git
 cd EFDI-Edge
-python scripts/edge.py install
+python3 scripts/edge.py install
 ```
 
-Behind a T2 add `--join <file>`, the join file that the T2 gives you.
+On Windows write `python`, not `python3`. Behind a T2 add `--join <file>`, the join file that the T2 gives you.
 
 On a machine where you do not know the path, run `sh scripts/edge-setup.sh` from a clone. It asks for the CPU, the environment and the role.
 

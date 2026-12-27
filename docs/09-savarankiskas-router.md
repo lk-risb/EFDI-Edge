@@ -24,10 +24,10 @@ Stack'e router'is nesiunčia sensorių duomenų, kol gateway'as jo nepatvirtina.
 ```bash
 git clone --recurse-submodules https://github.com/lk-risb/EFDI-Edge.git
 cd EFDI-Edge
-python scripts/edge.py install
+python3 scripts/edge.py install
 ```
 
-Už T2 naudokite join failą, kurį duoda T2: `python scripts/edge.py install --join <failas>`. Jis klausia tik duomenų port'ų.
+Debian ir Ubuntu sistemose pirmiausia paleiskite `sudo apt install git python3-venv nftables`. Windows'uose komanda yra `python`, ne `python3`. Už T2 naudokite join failą, kurį duoda T2: `python3 scripts/edge.py install --join <failas>`. Jis klausia tik duomenų port'ų.
 
 Kai T2 neturi gateway'o, tai įrašyta join faile. Tada router'is įdiegiamas kaip savarankiškas: duomenis jis verčia pats ir siunčia į T2 iš karto, be patvirtinimo, ir niekas jo nevaldo. Kai tas T2 vėliau prisijungia prie gateway'o, jis sulaiko router'io duomenis, kol prijungsite router'į iš naujo su nauju join failu. Po to router'is laukia patvirtinimo.
 
@@ -37,9 +37,9 @@ Paketai įdiegiami į `compose/venv`, tada užduodami toliau aprašyti klausimai
 
 | Vėliau | Komanda |
 |---|---|
-| Pakeisti atsakymus | `python scripts/edge.py configure`, tada paleiskite router'į iš naujo |
+| Pakeisti atsakymus | `python3 scripts/edge.py configure`, tada paleiskite router'į iš naujo |
 | Paleisti šiame lange | `compose/venv/bin/python scripts/edge.py run` (Windows: `compose\venv\Scripts\python.exe scripts\edge.py run`); sustabdo Ctrl-C |
-| Atnaujinti | pasirašyta komanda (žr. žemiau) arba `git pull --recurse-submodules` ir tada `python scripts/edge.py install` |
+| Atnaujinti | pasirašyta komanda (žr. žemiau) arba `git pull --recurse-submodules` ir tada `python3 scripts/edge.py install` |
 | Ieškoti gedimo | `<POD_STATE_DIR>/logs/`: `router.log`, `data-ports.log`, `translate.log`, `commands.log`, `update.log` |
 
 ## Prisijungimas prie T2

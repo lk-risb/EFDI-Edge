@@ -75,6 +75,21 @@ def test_move_forward_then_back_and_remember(repos):
     assert "no earlier version" in sh(repos, 'release_target origin/main "" 1 missing-file').stderr
 
 
+def test_a_checkout_that_was_installed_at_a_tag_can_be_updated(repos, tmp_path):
+    """`git clone --branch <tag>` and Ansible with a tag leave it on no branch, and an update needs to know what it follows."""
+    at_tag = tmp_path / "at-tag"
+    git(tmp_path, "clone", "-q", "--branch", "v0.2.0", str(tmp_path / "origin.git"), str(at_tag))
+    head = git(at_tag, "rev-parse", "HEAD")
+    for _ in range(2):
+        done = sh(at_tag, "release_branch")
+        assert (done.returncode, done.stdout.strip()) == (0, "main"), done.stderr
+    assert git(at_tag, "rev-parse", "HEAD") == head and git(at_tag, "rev-parse", "--abbrev-ref", "main@{upstream}") == "origin/main"
+    git(at_tag, "commit", "-q", "--allow-empty", "-m", "own work")
+    git(at_tag, "checkout", "-q", "--detach", "HEAD~1")
+    refused = sh(at_tag, "release_branch")
+    assert refused.returncode == 1 and "exist on no remote" in refused.stderr, "the commit on main would be lost"
+
+
 def test_moving_back_is_refused_when_local_commits_exist_on_no_remote(repos):
     (repos / "f").write_text("local")
     git(repos, "commit", "-q", "-am", "local only")

@@ -26,6 +26,7 @@ def router(tmp_path, monkeypatch):
     monkeypatch.setattr(services, "_blocked", lambda: set())
     monkeypatch.setattr(services, "_run_script", lambda script, args: asked.append(args) or {"ok": True, "output": ""})
     monkeypatch.setattr(supervisor, "_wait_running", lambda name: True)
+    monkeypatch.setattr(supervisor, "orphan_pids", lambda name: [])      # the real programs of another test that runs now
 
     class Router:
         started = asked

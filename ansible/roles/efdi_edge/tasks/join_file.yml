@@ -1,11 +1,6 @@
 # A router with efdi_t2 (its T2, by inventory name): the T2 writes the join file, and it goes from there to the router through this run only. The router's key
-# is made on the router. Asked only while the router has no certificate: each `add` makes a new one-time token.
+# is made on the router. Asked only when the router has to join (join_due.yml): each `add` makes a new one-time token.
 # edge.py takes the token out of the file once it has the certificate: then the file on the router stays as it is.
-- name: Has the router its certificate already?
-  ansible.builtin.stat:
-    path: "{{ efdi_state_dir }}/certs/efdi/{{ inventory_hostname }}-cert.pem"
-  register: efdi_join_cert
-
 - name: State directory (private)
   ansible.builtin.file:
     path: "{{ efdi_state_dir }}"
@@ -13,7 +8,7 @@
     mode: "0700"
 
 - name: A join file from the T2 of this router
-  when: not efdi_join_cert.stat.exists and efdi_join_file | length == 0
+  when: efdi_join_due and efdi_join_file | length == 0
   delegate_to: "{{ efdi_t2 }}"
   throttle: 1                     # a new edge restarts the T2's router
   vars:
@@ -50,4 +45,4 @@
     dest: "{{ efdi_state_dir }}/join.json"
     mode: "0600"
   no_log: true
-  when: not efdi_join_cert.stat.exists
+  when: efdi_join_due

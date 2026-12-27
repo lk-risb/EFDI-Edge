@@ -10,7 +10,7 @@
 # Only apt hosts are handled; anything else is skipped with a warning.
 
 # The system packages a release may need. A new need goes HERE (one list), so an existing host gets it on its next update.
-EFDI_APT_PACKAGES="${EFDI_APT_PACKAGES:-git gettext-base openssl build-essential python3-dev python3-venv python3-pip shellcheck}"
+EFDI_APT_PACKAGES="${EFDI_APT_PACKAGES:-git gettext-base openssl build-essential python3-dev python3-venv python3-pip}"
 
 _os_apt() {
     if [ "$(id -u)" -eq 0 ]; then echo "apt-get"; elif command -v sudo >/dev/null 2>&1; then echo "sudo apt-get"; else return 1; fi
@@ -31,7 +31,7 @@ os_ensure_packages() {
         spin_stop "Installed:$missing"
     else
         spin_stop ""; tail -5 "$log"
-        warn "Could not install:$missing (shellcheck is optional; the others may stop a later step)"
+        warn "Could not install:$missing (a later step may stop)"
     fi
     rm -f "$log"
 }

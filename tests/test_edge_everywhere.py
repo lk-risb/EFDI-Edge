@@ -50,6 +50,28 @@ def test_a_wrong_answer_ends_it_with_the_reason_and_writes_nothing(tmp_path, ans
     assert code == 2 and reason in text and "Traceback" not in text and not found, text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in for pip is a shell script")
+def test_an_environment_that_was_only_half_made_is_made_again(tmp_path):
+    """Debian without python3-venv leaves an environment without pip, and the next run failed on it for good."""
+    root = tmp_path / "edge"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copytree(ROOT / "compose" / "control", root / "compose" / "control")
+    shutil.copy(EDGE, root / "scripts" / "edge.py")
+    (root / "transformer").mkdir()
+    (root / "transformer" / "main.py").touch()
+    (root / "compose" / "requirements.lock").write_text("no-such-package-for-this-test ===== 1\n")      # it ends there, without the internet
+
+    def run(blocker="pass"):
+        code = f"import runpy, sys; {blocker}; sys.argv = ['edge.py', 'install']; runpy.run_path({str(root / 'scripts' / 'edge.py')!r}, run_name='__main__')"
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        assert done.returncode == 2 and "Traceback" not in done.stderr, done.stderr
+        return done.stderr
+    assert "python3-venv" in run("sys.modules['ensurepip'] = None") and not (root / "compose" / "venv").exists()
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / "compose" / "venv")], check=True)
+    assert "No module named pip" not in run()
+    assert subprocess.run([root / "compose" / "venv" / "bin" / "python", "-m", "pip", "--version"], capture_output=True).returncode == 0
+
+
 def test_through_a_t2_it_needs_the_join_file(tmp_path):
     """Without one it takes no command, so the gateway could never approve it and it would never send."""
     certs = tmp_path / "certs"
@@ -265,6 +287,9 @@ def test_the_start_with_the_machine_is_a_file_the_system_accepts(tmp_path, monke
     told = edge.at_start(tmp_path)
     (file,) = tmp_path.iterdir()
     assert str(file) in told and "edge.py" in file.read_text(encoding="utf-8-sig")
+    # After a second join the router of before still runs: "enable --now" left it with its old certificate and address.
+    again = {"linux": "systemctl restart efdi-edge", "darwin": "launchctl bootout", "win32": "Stop-ScheduledTask"}[sys.platform]
+    assert again in told + file.read_text(encoding="utf-8-sig")
     checker = {"linux": ["systemd-analyze", "verify", str(file)], "darwin": ["plutil", "-lint", str(file)]}.get(sys.platform)
     if checker and shutil.which(checker[0]):
         monkeypatch.setattr(edge, "VENV", Path(sys.executable))

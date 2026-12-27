@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""An edge router on Windows, macOS or any Linux: no Docker, no shell. Python 3.11 or newer and git.
+"""An edge router on Windows (`python` in the commands below), macOS or any Linux: no Docker, no shell. Python 3.11 or newer and git.
 
-  python scripts/edge.py install      the packages, then the questions, then what to do for the start with the machine
-  python scripts/edge.py install --join <file>     the same with the join file of a T2: it asks only for the data ports
-  python scripts/edge.py configure    only the questions again (ports, name, where the data goes)
+  python3 scripts/edge.py install      the packages, then the questions, then what to do for the start with the machine
+  python3 scripts/edge.py install --join <file>     the same with the join file of a T2: it asks only for the data ports
+  python3 scripts/edge.py configure    only the questions again (ports, name, where the data goes)
   <Python of compose/venv> scripts/edge.py run      run it here; Ctrl-C stops it (install prints the whole command)
-  python scripts/edge.py routes       what the translator reads with the settings in the environment (for scripts/start.sh)
+  python3 scripts/edge.py routes       what the translator reads with the settings in the environment (for scripts/start.sh)
 
 It takes data from sensors on the network (UDP) and from programs on this machine, translates it, and keeps it on a Zenoh router that only this machine
 reaches. With the address of another Zenoh router and a certificate it sends everything on. A gateway can then send it signed commands:
@@ -33,13 +33,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE, PROGRAM = ROOT / "compose", ROOT / "transformer"
 SETTINGS = Path(os.environ.get("EDGE_ENV_FILE") or COMPOSE / ".env")
+PYTHON = "python" if sys.platform == "win32" else "python3"      # what a person types
 VENV = COMPOSE / "venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 UNATTENDED = os.environ.get("EFDI_INSTALL_UNATTENDED") == "1"
-RESTART_S, RENEW_CHECK_S, LOG_MAX = 3, 900, 20_000_000
+RESTART_S, RENEW_CHECK_S = 3, 900
 TRUST_FILE = "command-signers.json"
 REPLY_S, SETTLE_S, EXIT_UPDATE = 2, 8, 75
 sys.path.insert(0, str(COMPOSE / "control"))
 import edge_release  # noqa: E402 - loaded once: the process that decides about an update keeps the code from before it
+import log_size  # noqa: E402
 
 
 def stop(reason: str) -> None:
@@ -62,11 +64,17 @@ def settings() -> dict[str, str]:
 
 def packages() -> None:
     def do(*command):
-        subprocess.run([str(part) for part in command], cwd=ROOT, check=True)
+        if subprocess.run([str(part) for part in command], cwd=ROOT).returncode:
+            stop(f"This failed, the reason is above: {' '.join(str(part) for part in command[:5])}")
     if not (PROGRAM / "main.py").is_file():
         do("git", "submodule", "update", "--init")
-    if not VENV.is_file():
-        do(sys.executable, "-m", "venv", COMPOSE / "venv")
+    # An environment without pip is one that broke off half-way.
+    if not VENV.is_file() or subprocess.run([VENV, "-m", "pip", "--version"], capture_output=True).returncode:
+        try:
+            import ensurepip  # noqa: F401 - Debian has it in a package of its own
+        except ImportError:
+            stop("Python cannot make its environment here. On Debian and Ubuntu: sudo apt install python3-venv. Then run this again.")
+        do(sys.executable, "-m", "venv", "--clear", COMPOSE / "venv")
     do(VENV, "-m", "pip", "install", "-q", "--require-hashes", "-r", COMPOSE / "requirements.lock")
     do(VENV, "-m", "pip", "install", "-q", "-r", PROGRAM / "requirements.txt", "-r", COMPOSE / "requirements-translate.txt")
     vendor, output = PROGRAM / "protocols" / "vendors" / "sapient", COMPOSE / "generated"
@@ -313,7 +321,7 @@ def configure(join: dict | None = None) -> None:
         if mode == "gateway" and (state / TRUST_FILE).exists():
             stop(f"This router joined a T2 and trusts its CA: to connect it to a gateway directly, remove {state / TRUST_FILE} and {folder} first.")
         if mode == "t2" and not names_a_gateway(state):
-            stop("Through a T2 the router needs its join file: run `python scripts/edge.py install --join <join file of the T2>`.")
+            stop(f"Through a T2 the router needs its join file: run `{PYTHON} scripts/edge.py install --join <join file of the T2>`.")
         name = ask("PARTNER_NAMESPACE", "Name of this router (small letters, ends in -edge)", had("PARTNER_NAMESPACE"))
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name):
             stop("The name must end in -edge and hold only letters, digits, . _ -")
@@ -393,6 +401,7 @@ def at_start(state: Path) -> str:
         file.write_text(f"""$action = New-ScheduledTaskAction -Execute '{VENV}' -Argument '"{this}" run' -WorkingDirectory '{ROOT}'
 $user = New-ScheduledTaskPrincipal -UserId '{user}' -LogonType S4U
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Stop-ScheduledTask -TaskName EFDI-Edge -ErrorAction SilentlyContinue
 Register-ScheduledTask -TaskName EFDI-Edge -Action $action -Principal $user -Settings $settings -Trigger (New-ScheduledTaskTrigger -AtStartup) -Force
 Start-ScheduledTask -TaskName EFDI-Edge
 """, encoding="utf-8-sig")
@@ -401,7 +410,7 @@ Start-ScheduledTask -TaskName EFDI-Edge
         file = state / "org.efdi.edge.plist"
         file.write_bytes(plistlib.dumps({"Label": "org.efdi.edge", "UserName": user, "ProgramArguments": [str(VENV), str(this), "run"], "WorkingDirectory": str(ROOT),
                                          "RunAtLoad": True, "KeepAlive": True}))
-        return f"Start with macOS:\n  sudo cp '{file}' /Library/LaunchDaemons/ && sudo launchctl bootstrap system /Library/LaunchDaemons/{file.name}"
+        return f"Start with macOS:\n  sudo cp '{file}' /Library/LaunchDaemons/ && {{ sudo launchctl bootout system/org.efdi.edge 2>/dev/null; sudo launchctl bootstrap system /Library/LaunchDaemons/{file.name}; }}"
     file = state / "efdi-edge.service"
     file.write_text(f"""[Unit]
 Description=EFDI edge router
@@ -416,7 +425,7 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 """, encoding="utf-8")
-    return f"Start with the machine:\n  sudo cp '{file}' /etc/systemd/system/ && sudo systemctl enable --now efdi-edge"
+    return f"Start with the machine:\n  sudo cp '{file}' /etc/systemd/system/ && sudo systemctl enable efdi-edge && sudo systemctl restart efdi-edge"
 
 
 def routes(found) -> list[str]:
@@ -463,7 +472,7 @@ def check() -> Path:
     found = settings()
     # none, or one of scripts/install.sh. Up to v0.1.0 this program marked its own with EDGE_REQUIRE_ENROLLED=0.
     if found.get("EDGE_MODE") != "standalone" and found.get("EDGE_INSTALLED_BY") != "edge.py" and found.get("EDGE_REQUIRE_ENROLLED") != "0":
-        stop(f"{SETTINGS} holds no router of this kind: run `python scripts/edge.py install` first.")
+        stop(f"{SETTINGS} holds no router of this kind: run `{PYTHON} scripts/edge.py install` first.")
     if not importlib.util.find_spec("zenoh"):
         stop(f"This Python has no packages for the router. Run: {VENV} {Path(__file__).resolve()} run")
     return Path(found["POD_STATE_DIR"])
@@ -608,10 +617,7 @@ def serve() -> None:
         edge_release.put_file(str(state / "parts.json"), json.dumps({n: p.pid for n, p in processes.items()}))
 
     def start(name: str) -> None:
-        log = logs / f"{name}.log"
-        if log.is_file() and log.stat().st_size > LOG_MAX:
-            os.replace(log, log.with_suffix(".old.log"))
-        with open(log, "ab") as output:
+        with open(logs / f"{name}.log", "ab") as output:
             processes[name] = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "part", name, *parts[name]], env=environment, stdin=subprocess.PIPE,
                                                stdout=output, stderr=subprocess.STDOUT)
         note()
@@ -653,6 +659,7 @@ def serve() -> None:
                 start(name)
         if time.monotonic() >= look_at:
             look_at = time.monotonic() + RESTART_S
+            log_size.trim(logs)
             for name, process in list(processes.items()):
                 if process.poll() is not None:
                     print(f"{name} ended ({process.returncode}), starting it again; see {logs / (name + '.log')}", flush=True)

@@ -106,7 +106,7 @@ if ! { apt-get update -qq && apt-get install -y -qq curl openssl ca-certificates
 
 # ---- 2. NetBird
 echo "[2/5] NetBird"
-# shellcheck source=_netbird.sh
+# shellcheck source=scripts/_netbird.sh
 . "$HERE/_netbird.sh"
 sudo() { "$@"; }      # _netbird.sh calls sudo; we are already root and minimal Debian has no sudo
 PKG_MGR=apt NETBIRD_SETUP_KEY="$NB_KEY" NETBIRD_MGMT_URL="$NB_URL" nb_join "$NAME" || die "NetBird join failed"

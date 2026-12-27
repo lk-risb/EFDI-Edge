@@ -1,5 +1,6 @@
 """The edge playbook: an installed router is left as it is, and a router behind a T2 is installed from its join file."""
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -59,14 +60,6 @@ def test_group_vars_load_with_an_external_inventory():
     assert beside.is_symlink() and (beside / "edges/main.yml").is_file()
 
 
-def test_a_used_join_file_on_the_router_is_not_replaced_once_it_has_its_certificate():
-    """edge.py takes the one-time token out of the file: putting the original back after a half-finished install would spend a used token."""
-    tasks = yaml.safe_load((ROLES / "efdi_edge/tasks/join_file.yml").read_text())
-    copy = next(t for t in tasks if t.get("ansible.builtin.copy", {}).get("dest", "").endswith("/join.json"))
-    stat = next(t for t in tasks if t.get("ansible.builtin.stat", {}).get("path", "").endswith("-cert.pem"))
-    assert stat["register"] == "efdi_join_cert" and copy["when"] == "not efdi_join_cert.stat.exists"
-
-
 def tasks_of(path):
     for task in yaml.safe_load(path.read_text()):
         yield task
@@ -113,23 +106,113 @@ def run_play(tmp_path, tasks, edge_vars):
 
 @pytest.mark.skipif(not ansible_playbook(), reason="ansible-core is not installed")
 def test_the_join_file_comes_from_the_t2_by_itself_and_does_not_stay_there(tmp_path):
-    tasks = [{"ansible.builtin.include_role": {"name": "efdi_edge", "tasks_from": "join_file"}}]
-    said, t2, edge = run_play(tmp_path, tasks, {"efdi_t2": "inter1", "efdi_join_file": ""})
+    said, t2, edge = run_play(tmp_path, JOIN, {"efdi_t2": "inter1", "efdi_join_file": ""})
     assert (t2 / "called").read_text().split() == [str(t2 / "scripts/t2.py"), "add", "--inventory", "a-edge"]
     assert '"name": "a-edge"' in (edge / "state/join.json").read_text() and (edge / "state/join.json").stat().st_mode & 0o777 == 0o600
     assert not pathlib.Path((t2 / "cwd").read_text().strip()).exists()
     assert "t0" not in said
 
 
-@pytest.mark.skipif(not ansible_playbook(), reason="ansible-core is not installed")
-def test_a_router_with_its_certificate_asks_the_t2_for_nothing(tmp_path):
-    cert = tmp_path / "edge/state/certs/efdi/a-edge-cert.pem"
-    tasks = [{"ansible.builtin.include_role": {"name": "efdi_edge", "tasks_from": "join_file"}}]
-    run_play(tmp_path, tasks, {"efdi_t2": "inter1", "efdi_join_file": ""})
-    cert.parent.mkdir(parents=True)
-    cert.write_text("x")
-    _, t2, _ = run_play(tmp_path, tasks, {"efdi_t2": "inter1", "efdi_join_file": ""})
-    assert len((t2 / "called").read_text().splitlines()) == 1
+def authority(name):
+    """The certificate of a T2's CA."""
+    done = subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "/dev/null", "-subj", f"/CN={name}"],
+                          capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+JOIN = [{"ansible.builtin.include_role": {"name": "efdi_edge", "tasks_from": name}} for name in ("join_due", "join_file")]
+
+
+def joined(tmp_path, mine, theirs, mine_gateway=False, their_gateway=False, **edge_vars):
+    """How often the T2 made a join file for a router that holds a certificate of the CA `mine`, while its T2 has the CA `theirs`."""
+    run_play(tmp_path, [], {})
+    pki, state = tmp_path / "inter/state/pki", tmp_path / "edge/state"
+    pki.mkdir(parents=True)
+    (tmp_path / "inter/compose/.env").write_text(f"POD_STATE_DIR={pki.parent}\n")
+    if theirs:
+        (pki / "ca.pem").write_text(theirs)
+    if their_gateway:
+        (pki / "efdi-ca.pem").write_text("x")
+    if mine:
+        (state / "certs/efdi").mkdir(parents=True)
+        (state / "certs/efdi/a-edge-cert.pem").write_text("x")
+        (state / "certs/efdi/efdi-ca-root.pem").write_text(mine)
+        (state / "join.json").write_text("used, without its token")
+    if mine_gateway:
+        (state / "command-ca-gateway.pem").write_text("x")
+    run_play(tmp_path, JOIN, {"efdi_t2": "inter1", "efdi_join_file": "", **edge_vars})
+    called = tmp_path / "inter/called"
+    return len(called.read_text().splitlines()) if called.exists() else 0
+
+
+needs_ansible = pytest.mark.skipif(not ansible_playbook(), reason="ansible-core is not installed")
+
+
+@needs_ansible
+@pytest.mark.parametrize("gateway", [False, True])
+def test_a_router_of_this_t2_asks_it_for_nothing(tmp_path, gateway):
+    """Also not with a used file: edge.py took the one-time token out of it, and the original would spend a used token."""
+    ca = authority("inter1")
+    assert joined(tmp_path, ca, ca, gateway, gateway) == 0
+    assert (tmp_path / "edge/state/join.json").read_text() == "used, without its token"
+
+
+@needs_ansible
+def test_a_new_router_joins(tmp_path):
+    assert joined(tmp_path, None, authority("inter1")) == 1
+
+
+@needs_ansible
+def test_a_router_whose_t2_was_built_again_or_is_another_one_joins_again(tmp_path):
+    """The play said ok, and the router stayed cut off with a certificate that nobody takes."""
+    assert joined(tmp_path, authority("inter1"), authority("inter1")) == 1
+    assert '"name": "a-edge"' in (tmp_path / "edge/state/join.json").read_text()
+
+
+@needs_ansible
+def test_a_router_from_before_its_t2_had_a_gateway_joins_again(tmp_path):
+    """Until then the T2 holds its data back."""
+    ca = authority("inter1")
+    assert joined(tmp_path, ca, ca, mine_gateway=False, their_gateway=True) == 1
+
+
+@needs_ansible
+def test_a_t2_that_lost_its_gateway_does_not_turn_the_approval_off(tmp_path):
+    """A T2 restored without efdi-ca.pem says "alone": a new join would delete who commands this router, and its data would go up without approval."""
+    ca = authority("inter1")
+    assert joined(tmp_path, ca, ca, mine_gateway=True, their_gateway=False) == 0
+
+
+@needs_ansible
+def test_a_t2_that_does_not_answer_leaves_its_router_as_it_is(tmp_path):
+    ca = authority("inter1")
+    assert joined(tmp_path, ca, ca, efdi_t2="gone") == 0
+
+
+@needs_ansible
+def test_a_t2_whose_ca_cannot_be_read_leaves_its_router_as_it_is(tmp_path):
+    assert joined(tmp_path, authority("inter1"), None) == 0
+
+
+@needs_ansible
+@pytest.mark.parametrize("same", [True, False])
+def test_a_join_file_from_a_person_counts_only_for_another_t2(tmp_path, same):
+    mine, other = authority("inter1"), authority("inter1")
+    der = subprocess.run(["openssl", "x509", "-outform", "DER"], input=(mine if same else other).encode(), capture_output=True, check=True).stdout
+    given = tmp_path / "given.json"
+    given.write_text(json.dumps({"name": "a-edge", "ca_fingerprint": hashlib.sha256(der).hexdigest(), "gateway": False, "token": "t1"}))
+    assert joined(tmp_path, mine, other, efdi_join_file=str(given)) == 0
+    assert ("t1" in (tmp_path / "edge/state/join.json").read_text()) is not same
+
+
+def test_an_installed_router_that_joins_again_gets_no_new_code_and_starts_again():
+    main = yaml.safe_load((ROLES / "efdi_edge/tasks/main.yml").read_text())
+    install = next(t for t in main if t["name"] == "Install")
+    assert "efdi_join_due" in install["when"] and "not ansible_check_mode" in install["when"]
+    join = yaml.safe_load((ROLES / "efdi_edge/tasks/join.yml").read_text())
+    for name in ("Check out EFDI-Edge", "Firewall"):
+        assert next(t for t in join if t["name"] == name)["when"] == "not efdi_env_file.stat.exists or efdi_reinstall | default(false) | bool"
+    assert join[-1]["ansible.builtin.systemd_service"]["state"] == "restarted"
 
 
 def test_a_router_with_a_t2_in_the_inventory_needs_no_join_file_from_a_person():

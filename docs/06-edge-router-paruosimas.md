@@ -41,9 +41,9 @@ Tai užtikrina gateway'o Zenoh ACL, nustatomas jo Config puslapyje:
 
 | Taisyklė | Reikšmė |
 |---|---|
-| Edge į gateway'ų | grupės `EDGE` → `GATEWAY`, TCP 7447, viena kryptis (UDP 7449 tik QUIC) |
-| Edge į gateway'o konsolę | `EDGE` → `GATEWAY`, TCP 443 (intent, enrollment, deploy kredencialas) |
-| Edge į CA | `EDGE` → CA host'as, TCP 9000 (sertifikato atnaujinimas) |
+| Edge'as į gateway'ų | grupės `EDGE` → `GATEWAY`, TCP 7447, viena kryptis (UDP 7449 tik QUIC) |
+| Edge'as į gateway'o konsolę | `EDGE` → `GATEWAY`, TCP 443 (intent, enrollment, deploy kredencialas) |
+| Edge'as į CA | `EDGE` → CA host'as, TCP 9000 (sertifikato atnaujinimas) |
 | Privatus git remote | `EDGE` → git host'as, TCP 443 |
 | Administravimas | admin grupė → `EDGE`, TCP 22 ir 443 |
 | Edge su edge (tik mesh) | `EDGE` ↔ `EDGE`, TCP 7447 |
