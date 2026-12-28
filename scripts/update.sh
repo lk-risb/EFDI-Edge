@@ -80,6 +80,8 @@ section_done() { ok "[$STEP/$TOTAL_STEPS] ${SECTION_TITLE} COMPLETED."; }
 
 section "Preflight checks"
 [ -f "$ENV_FILE" ] || fail "compose/.env not found — run ./install.sh first"
+# A router that scripts/edge.py installed has other processes than this script knows, and moves to signed releases only.
+! grep -qx 'EDGE_INSTALLED_BY=edge.py' "$ENV_FILE" || exec "$PYTHON" "$ROOT/scripts/edge.py" update "${ORIG_ARGS[@]}"
 [ -d "$ROOT/.git" ] || fail "Not a git repo — clone via git, not a manual download"
 cd "$ROOT"
 POD_STATE_DIR="${POD_STATE_DIR:-$(grep '^POD_STATE_DIR=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]')}"
@@ -163,6 +165,7 @@ _update_exit() {
     local rc=$?
     git credential-cache exit >/dev/null 2>&1 || true
     [ "$STOPPED" = 0 ] || restore_previous
+    [ -z "${_wheels:-}" ] || rm -r "$_wheels"
     return "$rc"
 }
 trap _update_exit EXIT
@@ -341,6 +344,24 @@ else    # while the old router still runs: building takes minutes, and a build t
 fi
 section_done
 
+section "Python packages"
+# New ones are fetched while the old router still runs: over a weak link that takes minutes, and a cut there has changed nothing.
+if [ ! -x "$PYTHON" ]; then
+    python3 -m venv "$ROOT/compose/venv"
+fi
+pip_dep_args "$ROOT" "$ROOT/compose/requirements.txt"
+PIP_FROM=()
+if "$PYTHON" -m pip install --dry-run --no-index --disable-pip-version-check "${PIP_DEP_ARGS[@]}" >/dev/null 2>&1; then
+    ok "All packages are here"
+else
+    _wheels="$(mktemp -d)"
+    run_spin "Fetching Python packages" "Python packages fetched" \
+        "$PYTHON" -m pip download --disable-pip-version-check -d "$_wheels" "${PIP_DEP_ARGS[@]}" \
+        || fail "Python packages could not be fetched"
+    PIP_FROM=(--no-index --find-links "$_wheels")
+fi
+section_done
+
 section "Shutdown"
 # Stop everything before anything is changed, remembering what was on, so the update never swaps files under a running
 # service and the same set comes back afterwards. The saved launcher selection and all state are kept.
@@ -388,12 +409,8 @@ ok "Everything stopped"
 section_done
 
 section "Python dependencies"
-if [ ! -x "$PYTHON" ]; then
-    python3 -m venv "$ROOT/compose/venv"
-fi
-pip_dep_args "$ROOT" "$ROOT/compose/requirements.txt"
 run_spin "Synchronizing Python dependencies" "Python dependencies synchronized" \
-    "$PYTHON" -m pip install --disable-pip-version-check "${PIP_DEP_ARGS[@]}" \
+    "$PYTHON" -m pip install --disable-pip-version-check "${PIP_FROM[@]}" "${PIP_DEP_ARGS[@]}" \
     || fail "Python dependency installation failed"
 section_done
 
@@ -483,6 +500,7 @@ if [ "$OS_PATCH" = 1 ]; then
 fi
 
 git rev-parse HEAD > "${POD_STATE_DIR}/deployed-commit"    # what the next run compares against (see "Nothing to update" above)
+sync
 echo -e "\n${G}${_SECTION_RULE}${NC}"
 echo -e "${G}${BOLD}  EFDI-EDGE UPDATE COMPLETED SUCCESSFULLY${NC}"
 echo -e "${G}${_SECTION_RULE}${NC}\n"

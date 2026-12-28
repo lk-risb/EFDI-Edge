@@ -177,8 +177,7 @@ svc_ready() {
     case "$1" in
         zenoh) return 0 ;;
         cert-renewer)
-            [[ -n "${EFDI_STEP_CA_URL:-}" &&
-               "${EFDI_STEP_CA_URL}" == https://* &&
+            [[ ( -n "${EFDI_RENEW_URLS:-}" || "${EFDI_STEP_CA_URL:-}" == https://* ) &&
                -f "${EFDI_STEP_RENEW_CERT_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-cert.pem}" &&
                -f "${EFDI_STEP_RENEW_KEY_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-key.pem}" ]]
             ;;
@@ -476,8 +475,11 @@ launch() {
             renew_cert="${EFDI_STEP_RENEW_CERT_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-cert.pem}"
             renew_key="${EFDI_STEP_RENEW_KEY_PATH:-${EFDI_CERT_DIR}/${PARTNER_NAMESPACE}-key.pem}"
             renew_root="${EFDI_STEP_RENEW_ROOT_PATH:-${POD_STATE_DIR}/pki/step-ca/certs/root_ca.crt}"
-            renew_url="$EFDI_STEP_CA_URL"
-            if [[ -z "$renew_url" || "$renew_url" != https://* ]]; then
+            renew_url="${EFDI_STEP_CA_URL:-}"
+            if [[ -n "${EFDI_RENEW_URLS:-}" ]]; then
+                export EFDI_RENEW_URLS EFDI_STEP_RENEW_RUNTIME_KEY_PATH="${POD_STATE_DIR}/zenoh/tls/router-key.pem"
+                renew_root="${EFDI_CERT_DIR}/efdi-ca-root.pem"
+            elif [[ "$renew_url" != https://* ]]; then
                 printf "  ${YELLOW}[skip]${R}  cert-renewer requires an https:// EFDI_STEP_CA_URL\n"
                 return 1
             fi

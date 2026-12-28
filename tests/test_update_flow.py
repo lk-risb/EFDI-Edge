@@ -45,6 +45,8 @@ zenoh_restart() {{ zenoh_up; }}; dump_service_logs() {{ :; }}""")
     # `python3 <script>` answers what PATCHED says for the three config steps; pip and the session check just work
     fake = f"""case "$*" in
  *patch_acl.py*|*mesh_config.py*|*crl_config.py*) echo "changed, backup {state}/zenoh/config.bak"; cp {state}/zenoh/config.json5 {state}/zenoh/config.bak; exit "${{PATCHED:-0}}";;
+ *"-m pip"*) all="$*"; echo "pip ${{all#*-m pip }}" >> {log}; case "$*" in *--dry-run*) [ -z "${{NEW_PACKAGES:-}}" ];; *download*) [ "${{FAIL:-}}" != download ];; esac; exit;;
+ *edge.py*) all="$*"; echo "edge.py ${{all#*edge.py }}" >> {log}; exit;;
 esac
 exit 0"""
     _script(repo / "compose" / "venv" / "bin" / "python3", fake)
@@ -94,6 +96,32 @@ def test_the_router_image_is_built_while_the_old_router_still_runs(checkout):
     assert code == 0 and built < calls.index("router-down"), "\n".join(calls) + text[-1500:]
 
 
+def test_new_python_packages_are_fetched_while_the_old_router_still_runs(checkout):
+    """Over a weak link that takes minutes, and a link that is cut leaves everything as it was."""
+    code, calls, text = checkout(NEW_PACKAGES="1")
+    fetched = next(i for i, line in enumerate(calls) if line.startswith("pip download "))
+    installed = next(line for line in calls[calls.index("router-down"):] if line.startswith("pip install "))
+    assert code == 0 and fetched < calls.index("router-down") and "--no-index" in installed and _runs(calls), "\n".join(calls) + text[-1500:]
+
+
+def test_packages_that_can_not_be_fetched_touch_nothing(checkout):
+    code, calls, text = checkout(NEW_PACKAGES="1", FAIL="download")
+    assert code != 0 and "router-down" not in calls, "\n".join(calls) + text[-1500:]
+
+
+def test_nothing_is_fetched_when_the_packages_are_here(checkout):
+    code, calls, _ = checkout()
+    assert code == 0 and not any(line.startswith("pip download") for line in calls)
+
+
+def test_a_router_of_edge_py_is_updated_by_edge_py(checkout, tmp_path):
+    """This script would look for its services in the wrong place and stop nothing it knows."""
+    settings = next(tmp_path.glob("**/compose/.env"))
+    settings.write_text(settings.read_text() + "EDGE_INSTALLED_BY=edge.py\n")
+    code, calls, text = checkout("--to", "v2")
+    assert code == 0 and calls == ["edge.py update --yes --to v2"], "\n".join(calls) + text[-1500:]
+
+
 def test_a_router_image_that_is_here_is_not_built_again(checkout):
     """From source it takes half an hour and hundreds of megabytes: an edge in the field that got its image from elsewhere has no build cache."""
     code, calls, text = checkout(ROUTER="docker", HAS_IMAGE="1", EFDI_UPDATE_MIN_FREE_MB="0")
@@ -125,6 +153,14 @@ def test_a_patched_router_config_does_not_end_the_update(checkout):
 def test_a_step_that_fails_after_the_shutdown_leaves_the_router_running(checkout, step):
     _, calls, text = checkout(FAIL=step)
     assert _runs(calls), text[-1500:]
+
+
+def test_the_note_of_the_finished_version_is_on_the_disk_at_the_end(checkout, tmp_path):
+    """A power cut in the next half minute left files empty."""
+    _script(tmp_path / "bin/sync", f'echo "sync $(cat {tmp_path}/state/deployed-commit 2>/dev/null)" >> {tmp_path}/calls')
+    git, _ = _offer(tmp_path, "health.sh", "true\n")
+    code, calls, text = checkout()
+    assert code == 0 and "sync " in calls and calls.index("sync ") < calls.index("router-down") and calls[-1] == f"sync {git('rev-parse', 'HEAD')}", (calls, text[-1500:])
 
 
 def _offer(tmp_path, script: str, text: str) -> tuple:

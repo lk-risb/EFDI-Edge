@@ -75,6 +75,17 @@ def test_move_forward_then_back_and_remember(repos):
     assert "no earlier version" in sh(repos, 'release_target origin/main "" 1 missing-file').stderr
 
 
+def test_what_git_fetched_survives_a_power_cut(repos, monkeypatch):
+    """Git leaves tags and links to the system: after a power cut they had 0 bytes and no later fetch worked."""
+    assert sh(repos, "git config core.fsync").stdout.strip() == "all"
+    ansible = f"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0=token; . {LIB}; "      # it gives its settings the same way
+    assert sh(repos, ansible + "git config http.extraheader; git config core.fsync").stdout.split() == ["token", "all"]
+    monkeypatch.syspath_prepend(str(ROOT / "compose/control"))
+    import edge_release
+    monkeypatch.setattr(edge_release, "ROOT", repos)
+    assert edge_release.git("config", "core.fsync").stdout.strip() == "all"
+
+
 def test_a_checkout_that_was_installed_at_a_tag_can_be_updated(repos, tmp_path):
     """`git clone --branch <tag>` and Ansible with a tag leave it on no branch, and an update needs to know what it follows."""
     at_tag = tmp_path / "at-tag"
@@ -239,3 +250,22 @@ def test_an_update_does_not_stash_the_link():
     """After a move whose fetch failed the link differs from the folder. git stash cannot hold that, and the drop after it would end the update."""
     text = (ROOT / "scripts" / "update.sh").read_text(encoding="utf-8")
     assert 'if [ -n "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ]' in text
+
+
+def test_a_new_version_is_on_the_disk_before_anything_goes_on(linked, tmp_path, monkeypatch):
+    """git leaves the files in memory: a power cut in the next half minute left some of them empty."""
+    work, (_, one, two), _ = linked
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/sync").write_text(f'#!/bin/sh\ncat transformer/main.py >> {tmp_path}/synced\n')
+    (tmp_path / "bin/sync").chmod(0o755)
+    assert sh(work, f"PATH={tmp_path}/bin:$PATH; release_apply {one}").returncode == 0
+    assert (tmp_path / "synced").read_text().strip() == main_py(work) == "module 1"
+    monkeypatch.syspath_prepend(str(ROOT / "compose/control"))
+    import edge_release      # the same for a router that scripts/edge.py installed
+    found = []
+    monkeypatch.setattr(edge_release, "ROOT", work)
+    monkeypatch.setattr(edge_release.os, "sync", lambda: found.append(main_py(work)))
+    monkeypatch.setattr(edge_release.os, "fsync", lambda _: found.append("fsync"))
+    edge_release.move(two)
+    edge_release.put_file(str(tmp_path / "deployed-commit"), two)
+    assert found == ["module 2", "fsync"]

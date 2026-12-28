@@ -17,6 +17,10 @@
 # Tags are checked with `git verify-tag` against a signers file (SSH signatures: git config gpg.format ssh, allowed signers file). Without a
 # signers file a tag is REFUSED, with no way around it (a check that can be switched off is the same as no check). Moving to the branch tip is not a tag.
 
+# Git writes tags and links without waiting for the disk: after a power cut they had 0 bytes, and no fetch worked again. Ansible gives settings this way too.
+_n="${GIT_CONFIG_COUNT:-0}"
+export "GIT_CONFIG_KEY_$_n=core.fsync" "GIT_CONFIG_VALUE_$_n=all" "GIT_CONFIG_COUNT=$((_n + 1))"
+
 release_describe() {
     git describe --tags --always 2>/dev/null || git rev-parse --short HEAD
 }
@@ -95,7 +99,7 @@ release_apply() {
     else
         git merge --ff-only "$target" >/dev/null || return 1
     fi
-    release_modules && return 0
+    release_modules && { sync; return 0; }      # git does not wait for the disk: a power cut now would leave empty files
     [ "$old" = "$(git rev-parse HEAD)" ] || { git reset --hard -q "$old" && release_modules; }
     return 1
 }

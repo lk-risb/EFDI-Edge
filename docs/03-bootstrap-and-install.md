@@ -58,6 +58,8 @@ EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> 
 
 `cert-renewer` renews when a third of the certificate's life is left and restarts the router. Check `<POD_STATE_DIR>/logs/cert-renewer.log`. An expired certificate needs a new token.
 
+A CA shows its encrypted signing keys to whoever reaches it. A router that must not reach a CA renews at an efdi-join service instead: set `EFDI_RENEW_URLS` in `compose/.env` (addresses separated by spaces) and restart `cert-renewer`. The router makes a new key and sends the request to `<address>/certificate`. The service knows the router by its address, so an expired certificate is renewed too. The old certificate stays in use until a new one has passed the check. The first certificate still comes from the CA or as files.
+
 ## Firewall
 
 Debian has no firewall by default. `bootstrap.sh`, `install.sh` and the Ansible playbook set one when there is none. After `scripts/edge.py`, on a router installed before this, or after a change of ports, run:

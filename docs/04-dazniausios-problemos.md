@@ -45,7 +45,7 @@ scripts/update.sh --rollback      # versija prieš paskutinį atnaujinimą
 | `--os-only` | atnaujina tik OS'ą |
 | `--force` | perbuild'ina ir perkrauna, nors niekas nepasikeitė |
 
-- Atnaujinimas sustabdo paslaugas, atnaujina, paleidžia ir patikrina Zenoh sesiją. Jei naujos versijos router'is ar paslaugos neveikia, pats grįžta prie ankstesnės versijos ir baigia su klaida. Jei ką nors randa tik health check, pavyzdžiui, pilną diską, nauja versija lieka.
+- Atnaujinimas pirma viską atsisiunčia, kol veikia senoji versija. Tada sustabdo paslaugas, atnaujina, paleidžia ir patikrina Zenoh sesiją. Jei naujos versijos router'is ar paslaugos neveikia, pats grįžta prie ankstesnės versijos ir baigia su klaida. Jei ką nors randa tik health check, pavyzdžiui, pilną diską, nauja versija lieka.
 - Router'io image build'inamas tik tada, kai tokiu vardu jo dar nėra; `--force` build'ina iš naujo.
 - `--rollback` git serverio nereikia.
 - Tag'ui reikia pasirašytojų failo (`EFDI_ALLOWED_SIGNERS`, `<POD_STATE_DIR>/allowed_signers` arba `<POD_STATE_DIR>/zenoh/allowed_signers`). Praleisti tikrinimo negalima. Šį sąrašą router'iui atsiunčia gateway'as.

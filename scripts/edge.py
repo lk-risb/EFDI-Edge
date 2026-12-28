@@ -5,6 +5,7 @@
   python3 scripts/edge.py install --join <file>     the same with the join file of a T2: it asks only for the data ports
   python3 scripts/edge.py configure    only the questions again (ports, name, where the data goes)
   <Python of compose/venv> scripts/edge.py run      run it here; Ctrl-C stops it (install prints the whole command)
+  <Python of compose/venv> scripts/edge.py update --to <tag>     moves the router that runs to a signed release; back when it does not start
   python3 scripts/edge.py routes       what the translator reads with the settings in the environment (for scripts/start.sh)
 
 It takes data from sensors on the network (UDP) and from programs on this machine, translates it, and keeps it on a Zenoh router that only this machine
@@ -358,7 +359,7 @@ def configure(join: dict | None = None) -> None:
               "EFDI_CERT_DIR": str(folder), "ZENOH_FABRIC_ENDPOINT": onward, "ZENOH_LOCAL_TCP_PORT": port, "ZENOH_LOCAL_ENDPOINT": f"tcp/127.0.0.1:{port}",
               "EFDI_STEP_CA_URL": ca, "UDP_INGRESS_PORT": network, "UDP_INGRESS_BIND": bind, "UDP_INGRESS_ALLOW_SOURCE": allow, "EDGE_LOCAL_PORTS": inside,
               "UDP_INGRESS_DISPATCH": had("UDP_INGRESS_DISPATCH", "asterix,cot,nvg,json"), "EDGE_INSTALLED_BY": "edge.py",
-              **{key: value for key in ("UDP_INGRESS_MULTICAST_GROUP", "UDP_INGRESS_MULTICAST_INTERFACE")
+              **{key: value for key in ("UDP_INGRESS_MULTICAST_GROUP", "UDP_INGRESS_MULTICAST_INTERFACE", "EFDI_RENEW_URLS")
                  if (value := os.environ.get(key) or heard.get(key) or old.get(key))}}
     if f"{had('NAMESPACE_PREFIX')}/{had('PARTNER_NAMESPACE')}" != root or (mode != "standalone" and had("EDGE_MODE") == "standalone"):
         (state / "edge-control.counter").unlink(missing_ok=True)      # the approval of the gateway was for the name before
@@ -573,12 +574,45 @@ def update(state: Path, serve_process, end, stopping: threading.Event) -> subpro
     code = 1 if error else 0
     if not error:
         edge_release.put_file(str(state / "previous-version"), job["old"] + "\n")
+        edge_release.put_file(str(state / "deployed-commit"), edge_release.head() + "\n")      # as scripts/update.sh does
     edge_release.put_file(str(state / "last-update.json"),
                           json.dumps({"state": "done", "to": job["to"], "rc": code, "at": int(time.time()), **({"error": error[-500:]} if error else {})}))
     with open(state / "deploy-history.jsonl", "a", encoding="utf-8") as ledger:
         ledger.write(json.dumps({"action": "update", "ref": job["to"], "rc": code, "state": "failed" if code else "done", "ts": int(time.time())}) + "\n")
     (state / "update.json").unlink()
     return child
+
+
+def ask_update(words: list[str]) -> None:
+    """What the command `update` of a gateway does, asked for on this machine. Waits for the end."""
+    state, back = check(), "--rollback" in words
+    tag = words[words.index("--to") + 1] if "--to" in words[:-1] else None
+    if not tag and not back:
+        stop("Which release? edge.py update --to <tag>, or --rollback")
+    if (state / "update.json").exists():
+        stop("An update runs here already.")
+    try:
+        commit, label = edge_release.target(tag, back, str(state))
+    except ValueError as reason:
+        stop(str(reason))
+    deployed, result, request = state / "deployed-commit", state / "last-update.json", state / "request.json"
+    if commit == edge_release.head() and deployed.is_file() and deployed.read_text(encoding="utf-8").strip() == commit:
+        print(f"Already at {label}")
+        return
+    edge_release.put_file(str(result), json.dumps({"state": "running", "to": label, "at": int(time.time())}))
+    edge_release.put_file(str(request), json.dumps({"update": commit, "to": label, "back": back}))
+    last = time.monotonic() + 30
+    while request.exists():
+        if time.monotonic() > last:
+            request.unlink(missing_ok=True)
+            result.unlink(missing_ok=True)
+            stop("The router does not run here, so it was not updated. Start it first.")
+        time.sleep(0.5)
+    while (done := json.loads(result.read_text(encoding="utf-8")))["state"] != "done":
+        time.sleep(1)
+    if done["rc"]:
+        stop(f"Not updated to {label}: {done.get('error')}")
+    print(f"Updated to {label}")
 
 
 def refresh(before: str) -> None:
@@ -665,7 +699,7 @@ def serve() -> None:
                     print(f"{name} ended ({process.returncode}), starting it again; see {logs / (name + '.log')}", flush=True)
                     steady_since = time.monotonic()
                     start(name)
-            if found.get("EFDI_STEP_CA_URL") and found.get("ZENOH_FABRIC_ENDPOINT") and time.monotonic() >= renew_at:
+            if (found.get("EFDI_STEP_CA_URL") or found.get("EFDI_RENEW_URLS")) and found.get("ZENOH_FABRIC_ENDPOINT") and time.monotonic() >= renew_at:
                 renew_at = time.monotonic() + RENEW_CHECK_S
                 if renewed(found):
                     end("router")
@@ -682,9 +716,11 @@ def renewed(found: dict[str, str]) -> bool:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import step_ca
     folder, name = Path(found["EFDI_CERT_DIR"]), found["PARTNER_NAMESPACE"]
-    urls = [found["EFDI_STEP_CA_URL"], *found.get("EFDI_STEP_CA_URLS", "").split()]
+    files = folder / "efdi-ca-root.pem", folder / f"{name}-cert.pem", folder / f"{name}-key.pem"
     try:
-        return step_ca.renew(urls, folder / "efdi-ca-root.pem", folder / f"{name}-cert.pem", folder / f"{name}-key.pem")
+        if found.get("EFDI_RENEW_URLS"):
+            return step_ca.renew_at(found["EFDI_RENEW_URLS"].split(), *files)
+        return step_ca.renew([found["EFDI_STEP_CA_URL"], *found.get("EFDI_STEP_CA_URLS", "").split()], *files)
     except (OSError, ValueError) as exc:
         print(f"the certificate was not renewed, trying again in {RENEW_CHECK_S // 60} minutes: {exc}", flush=True)
         return False
@@ -709,6 +745,8 @@ def main() -> None:
         run()
     elif command == "serve":
         serve()
+    elif command == "update":
+        ask_update(sys.argv[2:])
     elif command == "refresh":
         refresh(sys.argv[2])
     elif command == "routes":

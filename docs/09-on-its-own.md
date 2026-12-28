@@ -39,7 +39,7 @@ It installs the packages into `compose/venv`, asks the questions below, and prin
 |---|---|
 | Change the answers | `python3 scripts/edge.py configure`, then start the router again |
 | Run it in this window | `compose/venv/bin/python scripts/edge.py run` (Windows: `compose\venv\Scripts\python.exe scripts\edge.py run`); Ctrl-C stops it |
-| Update | a signed command (below), or `git pull --recurse-submodules` and then `python3 scripts/edge.py install` |
+| Update | a signed command (below), or `compose/venv/bin/python scripts/edge.py update --to <tag>` while the router runs. Both take signed releases only, and go back when the new version does not start. `--rollback` goes to the version before |
 | Look for a fault | `<POD_STATE_DIR>/logs/`: `router.log`, `data-ports.log`, `translate.log`, `commands.log`, `update.log` |
 
 ## Join a T2

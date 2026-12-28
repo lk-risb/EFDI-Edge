@@ -58,6 +58,8 @@ EFDI_STEP_TOKEN=<token> scripts/pki/request-cert.sh <ca-url> <root-fingerprint> 
 
 `cert-renewer` atnaujina likus trečdaliui sertifikato galiojimo ir perkrauna router'į. Žiūrėkite `<POD_STATE_DIR>/logs/cert-renewer.log`. Pasibaigusiam sertifikatui reikia naujo token'o.
 
+CA rodo savo užšifruotus pasirašymo raktus kiekvienam, kas ją pasiekia. Router'is, kuris neturi pasiekti CA, sertifikatą atnaujina per efdi-join servisą: `compose/.env` faile nustatykite `EFDI_RENEW_URLS` (adresai atskirti tarpais) ir perkraukite `cert-renewer`. Router'is sukuria naują raktą ir siunčia užklausą į `<adresas>/certificate`. Servisas router'į atpažįsta pagal adresą, todėl atnaujina ir pasibaigusį sertifikatą. Senasis sertifikatas naudojamas tol, kol naujasis praeina patikrą. Pirmasis sertifikatas vis tiek gaunamas iš CA arba kaip failai.
+
 ## Firewall'as
 
 Debian pagal nutylėjimą firewall'o neturi. Jei jo nėra, jį nustato `bootstrap.sh`, `install.sh` ir Ansible playbook'as. Po `scripts/edge.py`, anksčiau įdiegtame router'yje arba pakeitus port'us paleiskite:

@@ -62,6 +62,7 @@
     UDP_INGRESS_MULTICAST_GROUP: "{{ efdi_udp_multicast_group | default('') }}"
     UDP_INGRESS_MULTICAST_INTERFACE: "{{ efdi_udp_multicast_interface | default('') }}"
     EFDI_STEP_CA_URL: "{{ efdi_step_ca_url }}"      # so cert-renewer renews the certificate by itself
+    EFDI_RENEW_URLS: "{{ efdi_renew_urls | default('') }}"      # or these services do, for a router that may not reach the CA (docs/03)
 
 - name: Tell update.sh where the gateway is (it fetches the Forgejo read credential from there; nothing secret is stored on the router)
   ansible.builtin.lineinfile:

@@ -607,6 +607,41 @@ def test_an_update_goes_to_a_signed_tag_only_and_back_when_it_does_not_start(tmp
     assert wait_for(lambda: git(clone, "rev-parse", "HEAD") == second and outcome("v2"), 90), logs(state)
 
 
+def test_an_update_from_this_machine_is_the_same_as_the_command(tmp_path, pki, started, releases):
+    """For a machine that updates its routers itself (ansible, Semaphore). It waits for the end, and says how it ended with its exit code."""
+    clone, release, allowed = releases
+    release("v-unsigned", signed=False)
+    release("v2")
+    release("v-broken", change=lambda origin: (origin / "compose" / "control" / "edge_control.py").write_text("this is not Python\n"))
+    above = started.above(pki["t2"])
+    edge = clone / "scripts" / "edge.py"
+    state, _ = joined(tmp_path, pki, above, edge=edge)      # nobody gave this router signers: the one who asks does
+    signers = tmp_path / "signers"
+    signers.write_text(allowed)
+
+    def update(*words, **env):
+        done = subprocess.run([sys.executable, str(edge), "update", *words], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=200,
+                              env=clean_env(EDGE_ENV_FILE=str(state / "edge.env"), **env))
+        return done.returncode, done.stdout + done.stderr
+    ours = {"EFDI_ALLOWED_SIGNERS": str(signers)}
+    first = git(clone, "rev-parse", "HEAD")
+    code, text = update("--to", "v2", "--yes", **ours)
+    assert code and "does not run" in text and not (state / "request.json").exists() and git(clone, "rev-parse", "HEAD") == first, text
+    started(state, edge=edge, EDGE_UPDATE_WAIT_S="30")
+    assert above.ready(pki, "gateway4"), logs(state)
+    for words, env, reason in ((("--to", "v-unsigned"), ours, "signed"), (("--to", "v2"), {}, "signe"), ((), ours, "--to")):
+        code, text = update(*words, **env)
+        assert code and reason in text and git(clone, "rev-parse", "HEAD") == first, text
+    code, text = update("--to", "v2", "--yes", **ours)
+    second = git(clone, "rev-parse", "HEAD")
+    assert code == 0 and "v2" in text and second != first and (state / "deployed-commit").read_text().strip() == second, text + logs(state)
+    code, text = update("--to", "v2", **ours)
+    assert code == 0 and "Already" in text, text
+    code, text = update("--to", "v-broken", **ours)
+    assert code and "back on the version before" in text and git(clone, "rev-parse", "HEAD") == second, text + logs(state)
+    assert (state / "deployed-commit").read_text().strip() == second and above.ready(pki, "gateway4"), logs(state)
+
+
 # ── small things that must not come back ─────────────────────────────────────
 
 def test_the_parts_are_listed_without_signalling_a_process(tmp_path, monkeypatch):

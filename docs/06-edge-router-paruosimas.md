@@ -43,7 +43,7 @@ Tai užtikrina gateway'o Zenoh ACL, nustatomas jo Config puslapyje:
 |---|---|
 | Edge'as į gateway'ų | grupės `EDGE` → `GATEWAY`, TCP 7447, viena kryptis (UDP 7449 tik QUIC) |
 | Edge'as į gateway'o konsolę | `EDGE` → `GATEWAY`, TCP 443 (intent, enrollment, deploy kredencialas) |
-| Edge'as į CA | `EDGE` → CA host'as, TCP 9000 (sertifikato atnaujinimas) |
+| Sertifikato atnaujinimas | su `EFDI_RENEW_URLS`: `EDGE` → efdi-join host'ai, TCP 8000. Be jo: `EDGE` → CA host'as, TCP 9000; kas jį pasiekia, gali pasiimti užšifruotus CA raktus |
 | Privatus git remote | `EDGE` → git host'as, TCP 443 |
 | Administravimas | admin grupė → `EDGE`, TCP 22 ir 443 |
 | Edge su edge (tik mesh) | `EDGE` ↔ `EDGE`, TCP 7447 |
@@ -129,7 +129,7 @@ Darykite backup prieš sertifikato keitimą ar config'ą keičiantį atnaujinim�
 
 | Kur | Komanda |
 |---|---|
-| Linux host'as ar pod'as | `scripts/self-destruct.sh` (dry run), `--execute` |
+| Linux host'as ar pod'as | `sudo scripts/self-destruct.sh` (dry run), `--execute`. Be `sudo` servisų failai lieka `/etc/systemd/system` kataloge |
 | RutOS host'as | `sh scripts/router/self-destruct-host.sh`, tada `--execute` |
 
 `--execute` paprašo įrašyti `WIPE <hostname>` arba priima `--confirm "WIPE <hostname>"`. Host script'as turi ir `--discard <device>` (`blkdiscard` skaidiniui, kuriame tik EFDI).

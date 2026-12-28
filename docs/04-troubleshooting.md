@@ -45,7 +45,7 @@ scripts/update.sh --rollback      # the version before the last update
 | `--os-only` | upgrade the OS only |
 | `--force` | rebuild and restart although nothing changed |
 
-- The update stops the services, updates, restarts them and tests a Zenoh session. When the router or the services of the new version do not run, it goes back to the version before by itself and ends with an error. When only the health check finds something, such as a full disk, the new version stays.
+- The update downloads everything first, while the old version runs. Then it stops the services, updates, restarts them and tests a Zenoh session. When the router or the services of the new version do not run, it goes back to the version before by itself and ends with an error. When only the health check finds something, such as a full disk, the new version stays.
 - The router image is built only when there is none with its name; `--force` builds it again.
 - `--rollback` needs no git server.
 - A tag needs a signers file (`EFDI_ALLOWED_SIGNERS`, `<POD_STATE_DIR>/allowed_signers` or `<POD_STATE_DIR>/zenoh/allowed_signers`). There is no way to skip the check. The gateway sends this list to the router.

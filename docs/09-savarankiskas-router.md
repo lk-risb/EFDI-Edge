@@ -39,7 +39,7 @@ Paketai įdiegiami į `compose/venv`, tada užduodami toliau aprašyti klausimai
 |---|---|
 | Pakeisti atsakymus | `python3 scripts/edge.py configure`, tada paleiskite router'į iš naujo |
 | Paleisti šiame lange | `compose/venv/bin/python scripts/edge.py run` (Windows: `compose\venv\Scripts\python.exe scripts\edge.py run`); sustabdo Ctrl-C |
-| Atnaujinti | pasirašyta komanda (žr. žemiau) arba `git pull --recurse-submodules` ir tada `python3 scripts/edge.py install` |
+| Atnaujinti | pasirašyta komanda (žr. žemiau) arba `compose/venv/bin/python scripts/edge.py update --to <tag>`, kai router'is veikia. Abu būdai priima tik pasirašytus release'us ir grįžta atgal, jei nauja versija nestartuoja. `--rollback` grįžta į ankstesnę versiją |
 | Ieškoti gedimo | `<POD_STATE_DIR>/logs/`: `router.log`, `data-ports.log`, `translate.log`, `commands.log`, `update.log` |
 
 ## Prisijungimas prie T2

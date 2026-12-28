@@ -87,9 +87,10 @@ def test_joining_a_gateway_later_closes_the_gate_again(machine):
     assert machine(EDGE_MODE="standalone", UDP_INGRESS_PORT=port)[0] == 0
     certificates(machine.state)
     code, text, settings, router = machine(EDGE_MODE="gateway", UDP_INGRESS_PORT=port, GATEWAY_WEBUI_URL="https://gateway.example.org", ZENOH_FABRIC_ENDPOINT="tls/192.0.2.1:7447",
-                                           EFDI_INSTALL_CONNECT="no")
+                                           EFDI_INSTALL_CONNECT="no", EFDI_RENEW_URLS="http://192.0.2.2:8000 http://192.0.2.3:8000")
     assert code == 0, text[-1500:]
     assert settings["EDGE_MODE"] == "gateway" and settings["GATEWAY_WEBUI_URL"] == "https://gateway.example.org"
+    assert settings["EFDI_RENEW_URLS"] == "http://192.0.2.2:8000 http://192.0.2.3:8000"
     assert 'endpoints: ["tls/192.0.2.1:7447"]' in router and '"wide-interest"]' in router          # the gateway's commands come in
 
 

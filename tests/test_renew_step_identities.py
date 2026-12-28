@@ -13,6 +13,7 @@ from cryptography.x509.oid import NameOID
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "pki" / "renew-step-identities.sh"
+ROUTER = next(line.split()[-1] for line in (ROOT / "compose/docker-compose.yml").read_text(encoding="utf-8").splitlines() if "container_name:" in line)      # the name it has on an edge, not on a gateway
 
 # A stand-in for `docker`: `run ... step ca health --ca-url U` answers per DEAD; `ca renew --ca-url U` refuses per REFUSE, otherwise
 # writes a new certificate into the host directory mounted at /work/certs. Every call is logged.
@@ -59,7 +60,7 @@ def test_an_unreachable_own_ca_is_skipped_and_the_next_one_renews(tmp_path):
     result, calls = rig(tmp_path, DEAD="https://ca4:9000")
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "cert.pem").read_text() == "renewed by https://ca3:9000\n"
-    assert "restart efdi-pod-zenoh-router" in calls and "https://ca2:9000" not in calls
+    assert f"restart {ROUTER}" in calls and "https://ca2:9000" not in calls
 
 
 def test_a_refusal_from_a_ca_that_answers_is_final(tmp_path):
@@ -78,7 +79,7 @@ def test_a_refused_pair_does_not_keep_the_other_ones_new_certificate_from_being_
     pairs = [f"{tmp_path / name}:{tmp_path / 'key.pem'}" for name in ("cert.pem", "second.pem")]
     result = subprocess.run(["bash", str(SCRIPT), "https://ca4:9000", str(tmp_path / "root.pem"), *pairs], env=script_env, capture_output=True, text=True)
     assert result.returncode != 0 and (tmp_path / "cert.pem").read_text().startswith("renewed by")
-    assert "restart efdi-pod-zenoh-router" in (tmp_path / "calls").read_text() and not list(tmp_path.glob("*.needs-restart"))
+    assert f"restart {ROUTER}" in (tmp_path / "calls").read_text() and not list(tmp_path.glob("*.needs-restart"))
 
 
 def test_a_restart_that_failed_is_tried_again(tmp_path):
@@ -86,7 +87,7 @@ def test_a_restart_that_failed_is_tried_again(tmp_path):
     assert result.returncode != 0 and (tmp_path / "cert.pem.needs-restart").exists()
     result, calls = rig(tmp_path)                                                           # a fresh certificate now: nothing to renew, still to load
     assert result.returncode == 0 and not (tmp_path / "cert.pem.needs-restart").exists()
-    assert calls.count("restart efdi-pod-zenoh-router") == 2
+    assert calls.count(f"restart {ROUTER}") == 2
 
 
 def test_every_ca_url_must_be_https(tmp_path):

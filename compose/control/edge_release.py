@@ -21,6 +21,8 @@ def put_file(path: str, text: str, mode: int = 0o644) -> None:
     fresh = path + ".new"
     with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8", newline="\n") as file:
         file.write(text)
+        file.flush()
+        os.fsync(file.fileno())      # else a power cut in the next half minute can leave it empty
     for _ in range(40):
         try:
             os.replace(fresh, path)
@@ -32,7 +34,7 @@ def put_file(path: str, text: str, mode: int = 0o644) -> None:
 
 def git(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+        return subprocess.run(["git", "-c", "core.fsync=all", *args], cwd=ROOT, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(args, 1, "", type(exc).__name__)
@@ -70,7 +72,7 @@ def target(tag: str | None, rollback: bool, state: str) -> tuple[str, str]:
             raise ValueError("no earlier version is recorded")
         _can_move(commit, back=True)
         return commit, "rollback"
-    signers = Path(state, "allowed_signers")
+    signers = Path(os.environ.get("EFDI_ALLOWED_SIGNERS") or Path(state, "allowed_signers"))      # the variable: `edge.py update`, as for scripts/update.sh
     fetched = git("fetch", "--quiet", "--tags", "origin", timeout=FETCH_S).returncode == 0
     commit = git("rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}").stdout.strip()
     if not commit:
@@ -97,6 +99,8 @@ def move(commit: str, back: bool = False) -> None:
         done = git("submodule", "--quiet", "update", "--init", timeout=300) if done.returncode == 0 else done
     if done.returncode:
         raise ValueError("refused: git did not move the checkout: " + done.stderr.strip()[-300:])
+    if hasattr(os, "sync"):      # not on Windows. git leaves the files in memory, and a power cut left some of them empty
+        os.sync()
 
 
 def changed(since: str, *paths: str) -> bool:

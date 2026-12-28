@@ -43,7 +43,7 @@ The gateway's Zenoh ACL, set on its Config page, enforces this:
 |---|---|
 | Edge to gateway | groups `EDGE` → `GATEWAY`, TCP 7447, one-way (UDP 7449 only for QUIC) |
 | Edge to gateway console | `EDGE` → `GATEWAY`, TCP 443 (intent, enrollment, deploy credential) |
-| Edge to CA | `EDGE` → CA host, TCP 9000 (certificate renewal) |
+| Certificate renewal | with `EFDI_RENEW_URLS`: `EDGE` → efdi-join hosts, TCP 8000. Without it: `EDGE` → CA host, TCP 9000; whoever gets there can take the CA's encrypted keys |
 | Private git remote | `EDGE` → git host, TCP 443 |
 | Administration | admin group → `EDGE`, TCP 22 and 443 |
 | Edge to edge (mesh only) | `EDGE` ↔ `EDGE`, TCP 7447 |
@@ -129,7 +129,7 @@ WARNING: these commands cannot be undone. Flash keeps old blocks, so this reduce
 
 | Where | Command |
 |---|---|
-| Linux host or pod | `scripts/self-destruct.sh` (dry run), `--execute` |
+| Linux host or pod | `sudo scripts/self-destruct.sh` (dry run), `--execute`. Without `sudo` the service files in `/etc/systemd/system` stay |
 | RutOS host | `sh scripts/router/self-destruct-host.sh`, then `--execute` |
 
 `--execute` asks you to type `WIPE <hostname>`, or takes `--confirm "WIPE <hostname>"`. The host script also has `--discard <device>` (`blkdiscard` of a partition that holds only EFDI).
