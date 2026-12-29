@@ -1,5 +1,5 @@
-# zenoh 1.10.2-pq-crl-acl: the ONE router image of EFDI (swarm, RouterIN, RouterOUT, the gateway and the edges; registry name
-# efdi-zenoh-router, tag 1.10.2-pq-crl-acl = upstream 1.10.2 + post-quantum key exchange + CRL check + stricter deny rules).
+# zenoh 1.10.2-pq-crl-acl-3: the ONE router image of EFDI (swarm, RouterIN, RouterOUT, the gateway and the edges; registry name
+# efdi-zenoh-router, tag 1.10.2-pq-crl-acl-3 = upstream 1.10.2 + post-quantum key exchange + CRL check + stricter deny rules).
 # zenohd 1.10.2 on Debian 13, built from the upstream tag plus patches/: the rustls aws-lc-rs provider, so every TLS and QUIC
 # link offers hybrid post-quantum key exchange (X25519MLKEM768, SecP256r1MLKEM768) and still falls back to X25519 with a stock zenohd
 # (Edge 1.9.0 and the peers' routers); the TLS/QUIC accept loops no longer pause on one failed handshake; and
@@ -7,6 +7,11 @@
 # listen and connect (zenohd-revocation-1.10.2.patch; an issuer without a CRL in the file is accepted).
 # A deny rule also stops a put, delete, reply or liveliness token whose key only overlaps it (`a/*/c` against a deny on `a/b/**`):
 # zenohd-acl-deny-overlap-1.10.2.patch. Upstream lets it through, so a wildcard put reached keys the sender may not write.
+# A dial or an accept that runs out of time (open_timeout, accept_timeout) after its sender started and before its reader did now closes the
+# link (upstream-2829). Without it the link stays open and sends keepalives, nobody reads it, and the peer refuses every new dial
+# (MAX_LINKS) until one side restarts.
+# An admin query (`@/<zid>/router/**`) no longer holds the lock of the routing tables while it replies (upstream-2619). Without it a declaration at
+# the same moment stops the router for good: it listens, but serves no link and accepts no session.
 # The tag's toolchain is used (rust-toolchain.toml: 1.97.1); cargo runs one job per CPU (router VMs build it on the VM: 4 GB, not measured lower).
 # The storage_manager plugin is built in the same cargo run (a plugin loads only
 # when its rustc, zenoh version and features match zenohd's) and sits in /usr/lib (= /lib, in the gateway's search_dirs); the swarm

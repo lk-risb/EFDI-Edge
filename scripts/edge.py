@@ -206,7 +206,8 @@ def read_join(path: Path) -> dict:
     address = r"[^\s\"\\]+"
     try:
         name, org = join["name"], join["org"]
-        inter = re.fullmatch(re.escape(org) + r"/(inter[0-9]+)/" + re.escape(name), join["root"])
+        t2_name = runpy.run_path(str(COMPOSE / "protocols" / "vendors" / "random" / "edge_commands.py"))["T2_NAME"]
+        inter = re.fullmatch(re.escape(org) + rf"/({t2_name})/" + re.escape(name), join["root"])
         if not (inter and re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", org) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,57}-edge", name)
                 and join["endpoints"] and all(re.fullmatch(rf"(tls|quic)/{address}:[0-9]{{1,5}}", e) for e in join["endpoints"])
                 and re.fullmatch(rf"https://{address}", join["ca_url"]) and re.fullmatch(r"[0-9a-fA-F:]{64,95}", join["ca_fingerprint"])
@@ -218,9 +219,9 @@ def read_join(path: Path) -> dict:
         gateway = [s for s in join["signers"] if set(s) == {"ca", "pattern"}]
         if len(join["signers"]) != (1 if alone else 2) or len(t2) != 1 or t2[0]["names"] != [inter[1]] or (not alone and len(gateway) != 1):
             stop(foreign + "it does not name exactly its own T2" + ("." if alone else " and the gateways."))
-        # <prefix>[0-9]+ only, as the T2 checks it: a freer pattern could name an edge or a T2, and those never command.
+        # <prefix>[0-9]+ only, as the T2 checks it: a freer pattern could name an edge, a T2 or the router of a T2 (`...-router1`), and those never command.
         names = None if alone else gateway[0]["pattern"]
-        if names is not None and (not re.fullmatch(r"[a-z][a-z0-9-]*\[0-9\]\+", names) or re.fullmatch(r"inter[0-9]*\[0-9\]\+", names)):
+        if names is not None and (not re.fullmatch(r"[a-z][a-z0-9-]*\[0-9\]\+", names) or re.fullmatch(r"(inter|.*-router)[0-9]*\[0-9\]\+", names)):
             stop(foreign + "the names it gives for the gateways are not acceptable.")
         mine, theirs = der_of(t2[0]["ca"]), None if alone else der_of(gateway[0]["ca"])
     except (KeyError, TypeError, ValueError, AttributeError):

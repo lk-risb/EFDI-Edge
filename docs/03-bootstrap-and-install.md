@@ -32,7 +32,7 @@ The installer:
 7. Gets the certificate.
 8. Writes the router config and `compose/.env`, then starts the services.
 
-The router image is `efdi-zenoh-router:1.10.2-pq-crl-acl` (`compose/zenoh-router/`, zenohd 1.10.2 with X25519MLKEM768 and X25519 fallback). It runs as 10001:10001.
+The router image is `efdi-zenoh-router:1.10.2-pq-crl-acl-3` (`compose/zenoh-router/`, zenohd 1.10.2 with X25519MLKEM768 and X25519 fallback). It runs as 10001:10001.
 
 On a systemd host the installer enables `efdi-edge.service`, which runs `start.sh --restore` at boot.
 

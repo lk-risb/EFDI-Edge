@@ -1,5 +1,7 @@
 """edge_commands: the shape of the signed commands a gateway sends to an edge router. The same file in the gateway and in the edge."""
 
+import re
+
 import pytest
 
 from protocols.vendors.random import edge_commands as ec
@@ -59,3 +61,16 @@ def test_it_needs_the_standard_library_only():
     tree = ast.parse(open(ec.__file__, encoding="utf-8").read())
     modules = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names] + [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
     assert {m.split(".")[0] for m in modules} <= sys.stdlib_module_names
+
+
+# EFDI-Inter, EFDI-RouterIN and EFDI-Site test their own copy of the pattern with the same names.
+@pytest.mark.parametrize("name", ["inter1", "inter9", "inter999", "u1-inter", "u2-inter", "u3-inter", "u3-north-1-inter", "1-inter"])
+def test_a_t2_name(name):
+    assert re.fullmatch(ec.T2_NAME, name)
+
+
+@pytest.mark.parametrize("name", ["", "inter", "inter0", "inter01", "inter1000", "-inter", "--inter", "a--b-inter", "U1-inter", "u1_inter", "s.p-inter", "u1-inter\n", "inter1\n", "u1-inter/x", "u1-inter*",
+                                  "$*-inter", "u1-inter1", "u1-inter-edge", "inter1-edge", "a-edge", "gateway4", "routerin4", "routerin4-none0", "none0", "swarm4-router1", "u1-inter-router1",
+                                  "inter1-router1"])
+def test_no_other_name_is_a_t2_name(name):
+    assert not re.fullmatch(ec.T2_NAME, name)

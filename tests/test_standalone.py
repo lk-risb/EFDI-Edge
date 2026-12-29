@@ -121,7 +121,7 @@ def test_the_gateways_of_a_t2_may_be_called_something_else(tmp_path):
     assert edge_control.gateway_names(message("plain", "gateway1")) == {"gateway1"}
 
 
-@pytest.mark.parametrize("pattern", [".*", "inter[0-9]+", "inter1[0-9]+", "a-edge", "gateway"])
+@pytest.mark.parametrize("pattern", [".*", "inter[0-9]+", "inter1[0-9]+", "u1-inter-router[0-9]+", "inter1-router[0-9]+", "u1-inter-router1[0-9]+", "u1-inter", "a-edge", "gateway"])
 def test_a_pattern_that_could_name_somebody_else_is_refused(tmp_path, pattern):
     code, text, found, _ = configure(tmp_path, join_file(tmp_path, pattern))
     assert code == 2 and not found, text

@@ -27,8 +27,8 @@ zenoh = pytest.importorskip("zenoh")
 
 ROOT = Path(__file__).resolve().parents[1]
 EDGE = ROOT / "scripts" / "edge.py"
-NAME, TOP = "a-edge", "xx/org/inter1/a-edge"
-IMAGE = "efdi-zenoh-router:1.10.2-pq-crl-acl"
+NAME, TOP = "a-edge", "xx/org/u1-inter/a-edge"
+IMAGE = "efdi-zenoh-router:1.10.2-pq-crl-acl-3"
 ALL_SERVICES = {"zenoh", "edge-udp-ingress", "presence", "edge-control"}
 
 
@@ -75,8 +75,8 @@ def files(folder, name, pair, root=None):
 def pki():
     t2, efdi = make("t2-root"), make("efdi-root")
     return {"t2": t2, "efdi": efdi,
-            "inter1": make("inter1", t2), "gateway4": make("gateway4", efdi), "gateway1": make("gateway1", efdi),
-            "gateway4-of-t2": make("gateway4", t2), "inter1-of-efdi": make("inter1", efdi), "inter2": make("inter2", t2)}
+            "u1-inter": make("u1-inter", t2), "u1-inter-router1": make("u1-inter-router1", t2), "gateway4": make("gateway4", efdi), "gateway1": make("gateway1", efdi),
+            "gateway4-of-t2": make("gateway4", t2), "u1-inter-of-efdi": make("u1-inter", efdi), "u2-inter": make("u2-inter", t2)}
 
 
 def fingerprint(pair):
@@ -86,7 +86,7 @@ def fingerprint(pair):
 def join_file(path, pki, port, **changes):
     content = {"version": 1, "name": NAME, "org": "xx/org", "root": TOP, "endpoints": [f"tls/127.0.0.1:{port}"], "ca_url": "https://127.0.0.1:9",
                "ca_fingerprint": fingerprint(pki["t2"]), "allowed_signers": "",
-               "signers": [{"ca": pem(pki["t2"][0]), "names": ["inter1"]}, {"ca": pem(pki["efdi"][0]), "pattern": "gateway[0-9]+"}]}
+               "signers": [{"ca": pem(pki["t2"][0]), "names": ["u1-inter"]}, {"ca": pem(pki["efdi"][0]), "pattern": "gateway[0-9]+"}]}
     content.update(changes)
     path.write_text(json.dumps({k: v for k, v in content.items() if v is not None}))
     return path
@@ -253,7 +253,7 @@ def test_a_join_file_answers_everything_but_the_data_ports(tmp_path, pki):
     inside = free_port()
     code, text, found = configure(state, "--join", str(path), typed=f"none\nudp:{inside}\n")      # two questions: more would end the input and fail
     assert code == 0, text
-    assert (found["EDGE_MODE"], found["PARTNER_NAMESPACE"], found["NAMESPACE_PREFIX"]) == ("t2", NAME, "xx/org/inter1")
+    assert (found["EDGE_MODE"], found["PARTNER_NAMESPACE"], found["NAMESPACE_PREFIX"]) == ("t2", NAME, "xx/org/u1-inter")
     assert (found["ZENOH_FABRIC_ENDPOINT"], found["EFDI_STEP_CA_URL"], found["EDGE_LOCAL_PORTS"]) == ("tls/127.0.0.1:7447", "https://127.0.0.1:9", f"udp:{inside}")
     signers = json.loads((state / "command-signers.json").read_text())["signers"]
     assert [(s.get("names"), s.get("gateway")) for s in signers] == [(None, True)]
@@ -281,14 +281,17 @@ def jwt(**claims):
     ({"ca_fingerprint": "0" * 64}, FOREIGN),
     ({"token": jwt(sub="b-edge", exp=4_000_000_000)}, FOREIGN),
     ({"token": jwt(sub=NAME, exp=1_000_000_000)}, "too old"),
+    ({"root": "xx/org/u1-inter-router1/a-edge"}, DAMAGED),
+    ({"root": "xx/org/U1-inter/a-edge"}, DAMAGED),
+    ({"root": "xx/org/u2-inter/a-edge"}, FOREIGN),
     ({"signers": "PATTERN"}, FOREIGN),
     ({"signers": "NAMES"}, FOREIGN),
     ({"signers": "SAME-CA"}, FOREIGN)])
 def test_a_damaged_old_or_foreign_join_file_is_refused_in_one_sentence(tmp_path, pki, changes, reason):
     t2, efdi = pem(pki["t2"][0]), pem(pki["efdi"][0])
-    wrong = {"PATTERN": [{"ca": t2, "names": ["inter1"]}, {"ca": efdi, "pattern": ".*"}],
-             "NAMES": [{"ca": t2, "names": ["inter1", "gateway4"]}, {"ca": efdi, "pattern": "gateway[0-9]+"}],
-             "SAME-CA": [{"ca": t2, "names": ["inter1"]}, {"ca": t2, "pattern": "gateway[0-9]+"}]}
+    wrong = {"PATTERN": [{"ca": t2, "names": ["u1-inter"]}, {"ca": efdi, "pattern": ".*"}],
+             "NAMES": [{"ca": t2, "names": ["u1-inter", "gateway4"]}, {"ca": efdi, "pattern": "gateway[0-9]+"}],
+             "SAME-CA": [{"ca": t2, "names": ["u1-inter"]}, {"ca": t2, "pattern": "gateway[0-9]+"}]}
     if isinstance(changes.get("signers"), str):
         changes = {"signers": wrong[changes["signers"]]}
     state = tmp_path / "state"
@@ -328,7 +331,7 @@ def t2_router(request, tmp_path, pki, started):
     above = started.above(pki["t2"], request.param)
     state, _ = joined(tmp_path, pki, above)
     started(state)
-    assert wait_for(lambda: above.send(pki, "inter1", wait=2), 45), logs(state)      # refused, so it opens nothing
+    assert wait_for(lambda: above.send(pki, "u1-inter", wait=2), 45), logs(state)      # refused, so it opens nothing
     return above, state
 
 
@@ -341,7 +344,7 @@ def test_a_gateway_is_answered_and_the_router_says_what_is_alive(t2_router, pki)
 
 def test_only_a_gateway_of_efdi_commands_a_router_behind_a_t2(t2_router, pki):
     above, _ = t2_router
-    for signer in ("inter1", "gateway4-of-t2", "inter1-of-efdi", "inter2"):
+    for signer in ("u1-inter", "u1-inter-router1", "gateway4-of-t2", "u1-inter-of-efdi", "u2-inter"):
         answer = above.send(pki, signer)
         assert answer and "refused" in answer, (signer, answer)
 
@@ -386,7 +389,7 @@ def upward(tmp_path, pki, above, mode):
         return joined(tmp_path, pki, above)[0]
     state = tmp_path / "state"
     files(state / "certs" / "efdi", NAME, make(NAME, pki["t2"]), pki["t2"])
-    code, text, _ = configure(state, EDGE_MODE="standalone", PARTNER_NAMESPACE=NAME, NAMESPACE_PREFIX="xx/org/inter1", EDGE_LOCAL_PORTS=f"udp:{free_port()}",
+    code, text, _ = configure(state, EDGE_MODE="standalone", PARTNER_NAMESPACE=NAME, NAMESPACE_PREFIX="xx/org/u1-inter", EDGE_LOCAL_PORTS=f"udp:{free_port()}",
                               ZENOH_FABRIC_ENDPOINT=f"tls/127.0.0.1:{above.tls}")
     assert code == 0, text
     return state
@@ -439,7 +442,7 @@ def test_no_sensor_data_leaves_before_the_gateway_approves(t2_router, pki):
             for number in range(count):
                 out.sendto(json.dumps({"id": str(number)}).encode(), ("127.0.0.1", port))
                 time.sleep(0.3)
-    assert "refused" in above.send(pki, "inter1") and wait_for(lambda: f"{TOP}/_meta/streams" in above.seen, 20), logs(state)
+    assert "refused" in above.send(pki, "u1-inter") and wait_for(lambda: f"{TOP}/_meta/streams" in above.seen, 20), logs(state)
     send(8)
     assert raw() == [] and "dropped" in logs(state), (raw(), logs(state))
     assert above.send(pki, "gateway4")["ok"]
@@ -451,7 +454,7 @@ def test_no_sensor_data_leaves_before_the_gateway_approves(t2_router, pki):
     assert held["ok"] and held["was_open"] is True, held
     time.sleep(1.5)
     before = len(raw())
-    assert "refused" in above.send(pki, "inter1")
+    assert "refused" in above.send(pki, "u1-inter")
     send(6)
     assert len(raw()) == before, logs(state)
     assert above.send(pki, "gateway4", "hold")["was_open"] is False
@@ -490,7 +493,7 @@ def test_nothing_but_commands_comes_down(t2_router, pki):
     came = []
     here.declare_subscriber(f"{TOP}/**", lambda sample: came.append(str(sample.key_expr)))
     time.sleep(1)
-    for key in (f"{TOP}/raw/x", f"{TOP}/ctl/status", f"{TOP}/_meta/streams", "xx/org/inter1/b-edge/ctl/cmd", f"{TOP}/x/y"):
+    for key in (f"{TOP}/raw/x", f"{TOP}/ctl/status", f"{TOP}/_meta/streams", "xx/org/u1-inter/b-edge/ctl/cmd", f"{TOP}/x/y"):
         above.session.put(key, b"from above")
     above.session.put(f"{TOP}/ctl/cmd", b"not a command")
     assert wait_for(lambda: f"{TOP}/ctl/cmd" in came, 10), logs(state)
@@ -504,12 +507,12 @@ def test_a_router_of_a_gateway_takes_the_gateway_commands(tmp_path, pki, started
     above = started.above(pki["efdi"])
     state = tmp_path / "state"
     files(state / "certs" / "efdi", NAME, make(NAME, pki["efdi"]), pki["efdi"])
-    code, text, found = configure(state, EDGE_MODE="gateway", PARTNER_NAMESPACE=NAME, NAMESPACE_PREFIX="xx/org/inter1", EDGE_LOCAL_PORTS=f"udp:{free_port()}",
+    code, text, found = configure(state, EDGE_MODE="gateway", PARTNER_NAMESPACE=NAME, NAMESPACE_PREFIX="xx/org/u1-inter", EDGE_LOCAL_PORTS=f"udp:{free_port()}",
                                   ZENOH_FABRIC_ENDPOINT=f"tls/127.0.0.1:{above.tls}")
     assert code == 0 and "cannot manage" not in text, text
     started(state)
     assert above.ready(pki, "gateway1"), logs(state)
-    assert "refused" in above.send(pki, "inter1-of-efdi")
+    assert "refused" in above.send(pki, "u1-inter-of-efdi")
 
 
 # ── update ───────────────────────────────────────────────────────────────────
@@ -708,7 +711,7 @@ def test_the_token_makes_the_certificate_and_commands_work_after_its_renewal(tmp
         assert wait_for(lambda: step("step ca health").returncode == 0, 30)
         token = made(NAME)
         path = join_file(tmp_path / "a.join.json", pki, tls, ca_url=f"https://127.0.0.1:{port}", ca_fingerprint=der, token=token,
-                         signers=[{"ca": root, "names": ["inter1"]}, {"ca": pem(pki["efdi"][0]), "pattern": "gateway[0-9]+"}])
+                         signers=[{"ca": root, "names": ["u1-inter"]}, {"ca": pem(pki["efdi"][0]), "pattern": "gateway[0-9]+"}])
         state = tmp_path / "state dir"
         code, text, _ = configure(state, "--join", str(path), EDGE_LOCAL_PORTS=f"udp:{free_port()}")
         assert code == 0, text

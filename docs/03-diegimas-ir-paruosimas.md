@@ -32,7 +32,7 @@ Installer'is:
 7. Gauna sertifikatą.
 8. Įrašo router'io config'ą ir `compose/.env`, tada paleidžia paslaugas.
 
-Router'io image'as: `efdi-zenoh-router:1.10.2-pq-crl-acl` (`compose/zenoh-router/`, zenohd 1.10.2 su X25519MLKEM768 ir X25519 fallback'u). Jis veikia kaip 10001:10001.
+Router'io image'as: `efdi-zenoh-router:1.10.2-pq-crl-acl-3` (`compose/zenoh-router/`, zenohd 1.10.2 su X25519MLKEM768 ir X25519 fallback'u). Jis veikia kaip 10001:10001.
 
 Host'e su systemd installer'is įjungia `efdi-edge.service`, kuris boot'o metu paleidžia `start.sh --restore`.
 

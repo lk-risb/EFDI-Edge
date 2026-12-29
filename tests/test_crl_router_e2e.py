@@ -15,7 +15,7 @@ import time
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-IMAGE = os.environ.get("EFDI_ZENOH_ROUTER_TAG", "efdi-zenoh-router:1.10.2-pq-crl-acl")
+IMAGE = os.environ.get("EFDI_ZENOH_ROUTER_TAG", "efdi-zenoh-router:1.10.2-pq-crl-acl-3")
 EDGE_TLS, EDGE_LOCAL = 17592, 17593
 E2E = os.environ.get("EFDI_E2E") == "1" and all(shutil.which(t) for t in ("docker", "openssl", "envsubst"))
 

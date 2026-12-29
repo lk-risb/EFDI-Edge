@@ -14,12 +14,12 @@
 
 services:
   zenoh-router:
-    # zenoh 1.10.2-pq-crl-acl: the one EFDI router image (Debian 13, zenohd 1.10.2 + patches/: hybrid PQ key exchange; storage_manager plugin
+    # zenoh 1.10.2-pq-crl-acl-3: the one EFDI router image (Debian 13, zenohd 1.10.2 + patches/: hybrid PQ key exchange; storage_manager plugin
     # built with it). compose/zenoh-router/Dockerfile is byte-identical to EFDI-Gateway compose/zenoh-router/ and EFDI-RouterIN/OUT
-    # docker/zenoh/. Registry copies: registry.example.org/efdi/efdi-zenoh-router:1.10.2-pq-crl-acl, ghcr.io/lk-risb/efdi-zenoh-router:1.10.2-pq-crl-acl
+    # docker/zenoh/. Registry copies: registry.example.org/efdi/efdi-zenoh-router:1.10.2-pq-crl-acl-3, ghcr.io/lk-risb/efdi-zenoh-router:1.10.2-pq-crl-acl-3
     # (set EFDI_ZENOH_ROUTER_TAG to one to pull instead of build).
     build: ./zenoh-router
-    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq-crl-acl}
+    image: ${EFDI_ZENOH_ROUTER_TAG:-efdi-zenoh-router:1.10.2-pq-crl-acl-3}
     container_name: efdi-edge-zenoh-router
     init: true          # as process 1 zenohd ignores the stop signal, and each restart takes 10 s longer
     # uid 10001 with gid 10001: the router's files are group 10001 (scripts/update.sh, request-cert.sh).

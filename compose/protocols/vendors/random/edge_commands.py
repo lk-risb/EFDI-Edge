@@ -24,6 +24,9 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")      # the form only: which s
 TAG_RE = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
 WIPE_RE = re.compile(r"^WIPE [A-Za-z0-9._-]{1,255}$")       # a hostname: up to 255 characters
 
+# The name of a T2: `<unit>-inter`, for example u1-inter, or inter<N>. EFDI-Inter, EFDI-RouterIN, EFDI-RouterOUT and EFDI-Site have the same pattern.
+T2_NAME = r"(?:inter[1-9][0-9]{0,2}|[a-z0-9]+(?:-[a-z0-9]+)*-inter)"
+
 
 def _whole(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)

@@ -134,7 +134,7 @@ def test_a_changed_router_image_has_a_new_name():
     files = sorted(p for p in folder.rglob("*") if p.is_file())
     digest = hashlib.sha256(b"".join(str(p.relative_to(folder)).encode() + p.read_bytes() for p in files)).hexdigest()[:16]
     image = re.search(r"image: \S*(efdi-zenoh-router:[^}\s]+)", (ROOT / "compose" / "docker-compose.yml").read_text())[1]
-    assert (image, digest) == ("efdi-zenoh-router:1.10.2-pq-crl-acl", "611e7fce6c49aca1"), "give the image a new name in docker-compose.yml, then write both here"
+    assert (image, digest) == ("efdi-zenoh-router:1.10.2-pq-crl-acl-3", "5e2257c148f6a4c6"), "give the image a new name in docker-compose.yml, then write both here"
 
 
 def test_a_router_image_that_does_not_build_touches_nothing(checkout):
