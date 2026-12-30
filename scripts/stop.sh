@@ -13,47 +13,17 @@ COMPOSE_DIR="$SCRIPT_DIR/compose"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
 MODE="${1:-all}"
 
-# ── Load .env (safe — no shell re-parsing of values, same as start.sh) ────
-if [[ -f "$ENV_FILE" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line%%$'\r'}"
-        [[ -z "$line" || "$line" == \#* ]] && continue
-        [[ "$line" != *=* ]] && continue
-        key="${line%%=*}"
-        val="${line#*=}"
-        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-        printf -v "$key" '%s' "$val"
-        # shellcheck disable=SC2163  # $key holds a variable NAME (set above via printf -v),
-        # not the value to export — exporting by that name is the intended idiom here.
-        export "$key"
-    done < "$ENV_FILE"
-fi
+# shellcheck source=scripts/_env.sh
+. "$SCRIPT_DIR/scripts/_env.sh"
+# shellcheck source=scripts/_pids.sh
+. "$SCRIPT_DIR/scripts/_pids.sh"
+efdi_load_env "$ENV_FILE"
 
 # Must match start.sh's in-repo default.
 POD_STATE_DIR="${POD_STATE_DIR:-$SCRIPT_DIR/compose/state}"
 PID_DIR="$POD_STATE_DIR/.pids"
 # shellcheck source=scripts/_zenoh.sh
 . "$SCRIPT_DIR/scripts/_zenoh.sh"
-
-# Canonical form of an absolute path (symlinks resolved, the file need not exist); anything else unchanged. Process paths are
-# compared in this form: a service started before the install folder moved keeps the old path in its command line, and the old
-# path is a symlink to the new one. An exact string match took
-# such a process for a stranger, so start.sh launched a second copy of every service and stop.sh could not stop the first.
-_canon() {
-    if [[ "$1" == /* ]]; then realpath -m -- "$1"; else printf '%s\n' "$1"; fi
-}
-
-is_bridge_pid() {
-    local pid="$1" arg compose script_dir
-    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && [[ -r "/proc/$pid/cmdline" ]] || return 1
-    compose=$(_canon "$COMPOSE_DIR"); script_dir=$(_canon "$SCRIPT_DIR")
-    while IFS= read -r -d '' arg; do
-        arg=$(_canon "$arg")
-        # transformer/: routes run compose/../transformer/main.py, outside compose/ once resolved
-        [[ "$arg" == "$compose/"* || "$arg" == "$script_dir/scripts/"* || "$arg" == "$script_dir/transformer/"* ]] && return 0
-    done < "/proc/$pid/cmdline"
-    return 1
-}
 
 stop_scripts() {
     local pattern="${1:-*}"
@@ -62,7 +32,7 @@ stop_scripts() {
         [[ -f "$pid_file" ]] || continue
         name="$(basename "$pid_file" .pid)"
         pid="$(cat "$pid_file")"
-        if is_bridge_pid "$pid"; then
+        if is_bridge_pid "$pid" scripts/pki/renew-step-identities.sh; then      # or any program of compose/ and transformer/: this service alone is a script
             kill "$pid" 2>/dev/null && echo "  [stop] $name (pid $pid)"
         else
             echo "  [gone] $name PID file is stale or belongs to another process"

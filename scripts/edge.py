@@ -719,9 +719,7 @@ def renewed(found: dict[str, str]) -> bool:
     folder, name = Path(found["EFDI_CERT_DIR"]), found["PARTNER_NAMESPACE"]
     files = folder / "efdi-ca-root.pem", folder / f"{name}-cert.pem", folder / f"{name}-key.pem"
     try:
-        if found.get("EFDI_RENEW_URLS"):
-            return step_ca.renew_at(found["EFDI_RENEW_URLS"].split(), *files)
-        return step_ca.renew([found["EFDI_STEP_CA_URL"], *found.get("EFDI_STEP_CA_URLS", "").split()], *files)
+        return step_ca.renew_with(found, *files)
     except (OSError, ValueError) as exc:
         print(f"the certificate was not renewed, trying again in {RENEW_CHECK_S // 60} minutes: {exc}", flush=True)
         return False

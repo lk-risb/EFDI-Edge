@@ -16,13 +16,14 @@
 #   1. firewall first (nftables, inbound default deny): the machine is reachable from the internet before anything else runs
 #   2. join NetBird with the one-off key (scripts/_netbird.sh: signed apt repo, identity check)
 #   3. trust the CA by the fingerprint in the code, make a key here (it never leaves the machine), get the certificate with the token
-#   4. hand over to scripts/install.sh when EFDI_BOOTSTRAP_INSTALL=1 (unattended), else print the command
+#      and put the files where scripts/install.sh takes them from: POD_STATE_DIR/certs/efdi (default ~/efdi-edge-state)
+#   4. hand over to scripts/install.sh when EFDI_BOOTSTRAP_INSTALL=1 (unattended; needs ZENOH_FABRIC_ENDPOINT and, for a gateway,
+#      GATEWAY_WEBUI_URL in the environment), else print the command
 #   5. self-check
-# Tests: tests/test_bootstrap.py (--check, code validation).
+# Tests: tests/test_bootstrap.py.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-ID_DIR="${EFDI_IDENTITY_DIR:-/etc/efdi/identity}"
 CHECK_ONLY=0
 if [[ "${1:-}" == "--check" ]]; then CHECK_ONLY=1; shift; fi
 
@@ -90,6 +91,13 @@ fi
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 grep -qi '^ID=debian' /etc/os-release || die "this script is for Debian"
+if [[ "${EFDI_BOOTSTRAP_INSTALL:-0}" == 1 && "${EDGE_MODE:-gateway}" != standalone ]]; then      # before the code is spent
+    [[ -n "${ZENOH_FABRIC_ENDPOINT:-}" ]] || die "set ZENOH_FABRIC_ENDPOINT: where this router sends its data (docs/03)"
+    [[ "${EDGE_MODE:-gateway}" != gateway || -n "${GATEWAY_WEBUI_URL:-}" ]] || die "set GATEWAY_WEBUI_URL: the console of the gateway (docs/03)"
+fi
+STATE="${POD_STATE_DIR:-$HOME/efdi-edge-state}"      # the default of install.sh
+CERTS="$STATE/certs/efdi"
+CERT="$CERTS/$NAME-cert.pem"
 umask 077
 
 # ---- 1. firewall first
@@ -114,7 +122,7 @@ unset NB_KEY
 
 # ---- 3. certificate (step-ca HTTP API: no step CLI needed; the key is made here and never leaves)
 echo "[3/5] Certificate"
-install -d -m 700 "$ID_DIR"
+mkdir -p "$CERTS"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # the root is fetched once without TLS checks, then trusted ONLY if its SHA-256 equals the fingerprint in the code
 curl -fsS -k --retry 3 "$CA_URL/root/$CA_FP" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["ca"])' >"$TMP/root.pem" \
@@ -135,24 +143,25 @@ d = json.load(open(sys.argv[1]))
 chain = d.get("certChain") or [d["crt"], d.get("ca", "")]
 open(sys.argv[2], "w").write("".join(chain))' "$TMP/signed.json" "$TMP/cert.pem"
 openssl verify -CAfile "$TMP/root.pem" -untrusted "$TMP/cert.pem" "$TMP/cert.pem" >/dev/null || die "the issued certificate does not chain to the root"
-install -m 600 "$TMP/key.pem" "$ID_DIR/key.pem"
-install -m 644 "$TMP/cert.pem" "$ID_DIR/cert.pem"
-install -m 644 "$TMP/root.pem" "$ID_DIR/root.pem"
-echo "  certificate $NAME until $(openssl x509 -in "$ID_DIR/cert.pem" -noout -enddate | cut -d= -f2)"
+install -m 600 "$TMP/key.pem" "$CERTS/$NAME-key.pem"
+install -m 644 "$TMP/cert.pem" "$CERT"
+install -m 644 "$TMP/root.pem" "$CERTS/efdi-ca-root.pem"
+echo "  certificate $NAME until $(openssl x509 -in "$CERT" -noout -enddate | cut -d= -f2)"
 
 # ---- 4. install
 echo "[4/5] Install"
-if [[ "${EFDI_BOOTSTRAP_INSTALL:-0}" == 1 && -x "$HERE/install.sh" ]]; then
-    EFDI_INSTALL_UNATTENDED=1 EFDI_CERT_DIR="$ID_DIR" "$HERE/install.sh" || die "install.sh failed"
+ANSWERS=(EFDI_INSTALL_UNATTENDED=1 EFDI_INSTALL_YES=1 "POD_STATE_DIR=$STATE" "PARTNER_NAMESPACE=$NAME" "EFDI_STEP_CA_URL=$CA_URL")
+if [[ "${EFDI_BOOTSTRAP_INSTALL:-0}" == 1 ]]; then
+    ( umask 022; env "${ANSWERS[@]}" "$HERE/install.sh" ) || die "install.sh failed"      # the router is another user and must enter its folders
 else
-    echo "  not run (EFDI_BOOTSTRAP_INSTALL=1 runs it). Next: EFDI_INSTALL_UNATTENDED=1 EFDI_CERT_DIR=$ID_DIR $HERE/install.sh"
+    echo "  not run (EFDI_BOOTSTRAP_INSTALL=1 runs it). Next, with ZENOH_FABRIC_ENDPOINT and GATEWAY_WEBUI_URL set: ${ANSWERS[*]} $HERE/install.sh"
 fi
 
 # ---- 5. self-check
 echo "[5/5] Self-check"
 nb_identity_ok "$NAME" || die "NetBird is not connected as $NAME"
 echo "  NetBird: connected as $NAME ($(nb_ip))"
-openssl x509 -in "$ID_DIR/cert.pem" -noout -checkend 3600 >/dev/null || die "certificate expires within an hour"
+openssl x509 -in "$CERT" -noout -checkend 3600 >/dev/null || die "certificate expires within an hour"
 echo "  certificate: valid"
 nft list table inet efdi_fw >/dev/null || die "firewall table missing"
 echo "  firewall: inbound default deny (allowed: $ALLOW)"

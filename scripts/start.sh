@@ -18,21 +18,11 @@ COMPOSE_DIR="$SCRIPT_DIR/compose"
 ENV_FILE="$SCRIPT_DIR/compose/.env"
 VENV="$COMPOSE_DIR/venv"
 
-# ── Load .env (safe — no shell re-parsing of values) ──────────────────────
-if [[ -f "$ENV_FILE" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line%%$'\r'}"
-        [[ -z "$line" || "$line" == \#* ]] && continue
-        [[ "$line" != *=* ]] && continue
-        key="${line%%=*}"
-        val="${line#*=}"
-        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-        printf -v "$key" '%s' "$val"
-        # shellcheck disable=SC2163  # $key holds a variable NAME (set above via printf -v),
-        # not the value to export — exporting by that name is the intended idiom here.
-        export "$key"
-    done < "$ENV_FILE"
-fi
+# shellcheck source=scripts/_env.sh
+. "$SCRIPT_DIR/scripts/_env.sh"
+# shellcheck source=scripts/_pids.sh
+. "$SCRIPT_DIR/scripts/_pids.sh"
+efdi_load_env "$ENV_FILE"
 
 
 export ZENOH_LOCAL_ENDPOINT="${ZENOH_LOCAL_ENDPOINT:-tcp/127.0.0.1:7448}"
@@ -196,39 +186,6 @@ svc_hint() {
     esac
 }
 
-# Canonical form of an absolute path (symlinks resolved, the file need not exist); anything else unchanged. Process paths are
-# compared in this form: a service started before the install folder moved keeps the old path in its command line, and the old
-# path is a symlink to the new one. An exact string match took
-# such a process for a stranger, so start.sh launched a second copy of every service and stop.sh could not stop the first.
-_canon() {
-    if [[ "$1" == /* ]]; then realpath -m -- "$1"; else printf '%s\n' "$1"; fi
-}
-
-is_bridge_pid() {
-    local pid="$1" expected_script="${2:-}" arg compose script_dir want_compose="" want_root=""
-    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && [[ -r "/proc/$pid/cmdline" ]] || return 1
-    compose=$(_canon "$COMPOSE_DIR"); script_dir=$(_canon "${SCRIPT_DIR:-}")
-    # The expected path goes through the same _canon: a transformer route runs compose/../transformer/main.py, which is outside
-    # compose/ once resolved (and the venv python3 resolves to /usr/bin), so both compose/ and transformer/ count as ours.
-    [[ -n "$expected_script" ]] && { want_compose=$(_canon "$COMPOSE_DIR/$expected_script"); want_root=$(_canon "${SCRIPT_DIR:-}/$expected_script"); }
-    local efdi_process=1
-    while IFS= read -r -d '' arg; do
-        arg=$(_canon "$arg")
-        if [[ -n "$expected_script" ]]; then
-            [[ "$arg" == "$want_compose" || "$arg" == "$want_root" ]] && return 0
-        elif [[ "$arg" == "$compose/"* || "$arg" == "$script_dir/transformer/"* ]]; then
-            return 0
-        fi
-        [[ "$arg" == "$compose/"* || "$arg" == "$script_dir/transformer/"* ]] && efdi_process=0
-    done < "/proc/$pid/cmdline"
-    # A service's implementation may change during an upgrade (for example, a
-    # service's script moving between layers/ and bridges/). Treat
-    # the PID-file's still-live EFDI process as running until an explicit stop
-    # or restart removes it; otherwise a normal launcher run can duplicate the
-    # same Zenoh subscriber.
-    [[ "$efdi_process" == "0" ]]
-}
-
 # True when some OTHER service's pidfile already claims this PID. Kept from
 # the parent EFDI repo's start.sh: there, several services run the SAME
 # script with different arguments (e.g. one ASTERIX category translator per
@@ -305,55 +262,12 @@ is_running() {
     return 1
 }
 
-# Prompt for a single server address (blank to skip). One flat network routed
-# entirely over the VPN mesh here, so there's no separate LAN-vs-NetBird
-# address to ask for.
-#   _prompt_address <label> <addr_var>
-_prompt_address() {
-    local label="$1" addr_var="$2"
-    if [[ "${EFDI_NONINTERACTIVE:-}" == "1" ]]; then
-        printf -v "$addr_var" '%s' ""
-        return
-    fi
-    local addr_in
-    read -rp "$(printf "  ${BOLD}${label} IP/URL${R} (blank to skip): ")" addr_in
-    printf -v "$addr_var" '%s' "$addr_in"
-}
-
-# Prompt for a username and password (password input hidden via read -s).
-#   _prompt_credentials <label> <user_var> <pass_var>
-_prompt_credentials() {
-    local label="$1" user_var="$2" pass_var="$3"
-    if [[ "${EFDI_NONINTERACTIVE:-}" == "1" ]]; then
-        printf -v "$user_var" '%s' ""
-        printf -v "$pass_var" '%s' ""
-        return
-    fi
-    local user_in pass_in
-    read -rp "$(printf "  ${BOLD}${label} username${R}: ")" user_in
-    read -rsp "$(printf "  ${BOLD}${label} password${R}: ")" pass_in
-    echo
-    printf -v "$user_var" '%s' "$user_in"
-    printf -v "$pass_var" '%s' "$pass_in"
-}
-
-_prompt_secret() {
-    local label="$1" value_var="$2" value
-    if [[ "${EFDI_NONINTERACTIVE:-}" == "1" ]]; then
-        printf -v "$value_var" '%s' ""
-        return
-    fi
-    read -rsp "$(printf "  ${BOLD}%s${R} (blank to skip): " "$label")" value
-    echo
-    printf -v "$value_var" '%s' "$value"
-}
-
 # The services see the program read-only (confine.sh) and so cannot keep compiled files themselves: do it here (0.1 s when nothing changed).
 "$PYTHON" -m compileall -q "$COMPOSE_DIR"/{bridges,protocols,control,generated} "$SCRIPT_DIR/transformer" >/dev/null 2>&1 || true
 
 # ── Launch helpers ─────────────────────────────────────────────────────────
 # Nearly every registered service opens a Zenoh session within its first few
-# lines (protocols.gateway.open_session()) and, until this existed, each one
+# lines (protocols.vendors.random.gateway.open_session()) and, until this existed, each one
 # discovered a not-yet-ready router the hard way: a failed connect, then its
 # own internal "retry in 10s" loop, logged as an alarming-looking error. The
 # launcher's own `zenoh)` case already waits up to 20s for the router's
@@ -477,13 +391,13 @@ launch() {
             renew_root="${EFDI_STEP_RENEW_ROOT_PATH:-${POD_STATE_DIR}/pki/step-ca/certs/root_ca.crt}"
             renew_url="${EFDI_STEP_CA_URL:-}"
             if [[ -n "${EFDI_RENEW_URLS:-}" ]]; then
-                export EFDI_RENEW_URLS EFDI_STEP_RENEW_RUNTIME_KEY_PATH="${POD_STATE_DIR}/zenoh/tls/router-key.pem"
                 renew_root="${EFDI_CERT_DIR}/efdi-ca-root.pem"
             elif [[ "$renew_url" != https://* ]]; then
                 printf "  ${YELLOW}[skip]${R}  cert-renewer requires an https:// EFDI_STEP_CA_URL\n"
                 return 1
             fi
             export EFDI_STEP_RENEW_RUNTIME_CERT_PATH="${EFDI_STEP_RENEW_RUNTIME_CERT_PATH:-${POD_STATE_DIR}/zenoh/tls/router-cert.pem}"
+            export EFDI_STEP_RENEW_RUNTIME_KEY_PATH="${POD_STATE_DIR}/zenoh/tls/router-key.pem"
             if is_running "cert-renewer" "scripts/pki/renew-step-identities.sh"; then
                 printf "  ${DIM}[skip]${R}  %-16s already running (pid %s)\n" "cert-renewer" "$(cat "$PID_DIR/cert-renewer.pid")"
                 return

@@ -59,7 +59,7 @@ def container_unhealthy() -> bool:
 
 
 def probe() -> bool:
-    from protocols.gateway import open_session
+    from protocols.vendors.random.gateway import open_session
     if not NATIVE:
         try:
             if container_unhealthy():

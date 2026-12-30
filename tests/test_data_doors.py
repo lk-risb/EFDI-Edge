@@ -370,6 +370,13 @@ def test_the_ports_other_systems_list_are_read(text):
     assert data_ports.listening(text) == {54664, 9999}
 
 
+def test_a_closed_socket_of_macos_has_no_port():
+    sys.path.insert(0, str(DATA_PORTS.parent))
+    import data_ports
+    text = "tcp4       0      0  *.*                    *.*                    CLOSED\ntcp4       0      0  *.9999                 *.*                    LISTEN\n"
+    assert data_ports.listening(text) == {9999}
+
+
 def test_the_list_of_ports_in_use_is_optional():
     """The installer shows it; a machine without the tool that knows it must still install."""
     done = subprocess.run([sys.executable, str(DATA_PORTS), "show"], capture_output=True, text=True, env={"PATH": "/nonexistent"})

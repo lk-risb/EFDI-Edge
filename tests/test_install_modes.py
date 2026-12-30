@@ -94,6 +94,26 @@ def test_joining_a_gateway_later_closes_the_gate_again(machine):
     assert 'endpoints: ["tls/192.0.2.1:7447"]' in router and '"wide-interest"]' in router          # the gateway's commands come in
 
 
+def test_it_dials_every_gateway_of_the_list(machine):
+    """With one address the data stops with that gateway; scripts/edge.py took a list already, the Debian installer did not."""
+    certificates(machine.state)
+    answers = dict(EDGE_MODE="gateway", UDP_INGRESS_PORT=str(free_port()), GATEWAY_WEBUI_URL="https://gateway.example.org", EFDI_INSTALL_CONNECT="no")
+    code, text, settings, router = machine(**answers, ZENOH_FABRIC_ENDPOINT="tls/192.0.2.1:7447  tls/192.0.2.2:7447")
+    assert code == 0, text[-1500:]
+    assert settings["ZENOH_FABRIC_ENDPOINT"] == "tls/192.0.2.1:7447 tls/192.0.2.2:7447"
+    assert 'endpoints: ["tls/192.0.2.1:7447","tls/192.0.2.2:7447"]' in router
+    code, text, settings, router = machine(**answers)          # an update asks nothing: the list stays
+    assert code == 0 and 'endpoints: ["tls/192.0.2.1:7447","tls/192.0.2.2:7447"]' in router, text[-1500:]
+
+
+@pytest.mark.parametrize("second,reason", [("tls/nowhere.example.org:7447", "does not resolve"), ("192.0.2.2:7447", "tls/<address>:<port>"), ('tls/192.0.2.2:7447",x', "tls/<address>:<port>")])
+def test_one_bad_address_of_the_list_ends_the_install_with_its_reason(machine, second, reason):
+    certificates(machine.state)
+    code, text, *_ = machine(EDGE_MODE="gateway", UDP_INGRESS_PORT=str(free_port()), GATEWAY_WEBUI_URL="https://gateway.example.org", EFDI_INSTALL_CONNECT="no",
+                             ZENOH_FABRIC_ENDPOINT=f"tls/192.0.2.1:7447 {second}")
+    assert code == 2 and reason in text, text[-1500:]
+
+
 def test_through_a_t2_it_needs_a_certificate_but_no_mesh_or_gateway_address(machine):
     answers = dict(EDGE_MODE="stack", EDGE_PARENT="t2", UDP_INGRESS_PORT=str(free_port()), ZENOH_FABRIC_ENDPOINT="tls/192.0.2.7:7447")
     code, text, settings, _ = machine(**answers)

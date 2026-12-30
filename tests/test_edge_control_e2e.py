@@ -44,7 +44,7 @@ def harness(tmp_path, monkeypatch):
     config.insert_json5("listen/endpoints", json.dumps([f"tcp/127.0.0.1:{port}"]))
     config.insert_json5("scouting/multicast/enabled", "false")
     router = zenoh.open(config)
-    import protocols.gateway as pg
+    import protocols.vendors.random.gateway as pg
     monkeypatch.setattr(pg, "ENDPOINT", f"tcp/127.0.0.1:{port}")
     monkeypatch.setattr(ec, "SLOT", TARGET)
     monkeypatch.setattr(ec, "STATE", str(tmp_path))

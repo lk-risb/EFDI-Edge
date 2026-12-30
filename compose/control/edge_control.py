@@ -4,9 +4,12 @@
 Subscribes to <topic root>/ctl/cmd (NAMESPACE_PREFIX/PARTNER_NAMESPACE, e.g. XX/UNIT/SITE-A-EDGE). A command runs only if signed_command.verify() accepts it: signed by a
 certificate that chains to the EFDI CA root and names one of EDGE_CONTROL_SIGNERS, addressed to this router,
 fresh, and with a counter above the last one accepted (kept in POD_STATE_DIR/edge-control.counter).
-Accepted actions are a fixed list, nothing is run from the payload:
+Accepted actions are a fixed list (execute). Among them:
   status                 report the services that are running, plus the version, clock, certificate end, disk and whether edge-translate is on
   restart <service>     stop and start one of the pod's own services (never zenoh or edge-control itself)
+  config                 change settings in compose/.env (valid_setting says which)
+  update, os_update      move to a signed release, or patch the system
+  exec                   run one shell command as this service's user (not on a scripts/edge.py router)
 Every outcome, accepted or refused, goes to <topic root>/ctl/status as JSON and to the log.
 
 A router behind a T2 obeys any gateway<N> of the EFDI root named in POD_STATE_DIR/command-signers.json. The T2 only passes commands on.
@@ -45,12 +48,17 @@ _GATEWAY_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _GATEWAY_URL = re.compile(r"^https://[A-Za-z0-9.\-\[\]:]{1,253}(:[0-9]{1,5})?$")
 
 
-def known_gateways(path: str | None = None) -> list[dict]:
+def read_json(path: str):
+    """What the file holds; None when it is not there or damaged."""
     try:
-        with open(path or GATEWAYS_FILE, encoding="utf-8") as handle:
-            value = json.load(handle)
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
     except (OSError, ValueError):
-        return []
+        return None
+
+
+def known_gateways(path: str | None = None) -> list[dict]:
+    value = read_json(path or GATEWAYS_FILE)
     return [g for g in value if isinstance(g, dict) and isinstance(g.get("name"), str) and _GATEWAY_NAME.match(g["name"])
             and isinstance(g.get("url"), str) and _GATEWAY_URL.match(g["url"])][:16] if isinstance(value, list) else []
 
@@ -112,19 +120,19 @@ def apply_gateways(gateways: list, path: str | None = None) -> dict:
         return {"ok": False, "error": "not a valid list of gateways"}
     clean = [{"name": g["name"], "url": g["url"].rstrip("/")} for g in gateways]
     try:
-        with open(path + ".tmp", "w", encoding="utf-8") as handle:
-            json.dump(clean, handle)
-        os.replace(path + ".tmp", path)
+        edge_release.put_file(path, json.dumps(clean))
     except OSError as exc:
         return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
     SIGNERS.clear()
     SIGNERS.update(BASE_SIGNERS | {g["name"] for g in clean})
     return {"ok": True, "gateways": len(clean)}
+
+
 # zenoh is the link the command arrived on; edge-control is this process.
 RESTARTABLE = {"cert-renewer", "presence", "supervisor", "router-watchdog", "edge-udp-ingress", "edge-translate"}
 
-# What the gateway may change in this router's compose/.env, and nothing else: no addresses, ports, certificates, credentials or ACLs.
-# key -> (kind, low, high, service to restart afterwards). A command naming any other key, or a bad value, is refused as a whole.
+# The settings in compose/.env whose value is checked here: key -> (kind, low, high, service to restart afterwards). Every other key except DENIED may be
+# set too, as plain text (valid_setting); on a scripts/edge.py router only these three (execute_here). One bad key or value refuses the whole command.
 ENV_FILE = os.environ.get("EDGE_ENV_FILE") or os.path.join(SCRIPTS, "..", "compose", ".env")
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 DENIED = {"EDGE_CONTROL_ROOT", "EDGE_CONTROL_SIGNERS", "EDGE_MODE"}      # changing these remotely could hand the router to someone else or lock the gateway out
@@ -241,8 +249,10 @@ def in_container() -> bool:
     return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
 
 
-def _detached(shell: str) -> None:
-    subprocess.Popen(["sh", "-c", shell], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+def _detached(shell: str, *args: str, **env: str) -> None:
+    """Outlives this service: the shell runs in a session of its own, with `args` as its "$@"."""
+    subprocess.Popen(["sh", "-c", shell, "edge-control", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                     env={**os.environ, **env})
 
 
 def reboot() -> dict:
@@ -279,8 +289,7 @@ def self_destruct(args: dict) -> dict:
     host_cmd = os.environ.get("EFDI_HOST_WIPE_CMD", "").strip() if in_container() else ""
     shell = 'sleep 5; ' + ('( {} ) >/dev/null 2>&1 </dev/null; '.format(host_cmd) if host_cmd else '') + 'exec "$@" >/dev/null 2>&1 </dev/null'
     try:
-        subprocess.Popen(["sh", "-c", shell, "wipe", os.path.join(SCRIPTS, "self-destruct.sh"), "--execute",
-                          "--confirm", expected], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        _detached(shell, os.path.join(SCRIPTS, "self-destruct.sh"), "--execute", "--confirm", expected)
     except OSError as exc:
         return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
     host = "host" if not in_container() else ("host command configured" if host_cmd else "pod only")
@@ -353,10 +362,29 @@ def ledger_tail(path: str, count: int = 3) -> list[dict]:
         return []
 
 
+def _run_update(action: str, result: str, flags: list[str], to: dict, ledger: dict) -> dict:
+    """update.sh in the background. An update stops every service, this one too, so it must not be a child that dies with us: its output goes to a log file
+    (no pipe to lose), and the shell around it writes how it ended. `to` and `ledger` are what those two records say besides the state."""
+    def told(record: dict) -> str:
+        return "".join("{}: {}, ".format(json.dumps(k), json.dumps(v)) for k, v in record.items())
+    ended = ('"$@" >"$EFDI_UPD_LOG" 2>&1 </dev/null; rc=$?; st=failed; [ "$rc" != 0 ] || st=done; at=$(date +%s); '
+             'printf \'{%s"state": "done", "rc": %s, "at": %s}\\n\' "$EFDI_UPD_TO" "$rc" "$at" >"$EFDI_UPD_RESULT"; '
+             'printf \'{%s"operator": "gateway", "rc": %s, "state": "%s", "ts": %s}\\n\' "$EFDI_UPD_ROW" "$rc" "$st" "$at" >>"$EFDI_UPD_LEDGER"')
+    try:
+        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
+        with open(result, "w", encoding="utf-8") as handle:
+            json.dump({"state": "running", **to, "at": int(time.time())}, handle)
+        ledger_row(LEDGER, {"action": action, **ledger, **({"prior_ref": git_version()} if ledger else {}), "state": "pending"})
+        _detached(ended, os.path.join(SCRIPTS, "update.sh"), *flags, "--yes", EFDI_NONINTERACTIVE="1", GIT_TERMINAL_PROMPT="0", EFDI_UPD_LOG=UPDATE_LOG,
+                  EFDI_UPD_RESULT=result, EFDI_UPD_TO=told(to), EFDI_UPD_ROW=told({"action": action, **ledger}), EFDI_UPD_LEDGER=LEDGER)
+    except OSError as exc:
+        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[-300:]}
+    return {"ok": True, "started": True}
+
+
 def update(args: dict) -> dict:
     """Move this router to a release tag, or back to the previous version, with its own update.sh (no questions, up to 15 minutes).
-    The update stops every service, including this one, so it must not be a child that dies with us: it is started detached, its output goes to
-    a log file (no pipe to lose), and the answer is only "started". The outcome is in `status` (last_update, version) and in `logs` (service update)."""
+    The answer is only "started"; the outcome is in `status` (last_update, version) and in `logs` (service update)."""
     if args.get("rollback"):
         flags, label = ["--rollback"], "rollback"
     else:
@@ -364,22 +392,8 @@ def update(args: dict) -> dict:
         if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,64}", tag) or tag.startswith("-"):
             return {"ok": False, "error": "update needs 'to': a release tag, or rollback: true"}
         flags, label = ["--to", tag], tag
-    try:
-        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
-        with open(UPDATE_RESULT, "w", encoding="utf-8") as handle:
-            json.dump({"state": "running", "to": label, "at": int(time.time())}, handle)
-        ledger_row(LEDGER, {"action": "update", "ref": label, "prior_ref": git_version(), "state": "pending"})
-        script = ('"$@" >"$EFDI_UPD_LOG" 2>&1 </dev/null; rc=$?; '
-                  'printf \'{"state": "done", "to": "%s", "rc": %s, "at": %s}\\n\' "$EFDI_UPD_TO" "$rc" "$(date +%s)" >"$EFDI_UPD_RESULT"; '
-                  'if [ "$rc" = 0 ]; then st=done; else st=failed; fi; '
-                  'printf \'{"action": "update", "operator": "gateway", "rc": %s, "ref": "%s", "state": "%s", "ts": %s}\\n\' "$rc" "$EFDI_UPD_TO" "$st" "$(date +%s)" >>"$EFDI_UPD_LEDGER"')
-        subprocess.Popen(["sh", "-c", script, "update", os.path.join(SCRIPTS, "update.sh"), *flags, "--yes"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                         env={**os.environ, "EFDI_NONINTERACTIVE": "1", "GIT_TERMINAL_PROMPT": "0", "EFDI_UPD_LOG": UPDATE_LOG,
-                              "EFDI_UPD_RESULT": UPDATE_RESULT, "EFDI_UPD_TO": label, "EFDI_UPD_LEDGER": LEDGER})
-    except OSError as exc:
-        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[-300:]}
-    return {"ok": True, "started": True, "note": "update runs detached; see status (last_update, version) and logs (service update)"}
+    done = _run_update("update", UPDATE_RESULT, flags, {"to": label}, {"ref": label})
+    return {**done, "note": "update runs detached; see status (last_update, version) and logs (service update)"} if done["ok"] else done
 
 
 def read_counter() -> int:
@@ -402,10 +416,7 @@ def set_held(held: bool) -> bool:
 
 def write_counter(value: int) -> None:
     os.makedirs(STATE, exist_ok=True)
-    tmp = COUNTER_FILE + ".tmp"
-    with open(tmp, "w") as fh:
-        fh.write(str(value))
-    os.replace(tmp, COUNTER_FILE)
+    edge_release.put_file(COUNTER_FILE, str(value))
 
 
 def running() -> list[str]:
@@ -440,8 +451,8 @@ STATS_DIR = os.environ.get("EFDI_STATS_DIR") or os.path.join(STATE, "stats")
 
 
 def local_traffic(directory: str | None = None) -> dict:
-    """This router's own counters per feed (the data_stats snapshots written by the ingest bridges): what it received from its sensors and what it published
-    towards the gateway, whether or not the link was up. The gateway compares them with what reached it. Integers only, at most 40 feeds."""
+    """The counters that programs of this router wrote with the translator's data_stats, per feed. The gateway compares them with what reached it. The
+    ingest bridge keeps none, so this is empty on a router that only passes data on. Integers only, at most 40 feeds."""
     directory = directory or STATS_DIR
     out: dict = {}
     try:
@@ -449,11 +460,7 @@ def local_traffic(directory: str | None = None) -> dict:
     except OSError:
         return out
     for name in names:
-        try:
-            with open(os.path.join(directory, name), encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, ValueError):
-            continue
+        data = read_json(os.path.join(directory, name))
         if isinstance(data, dict):
             out[name[:-5]] = {k: int(data[k]) for k in ("frames_in", "bytes_in", "frames_out", "bytes_out") if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool)}
             if isinstance(data.get("since"), (int, float)) and not isinstance(data.get("since"), bool):
@@ -464,21 +471,8 @@ def local_traffic(directory: str | None = None) -> dict:
 def os_update(args: dict) -> dict:
     """Patch the host OS (update.sh --os-only: apt update + upgrade; the code is not touched) and answer at once. Detached like `update`, because
     apt may restart services; the outcome is in `status` (last_os_update, os). A reboot is NOT done here: the fleet command `reboot` is separate."""
-    try:
-        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
-        with open(OS_RESULT, "w", encoding="utf-8") as handle:
-            json.dump({"state": "running", "at": int(time.time())}, handle)
-        ledger_row(LEDGER, {"action": "os_update", "state": "pending"})
-        script = ('"$@" >"$EFDI_UPD_LOG" 2>&1 </dev/null; rc=$?; '
-                  'printf \'{"state": "done", "rc": %s, "at": %s}\\n\' "$rc" "$(date +%s)" >"$EFDI_OS_RESULT"; '
-                  'if [ "$rc" = 0 ]; then st=done; else st=failed; fi; '
-                  'printf \'{"action": "os_update", "operator": "gateway", "rc": %s, "state": "%s", "ts": %s}\\n\' "$rc" "$st" "$(date +%s)" >>"$EFDI_UPD_LEDGER"')
-        subprocess.Popen(["sh", "-c", script, "os_update", os.path.join(SCRIPTS, "update.sh"), "--os-only", "--yes"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                         env={**os.environ, "EFDI_NONINTERACTIVE": "1", "EFDI_UPD_LOG": UPDATE_LOG, "EFDI_OS_RESULT": OS_RESULT, "EFDI_UPD_LEDGER": LEDGER})
-    except OSError as exc:
-        return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)[-300:]}
-    return {"ok": True, "started": True, "note": "OS patching runs detached; see status (last_os_update, os) and logs (service update)"}
+    done = _run_update("os_update", OS_RESULT, ["--os-only"], {}, {})
+    return {**done, "note": "OS patching runs detached; see status (last_os_update, os) and logs (service update)"} if done["ok"] else done
 
 
 def os_facts() -> dict | None:
@@ -494,12 +488,7 @@ def os_facts() -> dict | None:
 
 def facts() -> dict:
     """What the gateway needs to know about this router besides which services run; any item that cannot be read is None."""
-    out: dict = {"now": int(time.time()), "edge_translate": os.environ.get("EDGE_TRANSLATE") == "1"}
-    try:
-        out["version"] = subprocess.run(["git", "describe", "--tags", "--always"], cwd=os.path.join(SCRIPTS, ".."), capture_output=True,
-                                        text=True, timeout=10, stdin=subprocess.DEVNULL).stdout.strip() or None
-    except (subprocess.TimeoutExpired, OSError):
-        out["version"] = None
+    out: dict = {"now": int(time.time()), "edge_translate": os.environ.get("EDGE_TRANSLATE") == "1", "version": git_version()}
     out["deploy_history"] = ledger_tail(LEDGER)
     import clock_guard      # a clock behind the time it remembered (or the build time of this checkout) means a cold boot without a clock
     global _BUILT
@@ -521,16 +510,7 @@ def facts() -> dict:
         out["pod_uptime_s"] = int((out["uptime_s"] or 0) - started) if out.get("uptime_s") is not None else None
     except (OSError, ValueError, IndexError):
         out["pod_uptime_s"] = None
-    try:
-        with open(UPDATE_RESULT, encoding="utf-8") as handle:
-            out["last_update"] = json.load(handle)
-    except (OSError, ValueError):
-        out["last_update"] = None
-    try:
-        with open(OS_RESULT, encoding="utf-8") as handle:
-            out["last_os_update"] = json.load(handle)
-    except (OSError, ValueError):
-        out["last_os_update"] = None
+    out["last_update"], out["last_os_update"] = read_json(UPDATE_RESULT), read_json(OS_RESULT)
     out["os"] = None if PARTS else os_facts()
     try:
         from cryptography import x509
@@ -657,11 +637,7 @@ def handle(raw: bytes, root_pem: bytes, now: float | None = None) -> dict:
 
 
 def _update_state() -> dict:
-    try:
-        with open(UPDATE_RESULT, encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError):
-        return {}
+    return read_json(UPDATE_RESULT) or {}
 
 
 SIGNERS_FILE = os.path.join(STATE, "allowed_signers")           # read by update.sh for `--to <tag>` (git verify-tag); written from the gateway's intent
@@ -676,11 +652,8 @@ def apply_signers(text: str, path: str | None = None) -> dict:
     if not lines or len(lines) > 20 or not all(_SIGNER_LINE.match(ln) for ln in lines):
         return {"ok": False, "error": "not a valid allowed-signers list"}
     try:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        edge_release.put_file(path, "\n".join(lines) + "\n")
+        os.chmod(path, 0o644)      # also with a private umask: update.sh may run as another user
     except OSError as exc:
         return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
     return {"ok": True, "keys": len(lines)}
@@ -727,9 +700,7 @@ def apply_mesh(mesh: dict | None, config_path: str | None = None, state_path: st
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return {"ok": False, "error": "{}: {}".format(type(exc).__name__, exc)}
     if peers or upstream or gateways:
-        with open(state_path + ".tmp", "w", encoding="utf-8") as handle:
-            json.dump({"peers": peers, "keys": keys, "upstream": upstream, "gateways": gateways}, handle)
-        os.replace(state_path + ".tmp", state_path)
+        edge_release.put_file(state_path, json.dumps({"peers": peers, "keys": keys, "upstream": upstream, "gateways": gateways}))
     elif os.path.exists(state_path):
         os.remove(state_path)
     if patched == original:
@@ -771,7 +742,7 @@ def start_intent_pull(root_pem: bytes) -> None:
 
 
 def main() -> None:
-    from protocols.gateway import open_session, payload_bytes, subscribe
+    from protocols.vendors.random.gateway import open_session, payload_bytes, subscribe
     if not SLOT:
         print("edge-control: PARTNER_NAMESPACE unset — nothing to listen on, exiting", flush=True)
         return

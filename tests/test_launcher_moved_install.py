@@ -60,9 +60,14 @@ def _moved_install(tmp_path):
     return real, old
 
 
+def _copy_stop(real):
+    for name in ("stop.sh", "_env.sh", "_pids.sh", "_zenoh.sh"):
+        shutil.copy(ROOT / "scripts" / name, real / "scripts" / name)
+
+
 def test_start_sh_recognises_a_service_started_through_the_old_install_path(tmp_path):
     real, old = _moved_install(tmp_path)
-    functions = _bash_functions((ROOT / "scripts/start.sh").read_text(), "_canon", "is_bridge_pid")
+    functions = _bash_functions((ROOT / "scripts/_pids.sh").read_text(), "_canon", "is_bridge_pid")
     running = _spawn(old / "compose/bridges/relay_bridge.py")
     try:
         script = 'COMPOSE_DIR="{}"; SCRIPT_DIR="{}"\n{}\nis_bridge_pid {} bridges/relay_bridge.py && echo same; ' \
@@ -75,7 +80,7 @@ def test_start_sh_recognises_a_service_started_through_the_old_install_path(tmp_
 
 def test_stop_sh_stops_a_service_started_through_the_old_install_path(tmp_path):
     real, old = _moved_install(tmp_path)
-    shutil.copy(ROOT / "scripts/stop.sh", real / "scripts/stop.sh")
+    _copy_stop(real)
     pid_dir = real / "state/.pids"
     pid_dir.mkdir(parents=True)
     running = _spawn(old / "compose/svc.py")
@@ -102,7 +107,7 @@ def test_start_sh_recognises_a_transformer_route_through_the_old_install_path(tm
     # Canonicalising the whole path sent compose/../transformer outside compose/ and the venv python3 to
     # /usr/bin, so the 15 routes looked foreign: stop.sh left them running and start.sh started second copies.
     real, old = _moved_install(tmp_path)
-    functions = _bash_functions((ROOT / "scripts/start.sh").read_text(), "_canon", "is_bridge_pid")
+    functions = _bash_functions((ROOT / "scripts/_pids.sh").read_text(), "_canon", "is_bridge_pid")
     route = _spawn_route(old)
     time.sleep(0.3)
     try:
@@ -116,7 +121,7 @@ def test_start_sh_recognises_a_transformer_route_through_the_old_install_path(tm
 
 def test_stop_sh_stops_a_transformer_route_started_through_the_old_install_path(tmp_path):
     real, old = _moved_install(tmp_path)
-    shutil.copy(ROOT / "scripts/stop.sh", real / "scripts/stop.sh")
+    _copy_stop(real)
     pid_dir = real / "state/.pids"
     pid_dir.mkdir(parents=True)
     route = _spawn_route(old)
@@ -129,3 +134,34 @@ def test_stop_sh_stops_a_transformer_route_started_through_the_old_install_path(
         assert not _alive(route.pid)
     finally:
         _reap(route)
+
+
+def test_stop_sh_reads_the_settings_as_the_other_scripts_do(tmp_path):
+    """A value written by hand in quotes is the value without them: stop.sh looked for the process numbers in a folder with a quote in its name."""
+    real, _ = _moved_install(tmp_path)
+    _copy_stop(real)
+    pid_dir = real / "my state/.pids"
+    pid_dir.mkdir(parents=True)
+    (real / "compose/.env").write_text(f'POD_STATE_DIR="{real}/my state"\n')
+    running = _spawn(real / "scripts/pki/renew-step-identities.sh")
+    (pid_dir / "cert-renewer.pid").write_text(str(running.pid))
+    env = {k: v for k, v in os.environ.items() if k != "POD_STATE_DIR"}
+    try:
+        subprocess.run(["bash", str(real / "scripts/stop.sh"), "cert-renewer"], check=True, timeout=30, env=env, capture_output=True)
+        running.wait(timeout=5)
+        assert not _alive(running.pid)
+    finally:
+        _reap(running)
+
+
+def test_an_old_process_number_that_a_script_of_ours_has_now_is_no_running_service(tmp_path):
+    """The numbers outlive a restart of the machine: start.sh itself, or another script, may have the number presence had."""
+    real, _ = _moved_install(tmp_path)
+    functions = _bash_functions((ROOT / "scripts/_pids.sh").read_text(), "_canon", "is_bridge_pid")
+    other = _spawn(real / "scripts/start.sh")
+    try:
+        script = 'COMPOSE_DIR="{}"; SCRIPT_DIR="{}"\n{}\n'.format(real / "compose", real, functions) + \
+                 'is_bridge_pid {0} control/presence.py && echo presence; is_bridge_pid {0} && echo efdi'.format(other.pid)
+        assert subprocess.run(["bash", "-c", script], timeout=30, capture_output=True, text=True).stdout == ""
+    finally:
+        _reap(other)

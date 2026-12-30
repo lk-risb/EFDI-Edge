@@ -57,8 +57,18 @@ def test_a_service_of_this_machine_does_not_search_the_network_for_routers():
     """It knows its router (loopback). A search would open a multicast port on every network card."""
     for folder in ("compose", "compose/control"):
         sys.path.insert(0, str(ROOT / folder))
-    from protocols.gateway import make_config
+    from protocols.vendors.random.gateway import make_config
     assert make_config("tcp/127.0.0.1:7448").get_json("scouting/multicast/enabled") == "false"
+
+
+def test_the_session_check_of_update_sh_can_load_its_module():
+    """It hides what Python says. A module that cannot load then reads as "the router refuses sessions", and every update fails."""
+    lines = (ROOT / "scripts" / "update.sh").read_text().splitlines()
+    at = next(i for i, line in enumerate(lines) if "open_session().close()" in line)
+    path = lines[at - 1].split('PYTHONPATH="')[1].split('"')[0].replace("$ROOT", str(ROOT))
+    load = lines[at].split("'")[1].replace("open_session().close()", "print(open_session.__name__)")
+    said = subprocess.run([sys.executable, "-c", load], capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONPATH": path, "EFDI_LOG_STAMP": "0"})
+    assert said.returncode == 0 and "open_session" in said.stdout, said.stderr
 
 
 def test_start_sh_reads_the_formats_and_nothing_else():

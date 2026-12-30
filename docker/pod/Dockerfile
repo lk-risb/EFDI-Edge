@@ -26,8 +26,8 @@ RUN apt-get update \
         netcat-openbsd iproute2 procps unzip shellcheck \
  && rm -rf /var/lib/apt/lists/*
 
-# zenohd and its two plugins (storage_manager, rest), the same release the Docker image of the router is built from; step (certificate
-# renewal) and gitleaks (the secret scan in health.sh), each checked against a pinned sha256.
+# zenohd and its two plugins (storage_manager, rest), the same release the Docker image of the router is built from; step (asks for the first
+# certificate) and gitleaks (the secret scan in health.sh), each checked against a pinned sha256.
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \

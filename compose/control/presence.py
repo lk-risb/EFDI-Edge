@@ -24,7 +24,7 @@ import os
 import time
 
 from namespace_prefix import topic_root
-from protocols.gateway import open_session
+from protocols.vendors.random.gateway import open_session
 
 # The full data root (prefix/partner), the key space a parent router's ACL grants this router; the bare partner name is outside it.
 SLOT = topic_root()

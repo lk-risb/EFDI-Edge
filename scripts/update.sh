@@ -464,7 +464,7 @@ section "Router session check"
 # update never ends with every feed dark.
 router_session_ok() {
     PYTHONPATH="$ROOT/transformer:$ROOT/transformer/control:$ROOT/compose:$ROOT/compose/control" timeout 20 "$PYTHON" -c \
-        'from protocols.gateway import open_session; open_session().close()' >/dev/null 2>&1
+        'from protocols.vendors.random.gateway import open_session; open_session().close()' >/dev/null 2>&1
 }
 router_ok=0
 for _ in 1 2 3 4; do

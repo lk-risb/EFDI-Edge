@@ -84,6 +84,12 @@ elif [ -x tools/release-test.sh ]; then
     if grep -qiw skipped "$out"; then { grep -iw skipped "$out" || true; } | head -n 15 >&2; rm -f "$out"; die "checks were skipped: a skipped test is not a pass (reasons above)"; fi
 else
     py=python3; for venv in .venv compose/zenoh-admin/.venv; do [ ! -x "$venv/bin/python" ] || py="$venv/bin/python"; done
+    test_dirs=(tests); [ -d transformer/tests ] && test_dirs+=(transformer/tests)      # transformer/: the program shared with partners, with its own tests
+    [ ! -f tools/check-shared.sh ] || bash tools/check-shared.sh >&2 || die "a file that several repositories share is not the same in all of them (above)"
+    # a test that does not find these is skipped, and that refuses the tag: say it now, not after all the tests
+    needs() { grep -rqs --include='*.py' "$1" "${test_dirs[@]}"; }
+    ! needs NVG_XSD || [ -f "${NVG_XSD:-}" ] || die "NVG_XSD must name the file nvg.2.0.xsd (now: ${NVG_XSD:-not set})"
+    ! needs ANSIBLE_PLAYBOOK || [ -f "${ANSIBLE_PLAYBOOK:-$(command -v ansible-playbook || true)}" ] || die "ANSIBLE_PLAYBOOK must name the program ansible-playbook (now: ${ANSIBLE_PLAYBOOK:-not set})"
     # The opt-in end-to-end tests (real routers in docker) run for a release; a skipped test is not a pass, so any skip refuses the tag (no switch).
     # The admin-database test needs a disposable PostgreSQL: start one in docker for the run (port and credentials are throwaway) and remove it after.
     if [ -f tests/test_admin_db.py ] && command -v docker >/dev/null 2>&1; then
@@ -96,8 +102,7 @@ else
     # --color=no: a host that forces colour (PY_COLORS/FORCE_COLOR) put codes before SKIPPED, the grep below found nothing, and with
     # pipefail the script ended right there with no message (seen on the gateway, 2026-11-30). The `|| true` keeps the listing from
     # deciding the exit in any case.
-    test_dirs=(tests); [ -d transformer/tests ] && test_dirs+=(transformer/tests)      # transformer/: the program shared with partners, with its own tests
-    EFDI_E2E=1 "$py" -m pytest "${test_dirs[@]}" -q -rs --color=no -p no:cacheprovider >"$out" 2>&1 || { tail -n 25 "$out" >&2; rm -f "$out"; die "tests failed (last lines above)"; }
+    EFDI_E2E=1 "$py" -m pytest "${test_dirs[@]}" -q -rfEs --color=no -p no:cacheprovider >"$out" 2>&1 || { grep -E '^(FAILED|ERROR) ' "$out" >&2 || tail -n 25 "$out" >&2; die "tests failed (all of it: $out )"; }
     if grep -qE '[0-9]+ skipped' "$out"; then { grep -E 'SKIPPED' "$out" || true; } | head -n 15 >&2; rm -f "$out"; die "tests were skipped: a skipped test is not a pass (reasons above)"; fi
 fi
 rm -f "$out"

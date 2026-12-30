@@ -9,7 +9,7 @@
 | Debian 13 | RHEL, Rocky ir Alma palaikomi tik kiek įmanoma |
 | NetBird setup key ir management URL | installer'is prisijungia prie mesh |
 | Gateway'o WebUI URL | pvz., `https://gateway.example.org` |
-| Zenoh endpoint'as | pvz., `tls/gateway1.example.org:7447` |
+| Zenoh endpoint'as | pvz., `tls/gateway1.example.org:7447`. Keli atskiriami tarpais: router'is siunčia visiems |
 | Router'io vardas | baigiasi `-edge`, pvz., `site-a-edge` |
 | Sertifikatas | vienkartinis step-ca token'as, enrollment token'as arba sertifikato failai |
 
@@ -112,7 +112,7 @@ Taip švari Debian mašina tampa edge'u su vienu kodu. CA reikia JWK provisioner
    Paklausia provisioner slaptažodžio ir API token'o (arba skaito `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). Kode yra vienkartinis NetBird key ir step-ca token'as, galiojantys 24 h (`EFDI_ENROLL_TTL`). `EFDI_ENROLL_ALLOW=tcp/22,udp/50000,udp/50010` nurodo port'us, kuriuos atveria firewall'as; UDP port'uose router'is laukia duomenų.
 2. Įrenginyje: `sudo scripts/bootstrap.sh code.txt` (`--check` tik parodo planą).
 
-Jis nustato nftables firewall'ą (įeinantis deny; 22/tcp ir sensorių port'ai, numatyta 50000/udp, iš privačių tinklų ir NetBird; 7447/tcp iš NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` prideda vieną SSH diapazoną), prisijungia prie NetBird, deda sertifikatą į `/etc/efdi/identity` ir pasitikrina. `EFDI_BOOTSTRAP_INSTALL=1` paleidžia ir `install.sh`.
+Jis nustato nftables firewall'ą (įeinantis deny; 22/tcp ir sensorių port'ai, numatyta 50000/udp, iš privačių tinklų ir NetBird; 7447/tcp iš NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` prideda vieną SSH diapazoną), prisijungia prie NetBird, deda sertifikatą į `<POD_STATE_DIR>/certs/efdi/` (numatyta `~/efdi-edge-state`) ir pasitikrina. `EFDI_BOOTSTRAP_INSTALL=1` paleidžia ir `install.sh`; jam reikia `ZENOH_FABRIC_ENDPOINT` ir, jei virš jo yra gateway'as, `GATEWAY_WEBUI_URL`. Toliau router'is sertifikatą atnaujina pats.
 
 ## Priklausomybės
 

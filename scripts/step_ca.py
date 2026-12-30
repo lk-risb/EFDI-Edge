@@ -2,7 +2,8 @@
 """Certificate of this router from a step-ca, over its HTTP interface: no step program or Docker needed. Runs on Linux, Windows and macOS.
 
   step_ca.py <CA URL> <SHA-256 of the root> <name> <folder>       asks for the one-time token (or EFDI_STEP_TOKEN), writes <name>-cert.pem, <name>-key.pem, efdi-ca-root.pem
-  step_ca.py renew <root> <certificate> <key>                      when it is time: a new key and certificate from the first address of EFDI_RENEW_URLS that gives one
+  step_ca.py renew <root> <certificate> <key>                      when it is time: the next certificate, from an address of EFDI_RENEW_URLS (with a new key) or else from
+                                                                    EFDI_STEP_CA_URL and EFDI_STEP_CA_URLS
 """
 import datetime
 import getpass
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -51,7 +53,7 @@ def _call(url: str, path: str, context: ssl.SSLContext, body: dict | None = None
     finally:
         connection.close()
     if response.status not in (200, 201):
-        raise ValueError("the CA refused the request (HTTP {}): the token may be used, expired or made for another name".format(response.status))
+        raise ValueError("the CA refused the request (HTTP {}): the token is used, expired or for another name, or the certificate is revoked or has ended".format(response.status))
     return json.loads(text)
 
 
@@ -87,6 +89,7 @@ def _write(path: Path, text: str, secret: bool = False) -> None:
         file.write(text)
         file.flush()
         os.fsync(file.fileno())      # else a power cut can leave it empty
+    fresh.chmod(0o600 if secret else 0o644)          # whatever the umask: the router reads its certificate as another user
     if secret and sys.platform == "win32":           # the mode above means nothing there: only this user, the system and the administrators
         subprocess.run(["icacls", str(fresh), "/inheritance:r", "/grant:r", getpass.getuser() + ":F", "*S-1-5-18:F", "*S-1-5-32-544:F"], check=True, capture_output=True)
     os.replace(fresh, path)
@@ -148,16 +151,16 @@ def request(url: str, fingerprint: str, token: str, name: str, folder: Path) -> 
     check(folder / "efdi-ca-root.pem", folder / (name + "-cert.pem"), folder / (name + "-key.pem"), name)
 
 
-def _fresh(leaf: x509.Certificate, now: float | None = None) -> bool:
-    """More than a third of its life is left (as step counts)."""
+def _fresh(leaf: x509.Certificate, before: str = "", now: float | None = None) -> bool:
+    """More than `before` seconds are left; empty: more than a third of its life, as step counts."""
     start, end = leaf.not_valid_before_utc.timestamp(), leaf.not_valid_after_utc.timestamp()
-    return (now or datetime.datetime.now().timestamp()) < end - (end - start) / 3
+    return (now or datetime.datetime.now().timestamp()) < end - float(before or (end - start) / 3)
 
 
-def renew(urls: list[str], root: Path, cert: Path, key: Path, now: float | None = None) -> bool:
-    """A new certificate for the same key when a third of its life is left. False = still fresh. ValueError: no CA gave one."""
+def renew(urls: list[str], root: Path, cert: Path, key: Path, before: str = "", now: float | None = None) -> bool:
+    """A new certificate for the same key when it is time (_fresh). False = still fresh. ValueError: no CA gave one."""
     leaf = x509.load_pem_x509_certificates(cert.read_bytes())[0]
-    if _fresh(leaf, now):
+    if _fresh(leaf, before, now):
         return False
     context = ssl.create_default_context(cafile=str(root))
     context.load_cert_chain(cert, key)
@@ -172,7 +175,7 @@ def renew(urls: list[str], root: Path, cert: Path, key: Path, now: float | None 
     raise ValueError("no CA answered")
 
 
-def renew_at(urls: list[str], root: Path, cert: Path, key: Path) -> bool:
+def renew_at(urls: list[str], root: Path, cert: Path, key: Path, before: str = "") -> bool:
     """renew() for a router that may not reach a CA: an efdi-join service knows it by its address and signs a new key, also when the old certificate ended.
     The old files stay until the new ones are here and pass check()."""
     leaf = x509.load_pem_x509_certificates(cert.read_bytes())[0]
@@ -186,7 +189,7 @@ def renew_at(urls: list[str], root: Path, cert: Path, key: Path) -> bool:
         else:
             os.replace(next_cert, cert)
             return True
-    if _fresh(leaf):
+    if _fresh(leaf, before):
         return False
     secret = ec.generate_private_key(ec.SECP256R1())
     wanted = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])).sign(secret, hashes.SHA256())
@@ -209,10 +212,18 @@ def renew_at(urls: list[str], root: Path, cert: Path, key: Path) -> bool:
     raise ValueError("no address gave a certificate")
 
 
+def renew_with(settings: Mapping[str, str], root: Path, cert: Path, key: Path) -> bool:
+    """renew_at() or renew(), as the router's settings say."""
+    before = settings.get("EFDI_STEP_RENEW_BEFORE_SECONDS", "")
+    if settings.get("EFDI_RENEW_URLS"):
+        return renew_at(settings["EFDI_RENEW_URLS"].split(), root, cert, key, before)
+    return renew([settings["EFDI_STEP_CA_URL"], *settings.get("EFDI_STEP_CA_URLS", "").split()], root, cert, key, before)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "renew":
         try:
-            renew_at(os.environ["EFDI_RENEW_URLS"].split(), *map(Path, sys.argv[2:]))
+            renew_with(os.environ, *map(Path, sys.argv[2:]))
         except (ValueError, OSError) as exc:
             sys.exit("no certificate: {}".format(exc))
         sys.exit()

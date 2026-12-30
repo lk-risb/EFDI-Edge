@@ -60,21 +60,8 @@ ask_key() {
     printf -v "$_var" '%s' "$_ans"
 }
 
-ask_yes_no() {  # ask_yes_no <var> <question> [default: y|n, default n]  — sets <var> to 0 or 1
-    local _var="$1" _q="$2" _default="${3:-n}" _ans _prompt="y/N"
-    [ "$_default" = "y" ] && _prompt="Y/n"
-    if _unattended; then _ans="${!_var:-}"; case "${_ans:-$_default}" in [Yy1]*) printf -v "$_var" '1' ;; *) printf -v "$_var" '0' ;; esac; return; fi
-    read -rp "$(echo -e "  ${BOLD}${_q}${NC} [${_prompt}]: ")" _ans
-    case "${_ans:-$_default}" in
-        [Yy]*) printf -v "$_var" '1' ;;
-        *)     printf -v "$_var" '0' ;;
-    esac
-}
-
 env_value() {
     local key="$1"
     [ -f "$ENV_FILE" ] || return 0
     sed -n "s/^${key}=//p" "$ENV_FILE" | head -1
 }
-
-gen_uuid() { python3 -c 'import uuid; print(uuid.uuid4().hex)'; }

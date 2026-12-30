@@ -9,7 +9,7 @@ This page is for a Linux machine with `apt` or `dnf` and `bash`. For a router OS
 | Debian 13 | RHEL, Rocky and Alma are best effort |
 | NetBird setup key and management URL | the installer joins the mesh |
 | Gateway WebUI URL | for example `https://gateway.example.org` |
-| Zenoh endpoint | for example `tls/gateway1.example.org:7447` |
+| Zenoh endpoint | for example `tls/gateway1.example.org:7447`. Several with spaces between them: the router sends to all |
 | Router name | ends in `-edge`, for example `site-a-edge` |
 | Certificate | a one-time step-ca token, an enrollment token, or certificate files |
 
@@ -112,7 +112,7 @@ This makes a fresh Debian machine an edge with one code. You need a JWK provisio
    It asks for the provisioner password and the API token (or reads `EFDI_ENROLL_PW_FILE`, `NETBIRD_API_TOKEN_FILE`). The code holds a single-use NetBird key and step-ca token, valid 24 h (`EFDI_ENROLL_TTL`). `EFDI_ENROLL_ALLOW=tcp/22,udp/50000,udp/50010` names the ports the firewall opens; the router listens on the UDP ones.
 2. On the device: `sudo scripts/bootstrap.sh code.txt` (`--check` shows the plan only).
 
-It sets an nftables firewall (inbound deny; 22/tcp and the sensor ports, default 50000/udp, from private ranges and NetBird; 7447/tcp from NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` adds one SSH range), joins NetBird, puts the certificate in `/etc/efdi/identity`, and checks itself. `EFDI_BOOTSTRAP_INSTALL=1` also runs `install.sh`.
+It sets an nftables firewall (inbound deny; 22/tcp and the sensor ports, default 50000/udp, from private ranges and NetBird; 7447/tcp from NetBird; `EFDI_BOOTSTRAP_ADMIN_CIDR` adds one SSH range), joins NetBird, puts the certificate in `<POD_STATE_DIR>/certs/efdi/` (default `~/efdi-edge-state`), and checks itself. `EFDI_BOOTSTRAP_INSTALL=1` also runs `install.sh`; it needs `ZENOH_FABRIC_ENDPOINT` and, under a gateway, `GATEWAY_WEBUI_URL`. The router then renews the certificate itself.
 
 ## Dependencies
 

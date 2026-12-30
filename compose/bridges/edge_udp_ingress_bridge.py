@@ -41,7 +41,7 @@ import zenoh
 from bridges.recognise import DISPATCHERS, _xml_labeller, dispatch_asterix, dispatch_json, split_asterix_datagram  # noqa: F401 - used here and by the tests
 from bridges.vendors.aaronia.aartos_bridge import poll_sample, stream_samples
 from namespace_prefix import topic_root
-from protocols.gateway import open_session
+from protocols.vendors.random.gateway import open_session
 from protocols.raw_envelope import FULL_NAME, RawEnvelope
 
 MAX_DATAGRAM = 65_535

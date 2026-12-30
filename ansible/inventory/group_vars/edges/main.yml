@@ -11,7 +11,7 @@ efdi_zenoh_port: 7447                         # the router's port; other edges o
 efdi_mesh_net: 100.64.0.0/10                  # the network they come from (NetBird)
 
 efdi_gateway_webui_url: https://gateway.example.org          # check: the gateway's WebUI base URL
-efdi_fabric_endpoint: tls/gateway1.example.org:7447   # the router dials this
+efdi_fabric_endpoint: tls/gateway1.example.org:7447   # the router dials this; several with spaces between them: all
 efdi_step_ca_url: https://ca1.example.org:9000
 efdi_step_ca_fingerprint: "<64 hex digits: the step-ca root certificate fingerprint>"
 

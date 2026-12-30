@@ -106,6 +106,53 @@ def test_a_skipped_test_refuses_the_tag_and_a_clean_run_passes(repo):
     assert good.returncode == 0, good.stderr
 
 
+def commit_test(repo, body):
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_a.py").write_text(body)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+
+
+def release_with_pytest(repo, **changed):
+    import os
+    env = {k: v for k, v in os.environ.items() if k not in ("RELEASE_TEST_CMD", "NVG_XSD", "ANSIBLE_PLAYBOOK")}
+    env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + "/usr/bin:/bin"
+    return subprocess.run(["bash", "tools/release.sh", "--dry-run"], cwd=repo, text=True, capture_output=True, env={**env, **changed})
+
+
+def test_the_release_names_the_test_that_failed_and_keeps_the_output(repo):
+    """One of 4480 tests failed after 15 minutes, and 25 lines of warnings hid which one (29 December 2026)."""
+    commit_test(repo, "import warnings\nimport pytest\n\ndef test_the_bad_one():\n    assert 1 == 2\n\n@pytest.mark.parametrize('n', range(40))\ndef test_loud(n):\n    warnings.warn_explicit('noise', UserWarning, f'file{n}.py', n + 1)\n")
+    bad = release_with_pytest(repo)
+    assert bad.returncode == 1 and "test_a.py::test_the_bad_one" in bad.stderr
+    kept = pathlib.Path(bad.stderr.split("all of it: ")[1].split()[0])
+    assert "assert 1 == 2" in kept.read_text()
+    kept.unlink()
+
+
+def test_a_shared_file_that_differs_is_said_before_the_tests(repo):
+    commit_test(repo, "def test_x():\n    open('ran', 'w').close()\n")
+    check = repo / "tools/check-shared.sh"
+    check.write_text("echo 'DRIFT EFDI-Edge: tools/release.sh'; exit 1\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "c"], cwd=repo, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    bad = release_with_pytest(repo)
+    assert bad.returncode == 1 and "DRIFT EFDI-Edge: tools/release.sh" in bad.stderr and not (repo / "ran").exists(), bad.stderr
+
+
+@pytest.mark.parametrize("name", ["NVG_XSD", "ANSIBLE_PLAYBOOK"])
+def test_what_the_tests_need_is_looked_for_before_they_run(repo, name, tmp_path):
+    commit_test(repo, f"import os\n\ndef test_x():\n    open('ran', 'w').close()\n    assert os.path.exists(os.environ['{name}'])\n")
+    for wrong in ({}, {name: str(tmp_path / "gone")}):
+        missing = release_with_pytest(repo, **wrong)
+        assert missing.returncode == 1 and name in missing.stderr and not (repo / "ran").exists(), missing.stderr
+    (tmp_path / "there").write_text("x")
+    good = release_with_pytest(repo, **{name: str(tmp_path / "there")})
+    assert good.returncode == 0, good.stderr
+
+
 @pytest.mark.parametrize("body, marker", [
     ("echo own-check-ran; exit 1", "own-check-ran"),
     ("echo '1 skipped in 0.1s'", "1 skipped"),

@@ -26,11 +26,6 @@ SERVICE_SOURCES = {
 SERVICE_NAMES = list(SERVICE_SOURCES)
 
 
-def _service_kind(name: str, _source: str) -> str:
-    """supervisor.py watches every kind but infrastructure: router-watchdog looks after the router, and nothing can restart itself."""
-    return "infrastructure" if name in ("zenoh", "supervisor") else "bridge"
-
-
 def _alive(pid_file: Path, source: str) -> bool:
     """The process of the PID file runs and is this service: the system gives an old number to a new program."""
     try:

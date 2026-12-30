@@ -88,8 +88,9 @@ def listening(netstat: str) -> set[int]:
     ports = set()
     for line in netstat.splitlines():
         ends = re.findall(r"\s(\S*[:.](?:\d+|\*))(?=\s)", line + " ")
-        if line.strip().lower().startswith("tcp") and len(ends) == 2 and re.search(r"(:0|\.\*)$", ends[1]):
-            ports.add(int(re.findall(r"\d+$", ends[0])[0]))
+        port = re.search(r"\d+$", ends[0]) if len(ends) == 2 else None      # macOS lists a closed socket as *.* on both ends
+        if port and line.strip().lower().startswith("tcp") and re.search(r"(:0|\.\*)$", ends[1]):
+            ports.add(int(port[0]))
     return ports
 
 

@@ -6,39 +6,18 @@ import shutil
 import subprocess
 import sys
 import threading
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from https_ca import CA, PEM, named, private
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTER = next(line.split()[-1] for line in (ROOT / "compose/docker-compose.yml").read_text(encoding="utf-8").splitlines() if "container_name:" in line)      # the name it has on an edge, not on a gateway
 SCRIPT = ROOT / "scripts" / "pki" / "renew-step-identities.sh"
 sys.path.insert(0, str(ROOT / "scripts"))
 import step_ca  # noqa: E402
-
-PEM = serialization.Encoding.PEM
-
-
-def named(name):
-    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-
-
-class CA:
-    """A root and what it signs."""
-
-    def __init__(self):
-        self.key = ec.generate_private_key(ec.SECP256R1())
-        self.root = self.sign(named("root"), self.key.public_key(), (-60, 60))
-
-    def sign(self, subject, public, days):
-        start, end = (datetime.now(timezone.utc) + timedelta(days=day) for day in days)
-        return (x509.CertificateBuilder().subject_name(subject).issuer_name(named("root")).public_key(public).serial_number(x509.random_serial_number())
-                .not_valid_before(start).not_valid_after(end).add_extension(x509.BasicConstraints(subject == named("root"), None), True).sign(self.key, hashes.SHA256()))
 
 
 class Join:
@@ -80,7 +59,7 @@ class Router:
     def make(self, days):
         key = ec.generate_private_key(ec.SECP256R1())
         self.cert.write_bytes(self.ca.sign(named("a-edge"), key.public_key(), days).public_bytes(PEM))
-        self.key.write_bytes(key.private_bytes(PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        self.key.write_bytes(private(key))
 
     def files(self):
         return self.cert.read_bytes(), self.key.read_bytes()

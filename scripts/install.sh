@@ -449,11 +449,20 @@ while true; do
     else
         ask_opt ZENOH_FABRIC_ENDPOINT "Another Zenoh router to send the data to (e.g. tls/router.example.org:7447; needs a certificate)" "$(env_value ZENOH_FABRIC_ENDPOINT)"
         [ -n "$ZENOH_FABRIC_ENDPOINT" ] || break
-        [[ "$ZENOH_FABRIC_ENDPOINT" == tls/* || "$ZENOH_FABRIC_ENDPOINT" == quic/* ]] || { warn "Data leaves this machine only encrypted: write tls/<address>:<port>."; ! _unattended || exit 2; continue; }
     fi
-    _EP_HOST="${ZENOH_FABRIC_ENDPOINT#*/}"; _EP_HOST="${_EP_HOST%:*}"
-    if [[ "$_EP_HOST" =~ ^[0-9.]+$ ]] || getent hosts "$_EP_HOST" >/dev/null 2>&1 || [ -n "${EFDI_SKIP_DNS_CHECK:-}" ]; then break; fi
-    warn "'$_EP_HOST' does not resolve on this host (a mesh name may be unknown to its DNS). Enter the parent's NetBird address instead, e.g. tls/100.x.y.z:7447."
+    # several gateways, separated by spaces: the router dials them all, so the data goes on when one is lost
+    read -ra _ENDPOINTS <<< "$ZENOH_FABRIC_ENDPOINT"
+    ZENOH_FABRIC_ENDPOINT="${_ENDPOINTS[*]}" _BAD=""
+    for _ENDPOINT in "${_ENDPOINTS[@]}"; do
+        if ! [[ "$_ENDPOINT" =~ ^(tls|quic)/[^\"\\]+:[0-9]{1,5}$ ]]; then
+            _BAD=1; warn "Data leaves this machine only encrypted: write tls/<address>:<port>."; break
+        fi
+        _EP_HOST="${_ENDPOINT#*/}"; _EP_HOST="${_EP_HOST%:*}"
+        if ! [[ "$_EP_HOST" =~ ^[0-9.]+$ ]] && ! getent hosts "$_EP_HOST" >/dev/null 2>&1 && [ -z "${EFDI_SKIP_DNS_CHECK:-}" ]; then
+            _BAD=1; warn "'$_EP_HOST' does not resolve on this host (a mesh name may be unknown to its DNS). Enter the parent's NetBird address instead, e.g. tls/100.x.y.z:7447."; break
+        fi
+    done
+    [ -n "$_BAD" ] || break
     ! _unattended || exit 2
 done
 # The managed namespace this router enrols under is <prefix>/<router namespace>, so with prefix XX/UNIT and namespace
@@ -558,7 +567,7 @@ elif [ -f "$_PRE/${PARTNER_NAMESPACE}-cert.pem" ] && [ -f "$_PRE/${PARTNER_NAMES
     [ "$(openssl x509 -in "$_PRE/${PARTNER_NAMESPACE}-cert.pem" -noout -pubkey | sha256sum)" = "$(openssl pkey -in "$_PRE/${PARTNER_NAMESPACE}-key.pem" -pubout | sha256sum)" ] \
         || err "$_PRE/${PARTNER_NAMESPACE}-key.pem is not the key of ${PARTNER_NAMESPACE}-cert.pem."
     chmod 600 "$_PRE/${PARTNER_NAMESPACE}-key.pem"
-    if [ "$_CERT_MODE" = 1 ] || [ -n "$(env_value EFDI_STEP_CA_URL)" ]; then
+    if [ "$_CERT_MODE" = 1 ] || [ -n "${EFDI_STEP_CA_URL:-$(env_value EFDI_STEP_CA_URL)}" ]; then
         ok "Using the certificates in $_PRE — issued by the step-ca; cert-renewer renews them"
     else
         ok "Using the certificates already in $_PRE — no enrollment (they must be renewed by hand)"
@@ -620,7 +629,7 @@ else
     warn "Delegation grant has no single inbound 'subscribe' scope — defaulting INBOUND_NAMESPACE to this router's own data root (${DATA_TOPIC_ROOT}). Confirm with the parent fabric admin if bidirectional push is expected."
     INBOUND_NAMESPACE="${DATA_TOPIC_ROOT}"
 fi
-ZENOH_CONNECT_ENDPOINTS="${ZENOH_FABRIC_ENDPOINT:+\"$ZENOH_FABRIC_ENDPOINT\"}"
+ZENOH_CONNECT_ENDPOINTS="${ZENOH_FABRIC_ENDPOINT:+\"${ZENOH_FABRIC_ENDPOINT// /\",\"}\"}"      # checked above: no quote and one space between two
 ZENOH_CONNECT_ENDPOINTS="[$ZENOH_CONNECT_ENDPOINTS]"
 ZENOH_PLUGINS_LOADING_ENABLED="true"
 export ZENOH_CONNECT_ENDPOINTS PARTNER_NAMESPACE INBOUND_NAMESPACE NAMESPACE_PREFIX DATA_TOPIC_ROOT
@@ -707,7 +716,6 @@ fi
     echo "PARTNER_NAMESPACE=${PARTNER_NAMESPACE}"
     echo "NAMESPACE_PREFIX=${NAMESPACE_PREFIX}"
     echo "DATA_NAMESPACE_PREFIX=${NAMESPACE_PREFIX}"
-    echo "POD_ID=efdi-edge"
     echo ""
     echo "# ── Certificates ──────────────────────────────────────────────────────"
     echo "BUNDLE_DIR=${BUNDLE_DIR}"
