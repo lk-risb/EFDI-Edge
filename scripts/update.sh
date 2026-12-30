@@ -289,6 +289,18 @@ section "System packages"
 os_ensure_packages
 # A host installed before the OS track existed gets the unattended security upgrades once (EFDI_OS_AUTO_SECURITY=0 leaves it alone).
 [ "${EFDI_OS_AUTO_SECURITY:-1}" != 1 ] || [ -f /etc/apt/apt.conf.d/52efdi-unattended ] || os_auto_security || true
+# The unit of an edge installed before v0.2.1 waits in a circle at boot, and systemd then leaves out any service, Docker too.
+# firewall.py writes the unit anew; --add without a port keeps every rule.
+firewall_unit() {
+    local unit="${EFDI_FIREWALL_UNIT:-/etc/systemd/system/efdi-firewall.service}"
+    if [ ! -f "$unit" ] || grep -q '^DefaultDependencies=no' "$unit"; then return 0; fi
+    if sudo -n python3 -I "$ROOT/scripts/firewall.py" --add; then
+        ok "Firewall: its unit starts before the network without a circle now"
+    else
+        warn "The firewall unit is an old one, and Docker can stay off after a restart. By hand: sudo python3 $ROOT/scripts/firewall.py --add"
+    fi
+}
+firewall_unit
 section_done
 
 section "Environment backfill"

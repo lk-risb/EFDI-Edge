@@ -7,6 +7,7 @@ Start with `scripts/health.sh` and `<POD_STATE_DIR>/logs/<service>.log`. A log a
 | Symptom | Cause and fix |
 |---|---|
 | `no space left on device` during a pod build | Docker data is on the small flash. Move it ([05](05-edge-hardware.md)) |
+| Docker, or another service, does not run after a restart, and its log has no error | An edge installed before v0.2.1: its firewall unit made a circle at boot. `sudo python3 scripts/firewall.py --add`, then `sudo systemctl start docker`. An update from v0.2.3 on does the first step |
 | Pod build stops at `Ign:` lines | Build with `--network host` |
 | Router never connects, no message | The host cannot resolve the endpoint name. Use the NetBird IP |
 | `Address already in use` at Zenoh start | An old `zenohd` holds 7447. `ps -eo pid,args \| grep [z]enohd`, `kill <pid>`, `scripts/start.sh` |

@@ -7,6 +7,7 @@ Pradėkite nuo `scripts/health.sh` ir `<POD_STATE_DIR>/logs/<paslauga>.log`. Did
 | Požymis | Priežastis ir sprendimas |
 |---|---|
 | `no space left on device` build'inant pod'ą | Docker duomenys mažame flash'e. Perkelkite ([05](05-edge-iranga.md)) |
+| Po restarto neveikia Docker ar kita tarnyba, o jos log'e klaidos nėra | Edge'as įdiegtas prieš v0.2.1: jo firewall'o unit'as paleidžiant sistemą sudarė ratą. `sudo python3 scripts/firewall.py --add`, tada `sudo systemctl start docker`. Nuo v0.2.3 pirmą žingsnį atlieka update'as |
 | Pod'o build'as stringa ties `Ign:` | Build'inkite su `--network host` |
 | Router'is neprisijungia ir nieko nerašo | Host'as neišsprendžia endpoint'o vardo. Naudokite NetBird IP |
 | `Address already in use` paleidžiant Zenoh | Senas `zenohd` laiko 7447. `ps -eo pid,args \| grep [z]enohd`, `kill <pid>`, `scripts/start.sh` |

@@ -1,6 +1,7 @@
 """scripts/firewall.py: what comes into an edge router on Debian. The packets are tested in a network namespace of their own: nothing of this machine changes."""
 import importlib.util
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -125,3 +126,20 @@ def test_the_unit_makes_no_ordering_cycle_at_boot():
     unit = firewall.UNIT_TEXT.splitlines()
     for line in ("DefaultDependencies=no", "Before=network-pre.target shutdown.target", "Conflicts=shutdown.target"):
         assert line in unit
+
+
+@pytest.mark.parametrize("unit,sudo,runs,says", [
+    ("[Unit]\nBefore=network-pre.target\n", 0, True, "OK"), ("[Unit]\nBefore=network-pre.target\n", 1, True, "WARN"),
+    ("[Unit]\nDefaultDependencies=no\nBefore=network-pre.target\n", 0, False, "rc=0"), (None, 0, False, "rc=0")])
+def test_an_update_replaces_a_unit_that_could_leave_docker_out_at_boot(tmp_path, unit, sudo, runs, says):
+    """Edges installed before v0.2.1 have it, and an update changed only the program: a test edge started without Docker on 29 December."""
+    if unit:
+        (tmp_path / "unit").write_text(unit)
+    (tmp_path / "sudo").write_text(f'#!/bin/sh\necho "$*" >> {tmp_path}/calls; exit {sudo}\n')
+    (tmp_path / "sudo").chmod(0o755)
+    step = re.search(r"^firewall_unit\(\) \{.*?^\}\nfirewall_unit\n", (ROOT / "scripts" / "update.sh").read_text(), re.M | re.S)[0]
+    done = subprocess.run(["bash", "-euc", 'ok(){ echo "OK $*"; }; warn(){ echo "WARN $*"; }\n' + step + "echo rc=$?"], capture_output=True, text=True, timeout=30,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin", "ROOT": str(ROOT), "EFDI_FIREWALL_UNIT": str(tmp_path / "unit")})
+    assert done.stdout.startswith(says) and done.stdout.endswith("rc=0\n"), done.stdout + done.stderr
+    assert not runs or (tmp_path / "calls").read_text() == f"-n python3 -I {SCRIPT} --add\n"      # no port: every rule stays
+    assert (tmp_path / "calls").exists() == runs
