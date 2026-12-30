@@ -127,6 +127,7 @@ restore() {
     saved="$POD_STATE_DIR/backups/replaced-$stamp"
     mkdir -p "$saved"
     "$ROOT/scripts/stop.sh" native >/dev/null 2>&1 || true
+    if [ -e "$POD_STATE_DIR/lock" ]; then exec 8<>"$POD_STATE_DIR/lock"; flock 8; fi      # a T2: its timer writes the same files
     if [ -d "$stage/state" ]; then
         for item in "$stage"/state/*; do
             name="$(basename "$item")"

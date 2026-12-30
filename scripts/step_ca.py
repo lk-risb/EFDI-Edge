@@ -151,6 +151,25 @@ def request(url: str, fingerprint: str, token: str, name: str, folder: Path) -> 
     check(folder / "efdi-ca-root.pem", folder / (name + "-cert.pem"), folder / (name + "-key.pem"), name)
 
 
+def gateway_above(url: str, root: Path) -> tuple[str, str] | None:
+    """(root of the gateways, who may sign a release) as the CA of a T2 shows them; None when it shows no root but its own (`root`).
+    ValueError: what it shows is not one root certificate."""
+    context = ssl.create_default_context(cafile=str(root))
+    own = x509.load_pem_x509_certificate(root.read_bytes())
+    try:
+        others = [c for c in map(x509.load_pem_x509_certificate, (text.encode() for text in _call(url, "/1.0/federation", context)["crts"])) if c != own]
+        if not others:
+            return None
+        found, = others
+        found.verify_directly_issued_by(found)
+        if not found.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError, InvalidSignature, x509.ExtensionNotFound):
+        raise ValueError("the CA of the T2 does not show exactly one root for the gateways") from None
+    shown = [(p.get("options") or {}).get("x509", {}).get("templateData", {}).get("allowed_signers") for p in _call(url, "/1.0/provisioners", context)["provisioners"]]
+    return found.public_bytes(serialization.Encoding.PEM).decode(), next(filter(None, shown), "")
+
+
 def _fresh(leaf: x509.Certificate, before: str = "", now: float | None = None) -> bool:
     """More than `before` seconds are left; empty: more than a third of its life, as step counts."""
     start, end = leaf.not_valid_before_utc.timestamp(), leaf.not_valid_after_utc.timestamp()

@@ -48,10 +48,10 @@ class CA:
 
 
 class Server:
-    """`asked` holds the paths, in order."""
+    """`asked` holds the paths, in order. `shown`: the roots it shows besides its own; `options`: what its provisioners say more."""
 
     def __init__(self, ca, refuses):
-        self.asked, rig = [], self
+        self.asked, self.shown, self.options, rig = [], [], {}, self
         root = ca.root.public_bytes(PEM).decode()
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -67,7 +67,8 @@ class Server:
 
             def do_GET(self):
                 rig.asked.append(self.path)
-                self.answer(200, {"ca": root} if self.path == "/root/" + ca.root.fingerprint(hashes.SHA256()).hex() else {})
+                self.answer(200, {"/root/" + ca.root.fingerprint(hashes.SHA256()).hex(): {"ca": root}, "/1.0/federation": {"crts": [*rig.shown, root]},
+                                  "/1.0/provisioners": {"provisioners": [{"name": "a-edge", **rig.options}]}}.get(self.path, {}))
 
             def do_POST(self):
                 rig.asked.append(self.path)

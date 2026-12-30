@@ -29,7 +29,7 @@ python3 scripts/edge.py install
 
 Debian ir Ubuntu sistemose pirmiausia paleiskite `sudo apt install git python3-venv nftables`. Windows'uose komanda yra `python`, ne `python3`. Už T2 naudokite join failą, kurį duoda T2: `python3 scripts/edge.py install --join <failas>`. Jis klausia tik duomenų port'ų.
 
-Kai T2 neturi gateway'o, tai įrašyta join faile. Tada router'is įdiegiamas kaip savarankiškas: duomenis jis verčia pats ir siunčia į T2 iš karto, be patvirtinimo, ir niekas jo nevaldo. Kai tas T2 vėliau prisijungia prie gateway'o, jis sulaiko router'io duomenis, kol prijungsite router'į iš naujo su nauju join failu. Po to router'is laukia patvirtinimo.
+Kai T2 neturi gateway'o, tai įrašyta join faile. Tada router'is įdiegiamas kaip savarankiškas: duomenis jis verčia pats ir siunčia į T2 iš karto, be patvirtinimo, ir niekas jo nevaldo. Kai tas T2 vėliau prisijungia prie gateway'o, router'is jį perima pats. Kas 15 minučių jis kreipiasi į savo T2 sertifikavimo instituciją (CA). Kai ši parodo gateway'ų root, router'is pasilieka savo sertifikatą, pasileidžia iš naujo kaip stack'o router'is ir laukia patvirtinimo; iki tol sensorių duomenų nesiunčia. Naujo join failo nereikia. Jis priima tik vieną root, tik vieną kartą, ir turimo gateway'o niekada nepakeičia. Todėl tas, kas valdo T2 be gateway'o, gali vieną kartą nurodyti, kas valdo jo router'ius ir kas pasirašo jų release'us. Gateway'ų vardai turi būti `gateway<numeris>`; jei vardai kitokie, prijunkite router'į iš naujo su nauju join failu.
 
 Mac'e su Intel procesoriumi tai neveikia: dviem paketams nėra paruoštos versijos.
 

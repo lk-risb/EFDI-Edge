@@ -29,7 +29,7 @@ python3 scripts/edge.py install
 
 On Debian and Ubuntu first run `sudo apt install git python3-venv nftables`. On Windows the command is `python`, not `python3`. Behind a T2, use the join file that the T2 gives you: `python3 scripts/edge.py install --join <file>`. It asks only for the data ports.
 
-When the T2 has no gateway, the join file says so. The router is then installed as standalone: it translates its data itself and sends it to the T2 at once, without approval, and nobody commands it. When that T2 later connects to a gateway, it holds the router's data back until you join the router again with a new join file. After that it waits for approval.
+When the T2 has no gateway, the join file says so. The router is then installed as standalone: it translates its data itself and sends it to the T2 at once, without approval, and nobody commands it. When that T2 later connects to a gateway, the router takes it over by itself. Every 15 minutes it asks the certificate authority of its T2. When this shows the root of the gateways, the router keeps its certificate, restarts as a router of a stack and waits for approval; until then it sends no sensor data. It needs no new join file. It takes one root only, once, and never replaces a gateway it has. So whoever runs a T2 without a gateway can name, once, who commands its routers and who signs their releases. The gateways must have the names `gateway<number>`; for other names join the router again with a new join file.
 
 On a Mac with an Intel processor this does not work: two of the packages have no ready build for it.
 

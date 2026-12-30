@@ -39,6 +39,7 @@ VENV = COMPOSE / "venv" / ("Scripts/python.exe" if sys.platform == "win32" else 
 UNATTENDED = os.environ.get("EFDI_INSTALL_UNATTENDED") == "1"
 RESTART_S, RENEW_CHECK_S = 3, 900
 TRUST_FILE = "command-signers.json"
+GATEWAY_NAMES = "gateway[0-9]+"      # when a T2 gives its gateway later: it gives the root only (hands_down in EFDI-Inter)
 REPLY_S, SETTLE_S, EXIT_UPDATE = 2, 8, 75
 sys.path.insert(0, str(COMPOSE / "control"))
 import edge_release  # noqa: E402 - loaded once: the process that decides about an update keeps the code from before it
@@ -261,10 +262,10 @@ def keep_signers(join: dict, state: Path) -> None:
     """Who may command this router, and who may sign a release. Behind a T2 without a gateway nobody commands: the file then names nobody, and still
     marks that the certificate authority in the certificate folder is a T2's."""
     if join["allowed_signers"]:
-        (state / "allowed_signers").write_text(join["allowed_signers"], encoding="utf-8", newline="\n")
+        edge_release.put_file(str(state / "allowed_signers"), join["allowed_signers"])
     signers = []
     if join["gateway_ca"]:
-        (state / "command-ca-gateway.pem").write_text(join["gateway_ca"], encoding="utf-8", newline="\n")
+        edge_release.put_file(str(state / "command-ca-gateway.pem"), join["gateway_ca"])
         signers = [{"ca": "command-ca-gateway.pem", "gateway": True, "pattern": join["gateway_names"]}]
     else:
         (state / "command-ca-gateway.pem").unlink(missing_ok=True)
@@ -276,6 +277,37 @@ def names_a_gateway(state: Path) -> bool:
         return any(s.get("gateway") for s in json.loads((state / TRUST_FILE).read_text())["signers"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def waits_for_a_gateway(state: Path) -> bool:
+    """It joined a T2 that had no gateway. False for good once a gateway is named: a T2 names it once, and never another one. A damaged file does not count
+    as none."""
+    try:
+        return json.loads((state / TRUST_FILE).read_text(encoding="utf-8")) == {"signers": []}
+    except (OSError, ValueError):
+        return False
+
+
+def adopt() -> None:
+    """Take the gateway that the T2 has now, as if the join file had named it. The certificate stays, and TRUST_FILE is written last: until then the next
+    turn does all of it again."""
+    found, state = settings(), check()
+    if not waits_for_a_gateway(state):
+        return
+    root = Path(found["EFDI_CERT_DIR"]) / "efdi-ca-root.pem"
+    above = step_ca().gateway_above(found["EFDI_STEP_CA_URL"], root)
+    if not above:
+        return
+    gateway, signers = above
+    name, prefix, t2 = found["PARTNER_NAMESPACE"], found["NAMESPACE_PREFIX"], root.read_text(encoding="utf-8")
+    org, _, t2_name = prefix.rpartition("/")
+    join = state / "gateway.join.json"
+    edge_release.put_file(str(join), json.dumps({
+        "version": 1, "name": name, "org": org, "root": f"{prefix}/{name}", "endpoints": found["ZENOH_FABRIC_ENDPOINT"].split(), "ca_url": found["EFDI_STEP_CA_URL"],
+        "ca_fingerprint": hashlib.sha256(der_of(t2)).hexdigest(), "allowed_signers": signers,
+        "signers": [{"ca": t2, "names": [t2_name]}, {"ca": gateway, "pattern": GATEWAY_NAMES}]}))
+    configure(read_join(join))
+    join.unlink()
 
 
 def add_rules(router: str, rules: list[dict], subject: str, ids: list[str] | None = None) -> str:
@@ -374,11 +406,9 @@ def configure(join: dict | None = None) -> None:
     if mode != "standalone":
         router = send_only(router, root)
     (state / "zenoh").mkdir(parents=True, exist_ok=True)
-    (state / "zenoh" / "config.json5").write_text(router, encoding="utf-8")
+    edge_release.put_file(str(state / "zenoh" / "config.json5"), router)
     kept = [f"{key}={value}" for key, value in old.items() if key not in chosen and key != "EDGE_REQUIRE_ENROLLED"]
-    fresh = SETTINGS.with_name(SETTINGS.name + ".new")
-    fresh.write_text("\n".join(["# Written by scripts/edge.py; the settings are explained in .env.example", *(f"{k}={v}" for k, v in chosen.items()), *kept]) + "\n", encoding="utf-8")
-    os.replace(fresh, SETTINGS)
+    edge_release.put_file(str(SETTINGS), "\n".join(["# Written by scripts/edge.py; the settings are explained in .env.example", *(f"{k}={v}" for k, v in chosen.items()), *kept]) + "\n")
     if join:
         keep_signers(join, state)
     print(f"Written: {SETTINGS}\nThe data is at tcp/127.0.0.1:{port}, topics {root}/**" + (f", and goes on to {onward}" if onward else ""))
@@ -705,6 +735,12 @@ def serve() -> None:
                 if renewed(found):
                     end("router")
                     start("router")                          # with the new certificate
+                if adopted(state):
+                    for name in list(reversed(processes)):
+                        end(name)
+                    load()
+                    for name in parts:
+                        start(name)
         if (state / "commands.ready").exists() and not (state / "up").exists() and time.monotonic() - steady_since >= SETTLE_S \
                 and all(p.poll() is None for p in processes.values()):
             (state / "up").touch()                           # what `run` waits for after an update
@@ -713,13 +749,26 @@ def serve() -> None:
     raise SystemExit(code)
 
 
-def renewed(found: dict[str, str]) -> bool:
+def step_ca():
+    """scripts/step_ca.py, read only now: `install` runs before its packages are there."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import step_ca
+    import step_ca as module
+    return module
+
+
+def adopted(state: Path) -> bool:
+    """A T2 without a gateway may have one now. In a process of its own: a refusal there ends that one, and this router goes on as it was."""
+    if not waits_for_a_gateway(state):
+        return False
+    subprocess.run([sys.executable, str(Path(__file__).resolve()), "adopt"], env={**os.environ, "EFDI_INSTALL_UNATTENDED": "1"}, stdin=subprocess.DEVNULL)
+    return names_a_gateway(state)
+
+
+def renewed(found: dict[str, str]) -> bool:
     folder, name = Path(found["EFDI_CERT_DIR"]), found["PARTNER_NAMESPACE"]
     files = folder / "efdi-ca-root.pem", folder / f"{name}-cert.pem", folder / f"{name}-key.pem"
     try:
-        return step_ca.renew_with(found, *files)
+        return step_ca().renew_with(found, *files)
     except (OSError, ValueError) as exc:
         print(f"the certificate was not renewed, trying again in {RENEW_CHECK_S // 60} minutes: {exc}", flush=True)
         return False
@@ -746,6 +795,11 @@ def main() -> None:
         serve()
     elif command == "update":
         ask_update(sys.argv[2:])
+    elif command == "adopt":
+        try:
+            adopt()
+        except (OSError, ValueError) as exc:
+            stop(f"The T2 was asked for its gateway, trying again in {RENEW_CHECK_S // 60} minutes: {exc}")
     elif command == "refresh":
         refresh(sys.argv[2])
     elif command == "routes":
